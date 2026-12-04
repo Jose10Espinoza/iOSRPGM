@@ -114,9 +114,9 @@ final class GamePlayer: ObservableObject {
         // Serve the folder holding index.html (the game root — root
         // index.html, or www/ when that's the layout).
         let gameRoot = game.indexURL.deletingLastPathComponent()
-        logAudioInventory(root: gameRoot)
         let server = LocalGameServer(root: gameRoot)
         self.server = server
+        logAudioInventory(root: gameRoot)
         DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
         server.start { [weak self] port in
             guard let self else { return }
