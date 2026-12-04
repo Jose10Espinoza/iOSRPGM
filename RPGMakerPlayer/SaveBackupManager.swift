@@ -67,6 +67,9 @@ enum SaveBackupManager {
     /// localStorage), load any page from it in a hidden web view,
     /// read localStorage, write the backup, stop the server.
     /// Throws only a short message for the UI; details go to the log.
+    /// MainActor: every WKWebView touch (init, delegate, load) is
+    /// main-actor-isolated, and this whole function is web-view work.
+    @MainActor
     static func backupAll() async throws -> URL {
         let server = LocalGameServer(root: GameLibrary.gamesDirectory)
         let port = await withCheckedContinuation { (continuation: CheckedContinuation<UInt16?, Never>) in
@@ -131,8 +134,11 @@ private final class BackupNavigationDelegate: NSObject, WKNavigationDelegate {
     }
 }
 
-/// Tiny once-flag so a continuation is never resumed twice.
-private final class OnceBool {
+/// Tiny once-flag so a continuation is never resumed twice. Both
+/// users (the navigation delegate and the give-up timer) run on the
+/// main thread, so there is no real race — @unchecked Sendable just
+/// says so to the @Sendable closures that capture it.
+private final class OnceBool: @unchecked Sendable {
     private var taken = false
     func take() -> Bool {
         guard !taken else { return false }

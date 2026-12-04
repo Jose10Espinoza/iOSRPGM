@@ -171,7 +171,7 @@ struct GameOptionsSheet: View {
             } footer: {
                 Text("Restoring puts back the original plugins.js from before your first change, and deletes the backup. Audio: this build decodes the game's .ogg files in the player (built-in Vorbis decoder) — if you still hear nothing, check the debug log for an 'ogg' line.")
             }
-            Section("Audio") {
+            Section {
                 Button {
                     convertAudio()
                 } label: {
@@ -199,6 +199,8 @@ struct GameOptionsSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text("Audio")
             } footer: {
                 Text("For a game imported before audio conversion existed (or imported with conversion off): decodes every .ogg in the game to a playable .m4a next to it, so the game plays audio natively. The original .ogg files are kept. A big game takes a while — keep the app open. Files that fail to convert are skipped and the game falls back to the built-in decoder for those.")
             }

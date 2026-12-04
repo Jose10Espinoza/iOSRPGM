@@ -454,7 +454,9 @@ struct LibraryView: View {
     /// could see about the file (exists? size? ZIP magic? iCloud
     /// download state?) so the next failure is diagnosable from the
     /// screenshot alone.
-    private func detailedError(_ error: Error, sourceURL: URL?, fileInfo: String) -> String {
+    /// Nonisolated (pure function of its arguments) so the
+    /// background import task can call it from Task.detached.
+    nonisolated private func detailedError(_ error: Error, sourceURL: URL?, fileInfo: String) -> String {
         let nsError = error as NSError
         var parts = [error.localizedDescription]
         parts.append("(\(nsError.domain) \(nsError.code))")
@@ -470,7 +472,9 @@ struct LibraryView: View {
     /// ZIP magic, and whether it's an iCloud file that hasn't finished
     /// downloading yet (a common reason a copy fails with "couldn't be
     /// opened" — the file isn't actually on the device yet).
-    private func zipFileInfo(for url: URL) -> String {
+    /// Nonisolated (pure function of its argument) so the
+    /// background import task can call it from Task.detached.
+    nonisolated private func zipFileInfo(for url: URL) -> String {
         let fm = FileManager.default
         var info: [String] = []
         if let attrs = try? fm.attributesOfItem(atPath: url.path),
@@ -494,7 +498,9 @@ struct LibraryView: View {
         return info.joined(separator: "; ")
     }
 
-    private func folderInfo(for url: URL) -> String {
+    /// Nonisolated (pure function of its argument) so the
+    /// background import task can call it from Task.detached.
+    nonisolated private func folderInfo(for url: URL) -> String {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
@@ -511,6 +517,9 @@ struct LibraryView: View {
     /// type, so the background import task can update it and the
     /// overlay re-renders). The importer calls this off the main
     /// thread, so hop to MainActor here.
+    /// Called on the main actor BEFORE the detached import task
+    /// starts (see importPickedFile/importPickedFolder) — the task
+    /// only receives the finished closure, never this method.
     private func importProgress() -> AudioConverter.ImportProgress {
         { phase, file, done, total in
             Task { @MainActor in
@@ -534,6 +543,9 @@ struct LibraryView: View {
         library.isImporting = true
         library.importError = nil
         library.resetImportProgress()
+        // Build the progress closure here, on the main actor — the
+        // detached task below only receives it, never the method.
+        let progress = importProgress()
         Task.detached(priority: .userInitiated) {
             var fileInfo = ""
             do {
@@ -546,7 +558,7 @@ struct LibraryView: View {
                     )
                 }
                 fileInfo = zipFileInfo(for: url)
-                _ = try await GameImporter.importArchive(at: url, progress: importProgress())
+                _ = try await GameImporter.importArchive(at: url, progress: progress)
                 await MainActor.run {
                     library.isImporting = false
                     library.resetImportProgress()
@@ -573,6 +585,9 @@ struct LibraryView: View {
         library.isImporting = true
         library.importError = nil
         library.resetImportProgress()
+        // Build the progress closure here, on the main actor — the
+        // detached task below only receives it, never the method.
+        let progress = importProgress()
         Task.detached(priority: .userInitiated) {
             var fileInfo = ""
             do {
@@ -585,7 +600,7 @@ struct LibraryView: View {
                     )
                 }
                 fileInfo = folderInfo(for: url)
-                _ = try await GameImporter.importFolder(at: url, progress: importProgress())
+                _ = try await GameImporter.importFolder(at: url, progress: progress)
                 await MainActor.run {
                     library.isImporting = false
                     library.resetImportProgress()
@@ -698,7 +713,7 @@ private struct StorageManagerView: View {
                     LabeledContent("Total", value: GameLibrary.formattedSize(totalSize))
                     LabeledContent("Games", value: "\(library.games.count)")
                 }
-                Section("Games") {
+                Section {
                     ForEach(library.games) { game in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -725,6 +740,8 @@ private struct StorageManagerView: View {
                             .buttonStyle(.borderless)
                         }
                     }
+                } header: {
+                    Text("Games")
                 } footer: {
                     Text("Deleting a game removes its folder only — its save data is stored separately by the player and is not deleted with the game.")
                 }

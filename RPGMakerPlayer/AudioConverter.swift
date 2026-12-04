@@ -42,21 +42,7 @@ enum AudioConverter {
     /// that failed to convert; never throws.
     static func convertGameAudio(gameRoot: URL, progress: @escaping ImportProgress) async -> [String] {
         let fm = FileManager.default
-        let audioDir = gameRoot.appendingPathComponent("audio")
-        guard let enumerator = fm.enumerator(
-            at: audioDir,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-        var oggFiles: [URL] = []
-        for case let url as URL in enumerator {
-            if url.pathExtension.lowercased() == "ogg" {
-                oggFiles.append(url)
-            }
-        }
-        oggFiles.sort { $0.path < $1.path }
+        let oggFiles = collectOggFiles(in: gameRoot.appendingPathComponent("audio"))
         let total = oggFiles.count
         var failed: [String] = []
         for (index, oggURL) in oggFiles.enumerated() {
@@ -77,6 +63,29 @@ enum AudioConverter {
             }
         }
         return failed
+    }
+
+    /// Synchronous file walk: the directory enumerator's iterator
+    /// is unavailable from async contexts (Swift 6), so the walk
+    /// lives in this plain function and the async converter only
+    /// sees the finished list.
+    private static func collectOggFiles(in audioDir: URL) -> [URL] {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: audioDir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        var oggFiles: [URL] = []
+        for case let url as URL in enumerator {
+            if url.pathExtension.lowercased() == "ogg" {
+                oggFiles.append(url)
+            }
+        }
+        oggFiles.sort { $0.path < $1.path }
+        return oggFiles
     }
 
     // MARK: - Ogg -> WAV (vendored WASM decoder in a hidden web view)
@@ -242,7 +251,7 @@ enum AudioConverter {
                     if outBuffer.frameLength > 0 {
                         try output.write(from: outBuffer)
                     }
-                } while status == .haveMore
+                } while status == .haveMoreData
             }
         }.value
     }
@@ -294,7 +303,7 @@ private final class OggDecoderHost: NSObject, WKNavigationDelegate {
     }
 
     func evaluate(_ javaScript: String) async throws -> Any {
-        try await webView.evaluateJavaScript(javaScript)
+        try await webView.evaluateJavaScript(javaScript) as Any
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

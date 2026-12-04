@@ -42,13 +42,15 @@ struct SettingsView: View {
     // MARK: - Appearance
 
     private var appearanceSection: some View {
-        Section("Appearance") {
+        Section {
             Toggle("Dark mode", isOn: $settings.darkMode)
             Picker("Library layout", selection: $settings.libraryLayoutGrid) {
                 Text("Grid").tag(true)
                 Text("List").tag(false)
             }
             .pickerStyle(.segmented)
+        } header: {
+            Text("Appearance")
         } footer: {
             Text("Dark mode is the purple dark theme. Turn it off to follow the system appearance.")
         }
@@ -57,7 +59,7 @@ struct SettingsView: View {
     // MARK: - Controls
 
     private var controlsSection: some View {
-        Section("Controls") {
+        Section {
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Gamepad size", value: String(format: "%.1fx", settings.padSize))
                 Slider(value: $settings.padSize, in: 0.8...1.4, step: 0.05)
@@ -69,6 +71,8 @@ struct SettingsView: View {
             Toggle("Auto-activate gamepad", isOn: $settings.autoActivatePad)
             Toggle("Haptics on pad press", isOn: $settings.hapticsEnabled)
             Toggle("Touch game while pad is open", isOn: $settings.touchWithPad)
+        } header: {
+            Text("Controls")
         } footer: {
             Text("Gamepad size and opacity apply the next time you open a game. Turning off \"Touch game while pad is open\" makes the pad take over the screen — only its buttons work until you close it.")
         }
@@ -77,13 +81,15 @@ struct SettingsView: View {
     // MARK: - Gameplay
 
     private var gameplaySection: some View {
-        Section("Gameplay") {
+        Section {
             Toggle("Auto-rotate in games", isOn: $settings.autoRotate)
             Picker("Screen scaling", selection: $settings.scaling) {
                 Text("Fit").tag(AppSettings.Scaling.fit)
                 Text("Fill").tag(AppSettings.Scaling.fill)
             }
             .pickerStyle(.segmented)
+        } header: {
+            Text("Gameplay")
         } footer: {
             Text("Fit shows the whole game with bars on the sides, as today. Fill zooms in until the screen is covered, cropping the edges. Turning off auto-rotate locks games to landscape.")
         }
@@ -92,9 +98,11 @@ struct SettingsView: View {
     // MARK: - Import & Backup
 
     private var importBackupSection: some View {
-        Section("Import & Backup") {
+        Section {
             Toggle("Convert OGG audio at import", isOn: $settings.convertOggAtImport)
             Toggle("Auto backup saves", isOn: $settings.autoBackupSaves)
+        } header: {
+            Text("Import & Backup")
         } footer: {
             Text("Converting OGG audio at import makes each game's audio playable files on disk, so it plays natively. When it's off, imports skip conversion and the game relies on the built-in decoder while playing. Auto backup saves a copy of your save data to Files (Documents/Saves) every time a game starts.")
         }
