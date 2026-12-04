@@ -111,13 +111,13 @@ enum ZipExtractor {
             total = sum
         }
         let needed = total + freeSpaceMargin
-        let values = try? destination.resourceValues(forKeys: [
-            .volumeAvailableCapacityForImportantUsageKey,
-            .volumeAvailableCapacityKey,
-        ])
-        if let available = values?.volumeAvailableCapacityForImportantUsage
-            ?? values?.volumeAvailableCapacity, available >= 0 {
-            let availableBytes = UInt64(available)
+        // FileManager's filesystem attributes report free space as
+        // an NSNumber — the URL resource-values accessor for this
+        // key doesn't type-check cleanly in this SDK, so use this.
+        let fm = FileManager.default
+        if let attrs = try? fm.attributesOfFileSystem(forPath: destination.path),
+           let free = attrs[.systemFreeSize] as? NSNumber {
+            let availableBytes = free.uint64Value
             guard needed <= availableBytes else {
                 throw ZipError.insufficientSpace(
                     "Not enough free space to import this game: it needs \(formatBytes(total)) unpacked, but only \(formatBytes(availableBytes)) is free on this iPhone. Free up \(formatBytes(needed - availableBytes)) and try again."
@@ -225,7 +225,7 @@ enum ZipExtractor {
         // taken inside a withUnsafeBytes closure must not escape it.
         inBuf[0] = 0x78
         inBuf[1] = 0x9C
-        stream.src_ptr = inBuf
+        stream.src_ptr = UnsafePointer(inBuf)
         stream.src_size = 2
         try drain(stream: &stream, outBuf: outBuf, isFinal: false, outHandle: outHandle, crcState: &crcState, produced: &produced)
 
@@ -242,7 +242,7 @@ enum ZipExtractor {
             chunk.withUnsafeBytes { raw in
                 inBuf.update(from: raw.baseAddress!.assumingMemoryBound(to: UInt8.self), count: chunk.count)
             }
-            stream.src_ptr = inBuf
+            stream.src_ptr = UnsafePointer(inBuf)
             stream.src_size = chunk.count
             // Drain this input chunk. Keep calling while the stream
             // still holds input (output buffer filled) — and, on the
@@ -289,7 +289,7 @@ enum ZipExtractor {
         // archive's last chunk produced END already, this is a no-op
         // guard; if it didn't, flush once more with empty input.
         if status != COMPRESSION_STATUS_END && compressedSize > 0 {
-            stream.src_ptr = scratch
+            stream.src_ptr = UnsafePointer(scratch)
             stream.src_size = 0
             try drain(stream: &stream, outBuf: outBuf, isFinal: true, outHandle: outHandle, crcState: &crcState, produced: &produced)
         }
@@ -544,8 +544,8 @@ private final class ZipReader {
         guard eocdInTail >= 0 else { throw ZipExtractor.ZipError.notAZipFile }
         let eocdOffsetInFile = tailStart + UInt64(eocdInTail)
         var count16 = ZipExtractor.u16(tail, eocdInTail + 10)
-        var cdSize32 = ZipExtractor.u32(tail, eocdInTail + 12)
-        var cdOffset32 = ZipExtractor.u32(tail, eocdInTail + 16)
+        let cdSize32 = ZipExtractor.u32(tail, eocdInTail + 12)
+        let cdOffset32 = ZipExtractor.u32(tail, eocdInTail + 16)
         // Also check the per-disk count (offset +8) — a Zip64 archive
         // maxes out both count fields.
         if ZipExtractor.u16(tail, eocdInTail + 8) == 0xFFFF { count16 = 0xFFFF }
