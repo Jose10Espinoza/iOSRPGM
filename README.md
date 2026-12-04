@@ -202,12 +202,20 @@ the app actually changed.
   `hasEncryptedImages` / `hasEncryptedAudio` flags. Never fails
   an import; a no-op for unencrypted games. Does not run for
   folders dropped directly into `Games/` in Files.
-- `ZipExtractor.swift` — dependency-free ZIP reader (stored +
-  deflate, CRC32-checked, streaming, Zip64-capable). It reads the
-  archive through a FileHandle in 256 KiB chunks and never loads
-  the whole archive — or any whole entry — into memory, so a ~9 GB
-  game ZIP imports. It also checks free space up front against the
-  total unpacked size. No RAR/7z in v1.
+- `ZipExtractor.swift` — thin wrapper around ZIPFoundation
+  (weichsel/ZIPFoundation 0.9.19, MIT, vendored under
+  `RPGMakerPlayer/ZIPFoundation/` — no SPM, so nothing has to
+  resolve on the Actions runner). The library streams each entry
+  out of the archive, handles Zip64, and CRC-checks every file,
+  so a ~9 GB game ZIP imports without loading the archive into
+  memory. The wrapper adds the free-space guard (total unpacked
+  size vs free space, up front), skips directories / `__MACOSX` /
+  `.DS_Store` / symlinks, and rejects path traversal. No RAR/7z
+  in v1. History: two custom inflates were written first
+  (in-memory, then streaming) and both failed on real data — the
+  last one returned COMPRESSION_STATUS_ERROR on the SAO β10
+  archive — so the custom code was deleted, not patched a third
+  time.
 - `PlayerView.swift` — the full-screen `WKWebView` player. Loads
   the game's `index.html` with read access scoped to its own folder,
   persistent data store (saves), no-scroll/no-bounce, media autoplay
@@ -231,7 +239,10 @@ the app actually changed.
   later version. (Deliberately not half-added: a broken extractor
   is worse than a clear "ZIP only" message.)
 - **Encrypted ZIPs:** rejected with an error, not silently
-  mis-unpacked. Zip64 archives are supported (streaming).
+  mis-unpacked — ZIPFoundation drops encrypted entries from the
+  listing, so an archive with no readable entries is reported as
+  damaged/possibly encrypted. Zip64 archives are supported
+  (streaming, via ZIPFoundation).
   (Encrypted *assets* inside a game are different — those are
   decrypted at import, see "Encrypted games" above.)
 - **Games that need a plugin's external service** (e.g. a plugin
@@ -260,7 +271,8 @@ rpgmaker-player-ios/
 │   ├── GameLibrary.swift             # Documents/Games scan, titles, MV/MZ detect
 │   ├── GameImporter.swift            # ZIP -> game folder (root / www / one-deep)
 │   ├── AssetDecrypter.swift           # MV/MZ encrypted assets -> plain, at import
-│   ├── ZipExtractor.swift            # dependency-free ZIP reader
+│   ├── ZipExtractor.swift            # ZIP extraction via vendored ZIPFoundation
+│   ├── ZIPFoundation/                # ZIPFoundation 0.9.19 (MIT), vendored sources
 │   ├── PlayerView.swift              # fullscreen WKWebView player, saves
 │   ├── GameInput.swift               # shared button -> JS input bridge
 │   ├── GamepadOverlay.swift          # on-screen D-pad + A/B/Menu
