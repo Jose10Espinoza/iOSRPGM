@@ -17,6 +17,7 @@
 		089F08CC55B8F0D5729E146A /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F54860190A92FE4624FF862 /* PlayerView.swift */; };
 		698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */; };
 		FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */; };
+		95422BCDC2E648CB8B227914 /* AssetDecrypter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8541F4AC20D342D682301D88 /* AssetDecrypter.swift */; };
 		84185581E45575FB0369434C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1EBC2402BE7BAD856C54430B /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -32,6 +33,7 @@
 		4F54860190A92FE4624FF862 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadOverlay.swift; sourceTree = "<group>"; };
 		051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameControllerManager.swift; sourceTree = "<group>"; };
+		8541F4AC20D342D682301D88 /* AssetDecrypter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetDecrypter.swift; sourceTree = "<group>"; };
 		1EBC2402BE7BAD856C54430B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -61,7 +63,8 @@
 			4F54860190A92FE4624FF862 /* PlayerView.swift */,
 			EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */,
 			051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */,
-				1EBC2402BE7BAD856C54430B /* Assets.xcassets */,
+			8541F4AC20D342D682301D88 /* AssetDecrypter.swift */,
+				1EBC2402BE7BAD856C54430B /* Assets.xcassets */, 
 			);
 			path = RPGMakerPlayer;
 			sourceTree = "<group>";
@@ -149,6 +152,7 @@
 			089F08CC55B8F0D5729E146A /* PlayerView.swift in Sources */,
 			698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */,
 			FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */,
+			95422BCDC2E648CB8B227914 /* AssetDecrypter.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 

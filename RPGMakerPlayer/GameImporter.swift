@@ -52,6 +52,10 @@ enum GameImporter {
         guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
             throw ImportError.noIndexInFolder
         }
+        // Decrypt in place before copying in (never fails the import;
+        // unencrypted games are a no-op). Manually dropped folders
+        // are not decrypted — use Import Folder for an encrypted game.
+        AssetDecrypter.decryptAssets(in: gameRoot)
         let title = displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
@@ -74,6 +78,10 @@ enum GameImporter {
         guard let gameRoot = locateGameRoot(in: staging) else {
             throw ImportError.noIndexFound
         }
+        // Decrypt the extracted game before moving it into the
+        // library (never fails the import; unencrypted games are
+        // a no-op). The web view then loads plain files.
+        AssetDecrypter.decryptAssets(in: gameRoot)
         let title = displayTitle(for: gameRoot, fallback: zipURL.deletingPathExtension().lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 

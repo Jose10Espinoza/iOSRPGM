@@ -70,6 +70,34 @@ Do not rename a game folder by hand: saves are tied to the folder
 location, so renaming orphans them (see "Saves" below). Deleting a
 folder in Files just removes that game from the library.
 
+### 2c. Encrypted games — decrypted at import
+
+Some MV/MZ games ship with encrypted assets (`.rpgmvp` / `.rpgmvo` /
+`.rpgmvm` in MV, `.png_` / `.ogg_` / `.m4a_` in MZ). iOSRPGM
+decrypts those at import time, the way RPGPlayer does, so the web
+view loads plain `.png` / `.ogg` / `.m4a` files.
+
+How it works: each encrypted file has a 16-byte header starting
+with "RPGMV", then its first 16 bytes XORed with a 16-byte key.
+That key is the `encryptionKey` in the game's own
+`data/System.json` — it is stored in cleartext in the game itself,
+so no key needs to be supplied. The app reads the key, XORs the
+first 16 bytes back, writes the plain file, and deletes the
+encrypted original. PNGs are only replaced if the decrypted bytes
+start with the PNG signature; anything that doesn't check out is
+left encrypted and the import carries on. After decrypting, the
+app sets `hasEncryptedImages` / `hasEncryptedAudio` to `false` in
+`System.json` (only the ones that apply), so the engine loads the
+plain files instead of trying to decrypt them a second time.
+
+This is a no-op for unencrypted games — if there is no key or no
+encrypted files, nothing changes. It runs for both **Import ZIP…**
+and **Import Folder…**. It does *not* run for folders dropped
+directly into `Games/` in Files: for an encrypted game, use
+Import Folder instead (it decrypts before copying the folder in).
+Decryption never fails an import — a bad file is left as-is and
+the rest of the import continues.
+
 ### 3. Play
 
 Tap a game. It opens full-screen. Native touch works as-is — MV/MZ
@@ -165,7 +193,15 @@ the app actually changed.
   Accepts a game folder with index.html at its root or in www/,
   and re-scans when the app returns to the foreground.
 - `GameImporter.swift` — ZIP → game folder. Handles the game at the
-  archive root, in a `www/` subfolder, or one folder deep.
+  archive root, in a `www/` subfolder, or one folder deep. Calls
+  the decrypter (below) for both ZIP and folder imports.
+- `AssetDecrypter.swift` — decrypts MV/MZ encrypted assets at
+  import (`.rpgmvp/.rpgmvo/.rpgmvm`, `.png_/.ogg_/.m4a_` → plain
+  `.png/.ogg/.m4a`) using the `encryptionKey` from the game's own
+  `data/System.json`, then clears the matching
+  `hasEncryptedImages` / `hasEncryptedAudio` flags. Never fails
+  an import; a no-op for unencrypted games. Does not run for
+  folders dropped directly into `Games/` in Files.
 - `ZipExtractor.swift` — dependency-free ZIP reader (stored +
   deflate, CRC32-checked, streaming, Zip64-capable). It reads the
   archive through a FileHandle in 256 KiB chunks and never loads
@@ -196,6 +232,8 @@ the app actually changed.
   is worse than a clear "ZIP only" message.)
 - **Encrypted ZIPs:** rejected with an error, not silently
   mis-unpacked. Zip64 archives are supported (streaming).
+  (Encrypted *assets* inside a game are different — those are
+  decrypted at import, see "Encrypted games" above.)
 - **Games that need a plugin's external service** (e.g. a plugin
   that phones home to a server): the game runs locally, so anything
   requiring its own server won't work — same as playing the HTML5
@@ -221,6 +259,7 @@ rpgmaker-player-ios/
 │   ├── LibraryView.swift             # game list, import, delete
 │   ├── GameLibrary.swift             # Documents/Games scan, titles, MV/MZ detect
 │   ├── GameImporter.swift            # ZIP -> game folder (root / www / one-deep)
+│   ├── AssetDecrypter.swift           # MV/MZ encrypted assets -> plain, at import
 │   ├── ZipExtractor.swift            # dependency-free ZIP reader
 │   ├── PlayerView.swift              # fullscreen WKWebView player, saves
 │   ├── GameInput.swift               # shared button -> JS input bridge

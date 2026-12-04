@@ -1,0 +1,177 @@
+import Foundation
+
+/// Decrypts RPG Maker MV/MZ encrypted assets at import time, the way
+/// RPGPlayer does — so the web view loads plain files and the engine
+/// never has to decrypt anything at runtime.
+///
+/// The format (verified, not guessed):
+/// - Each encrypted asset has a 16-byte header prepended, starting
+///   with ASCII "RPGMV". The first 16 bytes of the real file are
+///   XORed with a 16-byte key; everything past byte 32 is the
+///   untouched original.
+/// - The key is the hex string in the game's own data/System.json
+///   under "encryptionKey" (32 hex chars = 16 bytes), in cleartext.
+/// - Extensions: MV .rpgmvp -> .png, .rpgmvo -> .ogg, .rpgmvm -> .m4a;
+///   MZ .png_ -> .png, .ogg_ -> .ogg, .m4a_ -> .m4a.
+///
+/// This step NEVER fails an import: no key, no encrypted files, a
+/// malformed System.json, or a single bad file just leaves those
+/// files as-is and the import continues. Per-file Data loads are
+/// fine (individual assets are small vs the ~9 GB archive); the
+/// whole game is never loaded into memory.
+enum AssetDecrypter {
+    /// Decrypts every encrypted asset under `gameRoot` (recursively)
+    /// and returns how many files were decrypted. Also clears the
+    /// matching hasEncryptedImages / hasEncryptedAudio flags in
+    /// data/System.json when at least one file of that kind was
+    /// decrypted, so the engine loads the plain files instead of
+    /// trying to decrypt them a second time. The encryptionKey value
+    /// itself is left in place.
+    @discardableResult
+    static func decryptAssets(in gameRoot: URL) -> Int {
+        guard let key = encryptionKey(in: gameRoot) else { return 0 }
+        let targets = encryptedFiles(in: gameRoot)
+        guard !targets.isEmpty else { return 0 }
+
+        var decryptedImages = 0
+        var decryptedAudio = 0
+        for file in targets {
+            guard let plainExtension = plainExtension(for: file) else { continue }
+            let isImage = plainExtension == "png"
+            if decryptFile(file, key: key, plainExtension: plainExtension) {
+                if isImage { decryptedImages += 1 } else { decryptedAudio += 1 }
+            }
+        }
+        let total = decryptedImages + decryptedAudio
+        if total > 0 {
+            updateSystemJsonFlags(in: gameRoot, images: decryptedImages, audio: decryptedAudio)
+        }
+        return total
+    }
+
+    // MARK: - Key
+
+    /// The 16-byte key from data/System.json "encryptionKey"
+    /// (32 hex chars). Nil when there is no System.json, no key,
+    /// or the key isn't 32 hex chars.
+    private static func encryptionKey(in gameRoot: URL) -> [UInt8]? {
+        let systemURL = gameRoot.appendingPathComponent("data/System.json")
+        guard let data = try? Data(contentsOf: systemURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let hex = json["encryptionKey"] as? String
+        else { return nil }
+        return bytes(fromHex: hex)
+    }
+
+    private static func bytes(fromHex hex: String) -> [UInt8]? {
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count == 32 else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(16)
+        var index = clean.startIndex
+        for _ in 0..<16 {
+            let next = clean.index(index, offsetBy: 2)
+            guard let byte = UInt8(clean[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
+    }
+
+    // MARK: - File discovery
+
+    /// Encrypted extension -> plain extension.
+    private static func plainExtension(for url: URL) -> String? {
+        switch url.pathExtension.lowercased() {
+        case "rpgmvp", "png_": return "png"
+        case "rpgmvo", "ogg_": return "ogg"
+        case "rpgmvm", "m4a_": return "m4a"
+        default: return nil
+        }
+    }
+
+    /// All files under `gameRoot` with an encrypted extension.
+    /// Collected up front (before any file is deleted) so the
+    /// enumeration isn't mutated by the decryption itself.
+    private static func encryptedFiles(in gameRoot: URL) -> [URL] {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: gameRoot,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+        var found: [URL] = []
+        for case let url as URL in enumerator {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+            guard plainExtension(for: url) != nil else { continue }
+            found.append(url)
+        }
+        return found
+    }
+
+    // MARK: - Decryption
+
+    /// Decrypts one file in place: writes the plain file next to it
+    /// and deletes the encrypted original. Returns true only if the
+    /// plain file was written. A file whose first bytes don't start
+    /// with "RPGMV" is left alone (already plain, or not actually
+    /// encrypted). For PNGs, the decrypted bytes must start with
+    /// the PNG signature before the original is replaced.
+    private static func decryptFile(_ url: URL, key: [UInt8], plainExtension: String) -> Bool {
+        guard let data = try? Data(contentsOf: url), data.count > 32 else { return false }
+        // Header is 16 bytes, starting with ASCII "RPGMV".
+        guard data.prefix(5) == Data("RPGMV".utf8) else { return false }
+
+        var plain = Data(capacity: data.count - 16)
+        // Bytes 16..<32 are the real file's first 16 bytes, XORed
+        // with the key; everything from byte 32 on is untouched.
+        for i in 0..<16 {
+            plain.append(data[16 + i] ^ key[i])
+        }
+        plain.append(data[32...])
+
+        if plainExtension == "png" {
+            let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            guard plain.prefix(8).elementsEqual(pngSignature) else { return false }
+        }
+
+        let destination = url.deletingPathExtension().appendingPathExtension(plainExtension)
+        do {
+            try plain.write(to: destination, options: [.atomic])
+        } catch {
+            return false
+        }
+        // Plain file is safely on disk; the encrypted original can go.
+        // If deleting it fails, the plain file still wins (the engine
+        // is told to load plain files — see updateSystemJsonFlags).
+        try? FileManager.default.removeItem(at: url)
+        return true
+    }
+
+    // MARK: - System.json flags
+
+    /// Sets hasEncryptedImages / hasEncryptedAudio to false in
+    /// data/System.json, but only for the kinds actually decrypted
+    /// and only when the key already exists in the file. Leaves
+    /// encryptionKey (and everything else) untouched. A failed
+    /// write is swallowed — it must never fail the import.
+    private static func updateSystemJsonFlags(in gameRoot: URL, images: Int, audio: Int) {
+        let systemURL = gameRoot.appendingPathComponent("data/System.json")
+        guard let data = try? Data(contentsOf: systemURL),
+              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return }
+        var changed = false
+        if images > 0, json["hasEncryptedImages"] != nil {
+            json["hasEncryptedImages"] = false
+            changed = true
+        }
+        if audio > 0, json["hasEncryptedAudio"] != nil {
+            json["hasEncryptedAudio"] = false
+            changed = true
+        }
+        guard changed else { return }
+        guard let out = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted]) else { return }
+        try? out.write(to: systemURL, options: [.atomic])
+    }
+}
