@@ -50,7 +50,12 @@ falling back to `package.json` ("name"), then the ZIP file name.
 The app's Documents folder is visible in the Files app, under
 **On My iPhone → iOSRPGM**. (That is the display name —
 the home-screen name and the Files folder name. The bundle id is
-still `com.jose10espinoza.rpgmakerplayer`.)
+still `com.jose10espinoza.rpgmakerplayer`.) If the folder does not
+appear, make sure you are on build 11 or later: earlier builds set
+the file-sharing key in the project, but Xcode 26 stripped it from
+the generated Info.plist, so build 11 injects it into the built
+app with a build script — check the built Info.plist carries
+`UIFileSharingEnabled` if it ever goes missing again.
 
 Inside it you will find:
 
@@ -142,6 +147,27 @@ Two consequences worth knowing:
 - Saves belong to the game folder's location, so renaming a game in
   Files would orphan its saves. Don't rename game folders by hand.
 
+### If a game crashes on boot
+
+Do not guess — send the debug log. The app writes a small log to
+**Documents/iOSRPGM-debug.log** (in the Files app, next to the
+`Games/` folder) with timestamps for: player created, load started,
+load finished, load failed, and the web content process stopping.
+It keeps only the last ~200 lines.
+
+If a game stops when you tap it, send:
+
+- **When it stops** — immediately on tap, a black screen, or
+  after the title screen appears.
+- **The debug log** — open `iOSRPGM-debug.log` in Files and send
+  it (or a screenshot of its last lines).
+
+If the web content process stopped, the app shows "The game
+process stopped — this usually means it ran out of memory" with a
+Try Again button instead of a blank screen. That usually means
+the game (or a heavy plugin) used too much memory on boot — the
+log's last lines say how far it got.
+
 ### Leaving a game
 
 Tap **‹** in the top bar. Leaving is always safe — the game only
@@ -220,7 +246,15 @@ the app actually changed.
   the game's `index.html` with read access scoped to its own folder,
   persistent data store (saves), no-scroll/no-bounce, media autoplay
   without a tap. File access from file URLs is enabled so the game
-  can load its `data/*.json` files.
+  can load its `data/*.json` files. If the web content process
+  dies (usually out of memory on a heavy game), it shows a clear
+  error with Try Again instead of a blank screen. A `DebugLog`
+  helper in the same file writes timestamped player events to
+  Documents/iOSRPGM-debug.log (last ~200 lines) for diagnosing
+  boot crashes — see "If a game crashes on boot" above.
+  Build 11 also injects `UIFileSharingEnabled` into the built
+  Info.plist with a Run Script build phase, because Xcode 26
+  strips that key from the generated Info.plist.
 - `GameInput.swift` — the one shared button vocabulary. The
   injected `window.__rpgInput(name, down)` sends a synthetic
   keyboard event *and* writes `Input._currentState`, because neither

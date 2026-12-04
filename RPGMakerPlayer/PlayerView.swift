@@ -1,6 +1,39 @@
 import SwiftUI
 import WebKit
 
+/// Append-only debug log the user can send us when a game crashes on
+/// boot: Documents/iOSRPGM-debug.log (NOT inside Games/, so it is
+/// visible in the Files app next to the Games folder). Kept to the
+/// last ~200 lines so it never grows unbounded. Logging never throws
+/// and never affects play — every failure here is swallowed.
+enum DebugLog {
+    static let fileName = "iOSRPGM-debug.log"
+    private static let maxLines = 200
+
+    static var url: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(fileName)
+    }
+
+    static func log(_ message: String) {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let line = "\(formatter.string(from: Date())) \(message)"
+        do {
+            var lines: [String] = []
+            if let existing = try? String(contentsOf: url, encoding: .utf8) {
+                lines = existing.components(separatedBy: .newlines)
+            }
+            lines.append(line)
+            let kept = lines.filter { !$0.isEmpty }.suffix(maxLines)
+            try kept.joined(separator: "\n").appending("\n")
+                .write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            // Never let logging break the game.
+        }
+    }
+}
+
 /// Owns the single WKWebView that plays one game.
 ///
 /// Saves: the configuration uses `WKWebsiteDataStore.default()` — the
@@ -50,8 +83,10 @@ final class GamePlayer: ObservableObject {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = false
         self.webView = webView
+        DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.lastPathComponent)\"")
         // Read access is scoped to this game's folder only — the page
         // can load its own files and nothing else on disk.
+        DebugLog.log("loadFileURL started index=\"\(game.indexURL.path)\"")
         webView.loadFileURL(game.indexURL, allowingReadAccessTo: game.folderURL)
     }
 
@@ -63,6 +98,8 @@ final class GamePlayer: ObservableObject {
     func reload() {
         loadError = nil
         isLoading = true
+        DebugLog.log("reload tapped game=\"\(game.title)\"")
+        DebugLog.log("loadFileURL started index=\"\(game.indexURL.path)\"")
         webView.loadFileURL(game.indexURL, allowingReadAccessTo: game.folderURL)
     }
 }
@@ -87,10 +124,12 @@ struct GameWebView: UIViewRepresentable {
         init(player: GamePlayer) { self.player = player }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            DebugLog.log("didFinish navigation")
             Task { @MainActor in self.player.isLoading = false }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            DebugLog.log("didFail navigation error=\"\(error.localizedDescription)\" (\( (error as NSError).domain) \((error as NSError).code))")
             Task { @MainActor in
                 self.player.isLoading = false
                 self.player.loadError = error.localizedDescription
@@ -100,9 +139,23 @@ struct GameWebView: UIViewRepresentable {
         func webView(
             _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
         ) {
+            DebugLog.log("didFailProvisionalNavigation error=\"\(error.localizedDescription)\" (\( (error as NSError).domain) \((error as NSError).code))")
             Task { @MainActor in
                 self.player.isLoading = false
                 self.player.loadError = error.localizedDescription
+            }
+        }
+
+        /// The web content process died (most commonly the OS killed
+        /// it for memory — a heavy game can do this on boot). The app
+        /// itself did not crash, so do NOT leave a blank screen: show
+        /// the error UI with Try Again, and log it so the cause can
+        /// be diagnosed from the debug log.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            DebugLog.log("webContentProcessDidTerminate — game process stopped (often out of memory)")
+            Task { @MainActor in
+                self.player.isLoading = false
+                self.player.loadError = "The game process stopped — this usually means it ran out of memory. Try reloading, and if it keeps happening, tell Kairi at what point it stops."
             }
         }
 
@@ -193,6 +246,7 @@ struct PlayerView: View {
             UIApplication.shared.isIdleTimerDisabled = true
         }
         .onDisappear {
+            DebugLog.log("player disappeared game=\"\(game.title)\"")
             controllers.releaseAll()
             controllers.stop()
             UIApplication.shared.isIdleTimerDisabled = false

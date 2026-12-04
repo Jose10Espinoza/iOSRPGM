@@ -158,6 +158,7 @@
 				A1C75896BA462F4D3FF3CEFE /* Sources */,
 				17B5DB56830221856B70F674 /* Frameworks */,
 				5C08A941FA6AEB8665C9DFC7 /* Resources */,
+				2D0034BE88F54C3FACAE3326 /* Inject UIFileSharingEnabled */,
 			);
 			buildRules = (
 			);
@@ -247,6 +248,27 @@
 			AC239F2FEF0483105F15A8CE /* URL+ZIP.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		2D0034BE88F54C3FACAE3326 /* Inject UIFileSharingEnabled */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Inject UIFileSharingEnabled";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "PLIST=\"$TARGET_BUILD_DIR/$INFOPLIST_PATH\"\nif [ ! -f \"$PLIST\" ]; then PLIST=\"$BUILT_PRODUCTS_DIR/$INFOPLIST_PATH\"; fi\nif [ -f \"$PLIST\" ]; then\n  /usr/libexec/PlistBuddy -c \"Add :UIFileSharingEnabled bool true\" \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Set :UIFileSharingEnabled true\" \"$PLIST\"\n  echo \"UIFileSharingEnabled set in $PLIST\"\nelse\n  echo \"warning: Info.plist not found at $PLIST\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
 		53B80F0F54AC5ABE1FFEC28A /* Debug */ = {
