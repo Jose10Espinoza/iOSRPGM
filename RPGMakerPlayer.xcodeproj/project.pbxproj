@@ -18,6 +18,7 @@
 		698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */; };
 		FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */; };
 		95422BCDC2E648CB8B227914 /* AssetDecrypter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8541F4AC20D342D682301D88 /* AssetDecrypter.swift */; };
+		4EC862208AD1B8FB54BC0892 /* LocalGameServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */; };
 		4DFB337CE748218AC2410C7E /* Archive+BackingConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C4CB2E8DDAE70E85E17382 /* Archive+BackingConfiguration.swift */; };
 		32027EAE886A489FFAB6B877 /* Archive+Deprecated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20FE721DD45F087E64BA7048 /* Archive+Deprecated.swift */; };
 		EEBCBD64B7AAB72BD260CE15 /* Archive+Helpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEEC16864F3A1FFAA205F7BE /* Archive+Helpers.swift */; };
@@ -55,6 +56,7 @@
 		EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadOverlay.swift; sourceTree = "<group>"; };
 		051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameControllerManager.swift; sourceTree = "<group>"; };
 		8541F4AC20D342D682301D88 /* AssetDecrypter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetDecrypter.swift; sourceTree = "<group>"; };
+		BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalGameServer.swift; sourceTree = "<group>"; };
 		B1C4CB2E8DDAE70E85E17382 /* Archive+BackingConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Archive+BackingConfiguration.swift"; sourceTree = "<group>"; };
 		20FE721DD45F087E64BA7048 /* Archive+Deprecated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Archive+Deprecated.swift"; sourceTree = "<group>"; };
 		CEEC16864F3A1FFAA205F7BE /* Archive+Helpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Archive+Helpers.swift"; sourceTree = "<group>"; };
@@ -106,6 +108,7 @@
 			EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */,
 			051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */,
 			8541F4AC20D342D682301D88 /* AssetDecrypter.swift */,
+			BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */,
 			7DA096501A41748927740C65 /* ZIPFoundation */,
 				1EBC2402BE7BAD856C54430B /* Assets.xcassets */, 
 			);
@@ -225,6 +228,7 @@
 			698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */,
 			FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */,
 			95422BCDC2E648CB8B227914 /* AssetDecrypter.swift in Sources */,
+			4EC862208AD1B8FB54BC0892 /* LocalGameServer.swift in Sources */,
 			4DFB337CE748218AC2410C7E /* Archive+BackingConfiguration.swift in Sources */,
 			32027EAE886A489FFAB6B877 /* Archive+Deprecated.swift in Sources */,
 			EEBCBD64B7AAB72BD260CE15 /* Archive+Helpers.swift in Sources */,

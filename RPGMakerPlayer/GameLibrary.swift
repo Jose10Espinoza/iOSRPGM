@@ -76,6 +76,11 @@ final class GameLibrary: ObservableObject {
     func ensureDocuments() {
         let fm = FileManager.default
         try? fm.createDirectory(at: Self.gamesDirectory, withIntermediateDirectories: true)
+        // Create the debug log on launch, not only when a game is
+        // opened: in build 11 the log was first written inside
+        // GamePlayer.init, so a crash before that left no log file
+        // at all — which is why Jose "cant find a log".
+        DebugLog.log("app launched — Documents ready")
         let readme = Self.documentsDirectory.appendingPathComponent("README.txt")
         guard !fm.fileExists(atPath: readme.path) else { return }
         let text = """

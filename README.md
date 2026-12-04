@@ -151,9 +151,15 @@ Two consequences worth knowing:
 
 Do not guess — send the debug log. The app writes a small log to
 **Documents/iOSRPGM-debug.log** (in the Files app, next to the
-`Games/` folder) with timestamps for: player created, load started,
-load finished, load failed, and the web content process stopping.
-It keeps only the last ~200 lines.
+`Games/` folder) with timestamps for: app launched, opening a game,
+player created, http server started, load started, load finished,
+load failed, and the web content process stopping.
+It keeps only the last ~200 lines. The log is created on app
+launch, so it exists even if a game crashes before the player
+starts — and you can also read it inside the app: tap the
+**doc.text button at the top-left of the library** to open it,
+with a Copy button. If the sheet says "No log file yet", the app
+hasn't written one.
 
 If a game stops when you tap it, send:
 
@@ -242,19 +248,32 @@ the app actually changed.
   last one returned COMPRESSION_STATUS_ERROR on the SAO β10
   archive — so the custom code was deleted, not patched a third
   time.
-- `PlayerView.swift` — the full-screen `WKWebView` player. Loads
-  the game's `index.html` with read access scoped to its own folder,
-  persistent data store (saves), no-scroll/no-bounce, media autoplay
-  without a tap. File access from file URLs is enabled so the game
-  can load its `data/*.json` files. If the web content process
+- `PlayerView.swift` — the full-screen `WKWebView` player. The
+  game is served over http://127.0.0.1 by `LocalGameServer` (see
+  below), persistent data store (saves), no-scroll/no-bounce,
+  media autoplay without a tap. If the web content process
   dies (usually out of memory on a heavy game), it shows a clear
   error with Try Again instead of a blank screen. A `DebugLog`
   helper in the same file writes timestamped player events to
   Documents/iOSRPGM-debug.log (last ~200 lines) for diagnosing
-  boot crashes — see "If a game crashes on boot" above.
-  Build 11 also injects `UIFileSharingEnabled` into the built
-  Info.plist with a Run Script build phase, because Xcode 26
-  strips that key from the generated Info.plist.
+  boot crashes — see "If a game crashes on boot" above. The log
+  is created on app launch (`GameLibrary.ensureDocuments`) and
+  before the player is created, so a crash in player setup still
+  leaves a log. Build 11 also injects `UIFileSharingEnabled` into
+  the built Info.plist with a Run Script build phase, because
+  Xcode 26 strips that key from the generated Info.plist.
+- `LocalGameServer.swift` — minimal localhost HTTP server (Network
+  framework, loopback only, fixed port 8123 so saves stay on one
+  origin) serving one game folder: GET/HEAD, Range requests for
+  audio/video seeking, correct Content-Types, path-traversal
+  rejection, 64 KiB chunked streaming. Build 12 replaced
+  `loadFileURL` with this: the old player enabled file:// XHR
+  with two undocumented KVC calls on WKPreferences
+  (`allowFileAccessFromFileURLs` /
+  `allowUniversalAccessFromFileURLs`), which can throw
+  NSUnknownKeyException on iOS 27 and crash the whole app the
+  moment a game is tapped — before any log line. `loadFileURL`
+  remains only as a fallback if the server fails to start.
 - `GameInput.swift` — the one shared button vocabulary. The
   injected `window.__rpgInput(name, down)` sends a synthetic
   keyboard event *and* writes `Input._currentState`, because neither
@@ -307,7 +326,8 @@ rpgmaker-player-ios/
 │   ├── AssetDecrypter.swift           # MV/MZ encrypted assets -> plain, at import
 │   ├── ZipExtractor.swift            # ZIP extraction via vendored ZIPFoundation
 │   ├── ZIPFoundation/                # ZIPFoundation 0.9.19 (MIT), vendored sources
-│   ├── PlayerView.swift              # fullscreen WKWebView player, saves
+│   ├── PlayerView.swift              # fullscreen WKWebView player, saves, debug log
+│   ├── LocalGameServer.swift         # localhost HTTP server for the game folder
 │   ├── GameInput.swift               # shared button -> JS input bridge
 │   ├── GamepadOverlay.swift          # on-screen D-pad + A/B/Menu
 │   ├── GameControllerManager.swift   # Xbox / PS5 / MFi controller support

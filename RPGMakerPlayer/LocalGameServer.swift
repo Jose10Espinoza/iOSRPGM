@@ -1,0 +1,374 @@
+import Foundation
+import Network
+
+/// Minimal static-file HTTP server on localhost, serving one game
+/// folder to the WKWebView.
+///
+/// Why this exists: the old player loaded the game with
+/// `loadFileURL` plus two undocumented KVC calls on WKPreferences
+/// (`allowFileAccessFromFileURLs` /
+/// `allowUniversalAccessFromFileURLs`). On iOS 27 those calls can throw
+/// NSUnknownKeyException and crash the whole app the moment a game is
+/// tapped — before any log line, which is exactly the crash Jose saw
+/// (build 11: tap game, app exits, no log). Serving over http://
+/// 127.0.0.1 needs no private API: XHR/fetch to the same origin just
+/// works, and the game loads its data/*.json, images and audio like
+/// any normal web page.
+///
+/// Fixed port: localStorage (where RPG Maker saves live) is scoped
+/// by origin, and the origin includes the port — so the server tries
+/// port 8123 first and only moves up if that port is already taken.
+/// A different port on a later launch would orphan saves from the
+/// earlier port, so the chosen port is logged.
+///
+/// Safety: only files under the game root are served (path traversal
+/// rejected), only the loopback interface is used
+/// (`requiredInterfaceType = .loopback`), and only GET/HEAD are
+/// honoured. Range requests are supported so audio/video can seek.
+final class LocalGameServer {
+    private let root: URL
+    private let queue = DispatchQueue(label: "iOSRPGM.LocalGameServer")
+    private var listener: NWListener?
+    private var completion: ((UInt16?) -> Void)?
+    private var finished = false
+
+    /// Preferred ports, in order. 8123 first so the origin (and
+    /// therefore saves) is stable across launches.
+    private let preferredPorts: [UInt16] = [8123, 8124, 8125, 8126, 8127, 8128, 8129, 8130]
+
+    init(root: URL) {
+        self.root = root.standardizedFileURL
+    }
+
+    /// Start listening. Calls completion exactly once, on the main
+    /// thread, with the port actually bound, or nil if no port worked.
+    func start(completion: @escaping (UInt16?) -> Void) {
+        self.completion = completion
+        tryNextPort(at: 0)
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            self?.listener?.cancel()
+            self?.listener = nil
+        }
+    }
+
+    // MARK: - Binding
+
+    private func tryNextPort(at index: Int) {
+        guard index < preferredPorts.count else {
+            finish(with: nil)
+            return
+        }
+        let port = preferredPorts[index]
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        let listener = NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port)!)
+        self.listener = listener
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.finish(with: port)
+            case .failed:
+                self.listener?.cancel()
+                self.listener = nil
+                self.queue.async { self.tryNextPort(at: index + 1) }
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        listener.start(queue: queue)
+    }
+
+    private func finish(with port: UInt16?) {
+        guard !finished else { return }
+        finished = true
+        if let port {
+            DebugLog.log("http server started port=\(port) root=\"\(root.lastPathComponent)\"")
+        } else {
+            DebugLog.log("http server failed to start (no free port)")
+        }
+        let completion = self.completion
+        self.completion = nil
+        DispatchQueue.main.async { completion?(port) }
+    }
+
+    // MARK: - Connections
+
+    private func handle(_ connection: NWConnection) {
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                self?.receiveRequest(on: connection, accumulated: Data())
+            case .failed, .cancelled:
+                connection.cancel()
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    private func receiveRequest(on connection: NWConnection, accumulated: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, isComplete, error in
+            guard let self else { connection.cancel(); return }
+            if let error {
+                DebugLog.log("http server receive error: \(error.localizedDescription)")
+                connection.cancel()
+                return
+            }
+            var buffer = accumulated
+            if let data { buffer.append(data) }
+            if let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                let headerData = buffer[buffer.startIndex..<headerEnd.lowerBound]
+                self.respond(to: headerData, on: connection)
+            } else if isComplete || buffer.count >= 16_384 {
+                self.sendSimple(connection, status: "400 Bad Request", body: "Bad request")
+            } else {
+                self.receiveRequest(on: connection, accumulated: buffer)
+            }
+        }
+    }
+
+    // MARK: - Responding
+
+    private func respond(to headerData: Data, on connection: NWConnection) {
+        guard let headerText = String(data: headerData, encoding: .utf8) else {
+            sendSimple(connection, status: "400 Bad Request", body: "Bad request")
+            return
+        }
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else {
+            sendSimple(connection, status: "400 Bad Request", body: "Bad request")
+            return
+        }
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2 else {
+            sendSimple(connection, status: "400 Bad Request", body: "Bad request")
+            return
+        }
+        let method = String(parts[0]).uppercased()
+        var rawPath = String(parts[1])
+        guard method == "GET" || method == "HEAD" else {
+            sendSimple(connection, status: "405 Method Not Allowed", body: "Only GET and HEAD are supported")
+            return
+        }
+        // Strip any query string.
+        if let q = rawPath.firstIndex(of: "?") { rawPath = String(rawPath[..<q]) }
+        guard let decoded = rawPath.removingPercentEncoding else {
+            sendSimple(connection, status: "400 Bad Request", body: "Bad path")
+            return
+        }
+        var relative = decoded
+        if relative.hasPrefix("/") { relative.removeFirst() }
+        if relative.isEmpty { relative = "index.html" }
+        // Reject path traversal outright.
+        let components = relative.split(separator: "/").map(String.init)
+        guard !components.isEmpty, !components.contains(".."), !relative.hasPrefix("/") else {
+            sendSimple(connection, status: "403 Forbidden", body: "Forbidden")
+            return
+        }
+        var fileURL = root
+        for component in components { fileURL.appendPathComponent(component) }
+        fileURL = fileURL.standardizedFileURL
+        guard fileURL.path == root.path || fileURL.path.hasPrefix(root.path + "/") else {
+            sendSimple(connection, status: "403 Forbidden", body: "Forbidden")
+            return
+        }
+        // A directory request serves its index.html.
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
+            DebugLog.log("http 404 \"\(relative)\"")
+            sendSimple(connection, status: "404 Not Found", body: "Not found")
+            return
+        }
+        if isDir.boolValue {
+            fileURL = fileURL.appendingPathComponent("index.html").standardizedFileURL
+            guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                DebugLog.log("http 404 \"\(relative)\" (directory, no index.html)")
+                sendSimple(connection, status: "404 Not Found", body: "Not found")
+                return
+            }
+        }
+        serveFile(fileURL, method: method, headers: headerLines(lines), on: connection)
+    }
+
+    private func headerLines(_ lines: [String]) -> [String: String] {
+        var result: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            result[key] = value
+        }
+        return result
+    }
+
+    private func serveFile(_ fileURL: URL, method: String, headers: [String: String], on connection: NWConnection) {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let sizeNumber = attrs[.size] as? NSNumber else {
+            sendSimple(connection, status: "404 Not Found", body: "Not found")
+            return
+        }
+        let fileSize = UInt64(sizeNumber.uint64Value)
+        let contentType = contentType(for: fileURL.pathExtension)
+
+        // Empty file: headers only, no body math (avoids UInt64
+        // underflow on fileSize - 1 below).
+        if fileSize == 0 {
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            sendBytes(connection, Data(header.utf8)) { connection.cancel() }
+            return
+        }
+
+        // Range: bytes=start-end, bytes=start-, or bytes=-suffix.
+        var range: (start: UInt64, end: UInt64)? = nil
+        var statusLine = "200 OK"
+        if let rangeHeader = headers["range"], rangeHeader.hasPrefix("bytes=") {
+            let spec = String(rangeHeader.dropFirst("bytes=".count))
+            let bounds = spec.split(separator: "-", omittingEmptySubsequences: false)
+            if bounds.count == 2 {
+                if let start = UInt64(bounds[0]), bounds[1].isEmpty {
+                    range = (start, fileSize - 1)
+                } else if let end = UInt64(bounds[1]), bounds[0].isEmpty {
+                    let suffix = min(end, fileSize)
+                    range = (fileSize - suffix, fileSize - 1)
+                } else if let start = UInt64(bounds[0]), let end = UInt64(bounds[1]) {
+                    range = (start, min(end, fileSize - 1))
+                }
+                if let range, range.start >= fileSize || range.start > range.end {
+                    let header = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(fileSize)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    sendBytes(connection, Data(header.utf8)) { connection.cancel() }
+                    return
+                }
+                if range != nil { statusLine = "206 Partial Content" }
+            }
+        }
+
+        let start = range?.start ?? 0
+        let end = range?.end ?? (fileSize - 1)
+        let length = fileSize == 0 ? 0 : (end - start + 1)
+        var header = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(length)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+        if let range {
+            header += "Content-Range: bytes \(range.start)-\(range.end)/\(fileSize)\r\n"
+        }
+        header += "\r\n"
+        let headerData = Data(header.utf8)
+        if method == "HEAD" || fileSize == 0 {
+            sendBytes(connection, headerData) { connection.cancel() }
+            return
+        }
+        sendBytes(connection, headerData) { [weak self] in
+            guard let self else { connection.cancel(); return }
+            self.queue.async {
+                self.streamFile(fileURL, from: start, length: length, on: connection)
+            }
+        }
+    }
+
+    /// Stream a byte range of a file to the connection in 64 KiB
+    /// chunks, so a large video/audio file is never loaded whole.
+    /// Async recursion: each chunk is sent, and the next chunk is
+    /// read only after that send completes. Never block the server
+    /// queue waiting for a send — the send completion runs on this
+    /// same queue, so blocking it would deadlock.
+    private func streamFile(_ fileURL: URL, from start: UInt64, length: UInt64, on connection: NWConnection) {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+            connection.cancel()
+            return
+        }
+        do {
+            try handle.seek(toOffset: start)
+        } catch {
+            try? handle.close()
+            connection.cancel()
+            return
+        }
+        sendNextChunk(handle: handle, remaining: length, on: connection)
+    }
+
+    private func sendNextChunk(handle: FileHandle, remaining: UInt64, on connection: NWConnection) {
+        guard remaining > 0 else {
+            try? handle.close()
+            connection.cancel()
+            return
+        }
+        let toRead = Int(min(remaining, 64 * 1024))
+        let chunk: Data
+        do {
+            guard let data = try handle.read(upToCount: toRead), !data.isEmpty else {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            chunk = data
+        } catch {
+            try? handle.close()
+            connection.cancel()
+            return
+        }
+        connection.send(content: chunk, completion: .contentProcessed({ [weak self] error in
+            guard let self else {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            if error != nil {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            let left = remaining - UInt64(chunk.count)
+            self.queue.async {
+                self.sendNextChunk(handle: handle, remaining: left, on: connection)
+            }
+        }))
+    }
+
+    // MARK: - Small helpers
+
+    private func sendSimple(_ connection: NWConnection, status: String, body: String) {
+        let bodyData = Data(body.utf8)
+        let response = "HTTP/1.1 \(status)\r\nContent-Type: text/plain\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+        var data = Data(response.utf8)
+        data.append(bodyData)
+        sendBytes(connection, data) { connection.cancel() }
+    }
+
+    private func sendBytes(_ connection: NWConnection, _ data: Data, completion: @escaping () -> Void) {
+        connection.send(content: data, completion: .contentProcessed({ _ in completion() }))
+    }
+
+    private func contentType(for ext: String) -> String {
+        switch ext.lowercased() {
+        case "html", "htm": return "text/html"
+        case "js", "mjs": return "text/javascript"
+        case "json": return "application/json"
+        case "css": return "text/css"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "svg": return "image/svg+xml"
+        case "ico": return "image/x-icon"
+        case "ogg": return "audio/ogg"
+        case "m4a": return "audio/mp4"
+        case "mp3": return "audio/mpeg"
+        case "wav": return "audio/wav"
+        case "webm": return "video/webm"
+        case "mp4": return "video/mp4"
+        case "txt": return "text/plain"
+        case "xml": return "application/xml"
+        case "woff": return "font/woff"
+        case "woff2": return "font/woff2"
+        case "ttf": return "font/ttf"
+        case "otf": return "font/otf"
+        default: return "application/octet-stream"
+        }
+    }
+}

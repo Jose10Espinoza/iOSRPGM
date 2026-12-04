@@ -15,6 +15,13 @@ enum DebugLog {
             .appendingPathComponent(fileName)
     }
 
+    static func read() -> String {
+        if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
+            return text
+        }
+        return "No log file yet — the app hasn't written one."
+    }
+
     static func log(_ message: String) {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -49,6 +56,14 @@ final class GamePlayer: ObservableObject {
     @Published var isLoading = true
     @Published var loadError: String?
 
+    /// Localhost server serving this game's folder. Kept alive for
+    /// the whole player session — stopping it would kill the page.
+    private let server: LocalGameServer
+    /// The http://127.0.0.1:<port>/index.html URL the game loads
+    /// from, once the server is up. Nil while starting / if the
+    /// server failed (then loadFileURL is the fallback).
+    private var baseURL: URL?
+
     init(game: GameInfo) {
         self.game = game
         let config = WKWebViewConfiguration()
@@ -65,15 +80,14 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
-        // RPG Maker loads its data files (data/*.json, audio, images)
-        // with XHR/fetch from a file:// page. Without these, those
-        // requests are blocked and the game never gets past a black
-        // screen. These are undocumented WKPreferences keys, but they
-        // are the standard approach every local-file game wrapper uses;
-        // the fallback if they ever stop working is to serve the game
-        // folder over an embedded localhost HTTP server instead.
-        config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
-        config.preferences.setValue(true, forKey: "allowUniversalAccessFromFileURLs")
+        // NO private-API KVC calls on WKPreferences here. The old
+        // code set allowFileAccessFromFileURLs /
+        // allowUniversalAccessFromFileURLs via setValue(forKey:);
+        // on iOS 27 that can throw NSUnknownKeyException and crash
+        // the whole app the moment a game is tapped — before any
+        // log line, which is exactly the build 11 crash. Instead the
+        // game is served over http://127.0.0.1 by LocalGameServer,
+        // where XHR/fetch to the same origin just works.
 
         let webView = WKWebView(frame: .zero, configuration: config)
         // The game owns touch input: no scrolling, no bounce, no
@@ -83,11 +97,33 @@ final class GamePlayer: ObservableObject {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = false
         self.webView = webView
-        DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.lastPathComponent)\"")
-        // Read access is scoped to this game's folder only — the page
-        // can load its own files and nothing else on disk.
-        DebugLog.log("loadFileURL started index=\"\(game.indexURL.path)\"")
-        webView.loadFileURL(game.indexURL, allowingReadAccessTo: game.folderURL)
+
+        // Serve the folder holding index.html (the game root — root
+        // index.html, or www/ when that's the layout).
+        let gameRoot = game.indexURL.deletingLastPathComponent()
+        let server = LocalGameServer(root: gameRoot)
+        self.server = server
+        DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
+        server.start { [weak self] port in
+            guard let self else { return }
+            guard let port else {
+                // No free localhost port (shouldn't happen): fall back
+                // to loading the file directly. XHR from file:// may
+                // be blocked, but a black screen beats a crash.
+                DebugLog.log("http server failed — falling back to loadFileURL")
+                self.webView.loadFileURL(self.game.indexURL, allowingReadAccessTo: self.game.folderURL)
+                return
+            }
+            let url = URL(string: "http://127.0.0.1:\(port)/index.html")!
+            self.baseURL = url
+            DebugLog.log("loading game over http url=\"\(url.absoluteString)\"")
+            self.webView.load(URLRequest(url: url))
+        }
+    }
+
+    func stopServer() {
+        DebugLog.log("http server stopping game=\"\(game.title)\"")
+        server.stop()
     }
 
     /// One press/release of a virtual or physical button.
@@ -99,8 +135,13 @@ final class GamePlayer: ObservableObject {
         loadError = nil
         isLoading = true
         DebugLog.log("reload tapped game=\"\(game.title)\"")
-        DebugLog.log("loadFileURL started index=\"\(game.indexURL.path)\"")
-        webView.loadFileURL(game.indexURL, allowingReadAccessTo: game.folderURL)
+        if let baseURL {
+            DebugLog.log("loading game over http url=\"\(baseURL.absoluteString)\"")
+            webView.load(URLRequest(url: baseURL))
+        } else {
+            DebugLog.log("loadFileURL started index=\"\(game.indexURL.path)\"")
+            webView.loadFileURL(game.indexURL, allowingReadAccessTo: game.folderURL)
+        }
     }
 }
 
@@ -159,15 +200,21 @@ struct GameWebView: UIViewRepresentable {
             }
         }
 
-        /// A game page is local files only. If anything in it tries to
-        /// leave (a plugin link, for example), open it in Safari
+        /// The game is served from http://127.0.0.1 by the embedded
+        /// server (or, as a fallback, from file://). Anything else
+        /// leaving (a plugin link, for example) opens in Safari
         /// instead of navigating the game view away.
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            if let url = navigationAction.request.url, url.scheme != "file" {
+            if let url = navigationAction.request.url {
+                if url.scheme == "about" || url.scheme == "file" { decisionHandler(.allow); return }
+                if url.scheme == "http" && (url.host == "127.0.0.1" || url.host == "localhost") {
+                    decisionHandler(.allow)
+                    return
+                }
                 UIApplication.shared.open(url)
                 decisionHandler(.cancel)
             } else {
@@ -191,6 +238,10 @@ struct PlayerView: View {
     init(game: GameInfo, onExit: @escaping () -> Void) {
         self.game = game
         self.onExit = onExit
+        // Log BEFORE GamePlayer is created: in build 11 the first
+        // log line was inside GamePlayer.init, after the WKWebView
+        // setup — so a crash in that setup left no log at all.
+        DebugLog.log("opening game \"\(game.title)\" folder=\"\(game.folderName)\"")
         _player = StateObject(wrappedValue: GamePlayer(game: game))
     }
 
@@ -247,6 +298,7 @@ struct PlayerView: View {
         }
         .onDisappear {
             DebugLog.log("player disappeared game=\"\(game.title)\"")
+            player.stopServer()
             controllers.releaseAll()
             controllers.stop()
             UIApplication.shared.isIdleTimerDisabled = false

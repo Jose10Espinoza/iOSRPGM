@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// The library: every imported game, tap to play, swipe to delete.
@@ -9,6 +10,8 @@ struct LibraryView: View {
     @State private var showFolderImporter = false
     @State private var selectedGame: GameInfo?
     @State private var gamePendingDelete: GameInfo?
+    @State private var showDebugLog = false
+    @State private var debugLogText = ""
 
     var body: some View {
         NavigationStack {
@@ -56,6 +59,14 @@ struct LibraryView: View {
             }
             .navigationTitle("iOSRPGM")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        debugLogText = DebugLog.read()
+                        showDebugLog = true
+                    } label: {
+                        Label("Debug Log", systemImage: "doc.text")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button { showZipImporter = true } label: {
@@ -142,6 +153,26 @@ struct LibraryView: View {
             }
             .fullScreenCover(item: $selectedGame) { game in
                 PlayerView(game: game) { selectedGame = nil }
+            }
+            .sheet(isPresented: $showDebugLog) {
+                NavigationStack {
+                    ScrollView {
+                        Text(debugLogText)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                    }
+                    .navigationTitle("Debug Log")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { showDebugLog = false }
+                        }
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("Copy") { UIPasteboard.general.string = debugLogText }
+                        }
+                    }
+                }
             }
             .onAppear { library.refresh() }
         }
