@@ -220,6 +220,10 @@ enum AudioConverter {
                 }
                 try input.read(into: inBuffer)
                 guard inBuffer.frameLength > 0 else { break }
+                // The last chunk: tell the converter the stream
+                // ends here, so it flushes its trailing frames
+                // instead of dropping the tail of the track.
+                let isLastInput = input.framePosition >= input.length
                 // Output capacity: same frame count scaled by the
                 // rate ratio, plus headroom for the encoder's
                 // internal buffering (AAC frames are 1024 samples).
@@ -237,7 +241,7 @@ enum AudioConverter {
                     var error: NSError?
                     status = converter.convert(to: outBuffer, error: &error) { _, outStatus in
                         if supplied {
-                            outStatus.pointee = .noDataNow
+                            outStatus.pointee = isLastInput ? .endOfStream : .noDataNow
                             return nil
                         }
                         supplied = true
@@ -251,7 +255,10 @@ enum AudioConverter {
                     if outBuffer.frameLength > 0 {
                         try output.write(from: outBuffer)
                     }
-                } while status == .haveMoreData
+                    // .haveData means the converter has more output
+                    // from this input — call again. .inputRanDry /
+                    // .endOfStream mean this input buffer is done.
+                } while status == .haveData
             }
         }.value
     }
