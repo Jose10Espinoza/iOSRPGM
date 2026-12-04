@@ -88,6 +88,27 @@ final class GamePlayer: ObservableObject {
             forMainFrameOnly: true
         ))
         // The virtual gamepad / controller bridge (GameInput.swift).
+        // Before it: the ogg audio decoder + shim (GameAudio.swift).
+        // The engine ships .ogg audio only and WebKit on iOS cannot
+        // decode Vorbis, so without this every track is silent. The
+        // decoder is a vendored WASM file loaded from the bundle; if
+        // it is missing, the shim safely does nothing and audio stays
+        // exactly as it was. Verified in a JS harness on the VM (see
+        // GameAudio.swift) — playback on device is still unproven.
+        if let decoderSource = GameAudio.decoderScript {
+            config.userContentController.addUserScript(WKUserScript(
+                source: decoderSource,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        } else {
+            DebugLog.log("ogg decoder resource missing from bundle — audio stays silent")
+        }
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameAudio.shimScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         config.userContentController.addUserScript(WKUserScript(
             source: GameInput.bridgeScript,
             injectionTime: .atDocumentStart,
@@ -372,6 +393,11 @@ struct PlayerView: View {
             Button { showPad.toggle() } label: {
                 Image(systemName: showPad ? "gamecontroller.fill" : "gamecontroller")
             }
+            // The toggle icon alone is a ~24pt tap target over the
+            // web view — Jose had to long-hold it to open the pad.
+            // Give it a full 44x44 hit area.
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .font(.title3)
         .foregroundStyle(.white)

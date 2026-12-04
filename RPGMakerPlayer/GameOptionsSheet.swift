@@ -14,11 +14,24 @@ struct GameOptionsSheet: View {
 
     @State private var selectedTab = 0 // 0 = Plugins, 1 = Settings
     @State private var entries: [PluginEntry] = []
+    @State private var searchText = ""
     @State private var loadFailed = false
     @State private var backupExists = false
     @State private var errorMessage: String?
     @State private var showDebugLog = false
     @State private var debugLogText = ""
+
+    /// Plugins matching the search, by name or description
+    /// (case-insensitive substring). Empty search shows the full list.
+    private var filteredEntries: [PluginEntry] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return entries }
+        let needle = query.lowercased()
+        return entries.filter {
+            $0.name.lowercased().contains(needle)
+                || $0.description.lowercased().contains(needle)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -83,7 +96,16 @@ struct GameOptionsSheet: View {
             } else {
                 List {
                     Section {
-                        ForEach(entries) { entry in
+                        TextField("Search plugins", text: $searchText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Section {
+                        if filteredEntries.isEmpty {
+                            Text("No plugins match \"\(searchText)\".")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(filteredEntries) { entry in
                             Toggle(isOn: binding(for: entry)) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(entry.name)
@@ -98,7 +120,7 @@ struct GameOptionsSheet: View {
                             }
                         }
                     } footer: {
-                        Text("Takes effect next time you open the game. Turning off a plugin that other plugins depend on can break the game — if it does, restore the backup from Settings.")
+                        Text("Takes effect next time you open the game. Turning a plugin off removes its menus and features — they only come back if the plugin is turned on again. Turning off a plugin that other plugins depend on can break the game — if it does, restore the backup from Settings.")
                     }
                     if let errorMessage {
                         Section {
@@ -142,7 +164,7 @@ struct GameOptionsSheet: View {
                     Label("View Debug Log", systemImage: "doc.text")
                 }
             } footer: {
-                Text("Restoring puts back the original plugins.js from before your first change, and deletes the backup. Audio in this game is silent on iOS — it ships .ogg files only, and WebKit can't play .ogg.")
+                Text("Restoring puts back the original plugins.js from before your first change, and deletes the backup. Audio: this build decodes the game's .ogg files in the player (built-in Vorbis decoder) — if you still hear nothing, check the debug log for an 'ogg' line.")
             }
             if let errorMessage {
                 Section {

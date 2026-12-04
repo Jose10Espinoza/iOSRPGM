@@ -65,13 +65,27 @@ struct GamepadOverlay: View {
 /// hold-button instead of a tap: onChanged fires the moment the
 /// finger lands, onEnded fires when it lifts (or the touch is
 /// cancelled, e.g. by an incoming call).
+///
+/// Minimum press: RPG Maker polls Input._currentState once per
+/// frame (~60 fps), so a quick tap that lasts less than one frame
+/// is never seen by the game — the user had to long-hold a button
+/// for it to register. When the finger lifts before 100 ms have
+/// passed since touch-down, the release is delayed until 100 ms
+/// from touch-down, so the game always sees at least a few frames
+/// of the press. A hold past 100 ms releases immediately on lift,
+/// as before. A fresh press cancels any pending delayed release.
 private struct PadButton: View {
     let size: CGFloat
     let systemImage: String?
     let label: String?
     let onPressChanged: (Bool) -> Void
 
+    /// A press must be visible to the game for at least this long.
+    private static let minimumPressInterval: TimeInterval = 0.1
+
     @State private var isPressed = false
+    @State private var pressStartedAt: Date?
+    @State private var pendingRelease: DispatchWorkItem?
 
     var body: some View {
         ZStack {
@@ -93,14 +107,34 @@ private struct PadButton: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in
                     if !isPressed {
+                        // A re-press before a delayed release fired:
+                        // cancel the release, the button stays down.
+                        pendingRelease?.cancel()
+                        pendingRelease = nil
                         isPressed = true
+                        pressStartedAt = Date()
                         onPressChanged(true)
                     }
                 }
                 .onEnded { _ in
-                    isPressed = false
-                    onPressChanged(false)
+                    guard isPressed else { return }
+                    let elapsed = pressStartedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+                    let remaining = Self.minimumPressInterval - elapsed
+                    if remaining <= 0 {
+                        releaseNow()
+                    } else {
+                        let work = DispatchWorkItem { releaseNow() }
+                        pendingRelease = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
+                    }
                 }
         )
+    }
+
+    private func releaseNow() {
+        pendingRelease = nil
+        pressStartedAt = nil
+        isPressed = false
+        onPressChanged(false)
     }
 }

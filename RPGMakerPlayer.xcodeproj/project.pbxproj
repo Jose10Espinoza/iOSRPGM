@@ -43,6 +43,8 @@
 		84185581E45575FB0369434C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1EBC2402BE7BAD856C54430B /* Assets.xcassets */; };
 		B77112B234C8FF6B7CC4446B /* PluginManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */; };
 		281978EA2725364D7E3402CE /* GameOptionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */; };
+		D0BF054CD1DB64B3C5A20695 /* GameAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C7737AAD5868F233F3EC17D /* GameAudio.swift */; };
+		63CB051DDEFD97854341582B /* ogg-vorbis-decoder.min.js in Resources */ = {isa = PBXBuildFile; fileRef = D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -83,6 +85,8 @@
 		1EBC2402BE7BAD856C54430B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginManager.swift; sourceTree = "<group>"; };
 		DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameOptionsSheet.swift; sourceTree = "<group>"; };
+		5C7737AAD5868F233F3EC17D /* GameAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameAudio.swift; sourceTree = "<group>"; };
+		D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ogg-vorbis-decoder.min.js; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -115,6 +119,8 @@
 			BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */,
 			B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */,
 			DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */,
+			5C7737AAD5868F233F3EC17D /* GameAudio.swift */,
+			CA6EEA65F59F261560980B5F /* OggVorbis */,
 			7DA096501A41748927740C65 /* ZIPFoundation */,
 				1EBC2402BE7BAD856C54430B /* Assets.xcassets */, 
 			);
@@ -147,6 +153,14 @@
 				170D148C64B39CEE033F890A /* URL+ZIP.swift */,
 			);
 			path = ZIPFoundation;
+			sourceTree = "<group>";
+		};
+		CA6EEA65F59F261560980B5F /* OggVorbis */ = {
+			isa = PBXGroup;
+			children = (
+				D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */,
+			);
+			path = OggVorbis;
 			sourceTree = "<group>";
 		};
 		14CBFF450B3700CA15C4370E /* Products */ = {
@@ -218,6 +232,7 @@
 /* Begin PBXResourcesBuildPhase section */
 		5C08A941FA6AEB8665C9DFC7 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
 			84185581E45575FB0369434C /* Assets.xcassets in Resources */,
+			63CB051DDEFD97854341582B /* ogg-vorbis-decoder.min.js in Resources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
@@ -237,6 +252,7 @@
 			4EC862208AD1B8FB54BC0892 /* LocalGameServer.swift in Sources */,
 			B77112B234C8FF6B7CC4446B /* PluginManager.swift in Sources */,
 			281978EA2725364D7E3402CE /* GameOptionsSheet.swift in Sources */,
+			D0BF054CD1DB64B3C5A20695 /* GameAudio.swift in Sources */,
 			4DFB337CE748218AC2410C7E /* Archive+BackingConfiguration.swift in Sources */,
 			32027EAE886A489FFAB6B877 /* Archive+Deprecated.swift in Sources */,
 			EEBCBD64B7AAB72BD260CE15 /* Archive+Helpers.swift in Sources */,

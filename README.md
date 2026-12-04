@@ -151,9 +151,14 @@ Two consequences worth knowing:
 
 Long-press a game in the library and choose **Plugins & Settings**.
 The Plugins tab lists every plugin in that game's `js/plugins.js`
-with an on/off toggle. The Settings tab shows the game info, a
-button to restore `plugins.js` from backup, and a button to view
-the debug log.
+with an on/off toggle, and a search bar at the top that filters by
+plugin name or description (case-insensitive, live). The Settings
+tab shows the game info, a button to restore `plugins.js` from
+backup, and a button to view the debug log.
+
+- A change takes effect the next time you open the game.
+- Turning a plugin off removes its menus and features — they only
+  come back if the plugin is turned on again.
 
 - A change takes effect the next time you open the game.
 - The first time you flip a toggle for a game, the original
@@ -166,6 +171,23 @@ the debug log.
   game; if it does, restore the backup.
 - If a game has no `plugins.js`, or it can't be read, the sheet
   says "No plugins found for this game" and changes nothing.
+
+### Audio — .ogg files play through a built-in decoder
+
+MV/MZ games ship `.ogg` audio only, and WebKit on iOS cannot
+decode Vorbis, so before build 15 every track was silent (the
+engine asked for `.m4a`, which does not exist). Build 15 vendors
+a WASM Vorbis decoder (`@wasm-audio-decoders/ogg-vorbis` 0.1.19,
+MIT, `RPGMakerPlayer/OggVorbis/ogg-vorbis-decoder.min.js`) and
+injects a shim (`GameAudio.swift`) that makes the engine request
+`.ogg` and decodes it to PCM in `decodeAudioData`. Real `.m4a`
+files, if a game ships them, still play natively. The decoder was
+verified on the VM against a real Vorbis file (correct PCM,
+reusable, and it does nothing at all when absent) — whether it
+actually plays sound inside WKWebView on a phone is still
+unproven until someone hears it. If audio is still silent, the
+debug log will have an `ogg …` line saying whether the shim
+installed, decoded, or failed.
 
 ### If a game crashes on boot
 
