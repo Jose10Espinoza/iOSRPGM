@@ -1,4 +1,4 @@
-# RPGMakerPlayer for iOS
+# iOSRPGM for iOS
 
 A minimal native iOS app written in **SwiftUI** that plays **RPG Maker MV
 and MZ** games on iPhone. MV/MZ games are HTML5, so the app runs each game
@@ -36,6 +36,31 @@ game's own files: `js/rmmz_core.js` = MZ, `js/rpg_core.js` = MV).
 
 The title comes from the game's own `data/System.json` ("gameTitle"),
 falling back to `package.json` ("name"), then the ZIP file name.
+
+### 2b. The Files app — drop a game in by hand
+
+The app's Documents folder is visible in the Files app, under
+**On My iPhone → iOSRPGM**. (That is the display name —
+the home-screen name and the Files folder name. The bundle id is
+still `com.jose10espinoza.rpgmakerplayer`.)
+
+Inside it you will find:
+
+- `Games/` — one folder per game. Drop an already-extracted MV/MZ
+  game folder in here: the folder with `index.html` in it, or with
+  a `www/` folder holding `index.html`. The app picks it up the
+  next time it comes to the foreground — no import step needed.
+- `README.txt` — the same instructions, left in Documents so they
+  are visible in Files.
+
+You can also pick an extracted folder from inside the app: tap
+**+ → Import Folder…** and choose it in the Files picker. That
+copies it into `Games/` for you, and it bypasses ZIP unpacking
+entirely — useful if a ZIP ever refuses to open.
+
+Do not rename a game folder by hand: saves are tied to the folder
+location, so renaming orphans them (see "Saves" below). Deleting a
+folder in Files just removes that game from the library.
 
 ### 3. Play
 
@@ -121,9 +146,16 @@ the app actually changed.
 
 - `RPGMakerPlayerApp.swift` — app entry point.
 - `ContentView.swift` — hosts the library.
-- `LibraryView.swift` — game list, import picker, swipe-to-delete.
+- `LibraryView.swift` — game list, ZIP and folder import pickers,
+  swipe-to-delete. Import failures now show the underlying error
+  (domain/code) plus what the file looked like (size, ZIP magic,
+  iCloud download state), instead of a bare "couldn't be opened".
 - `GameLibrary.swift` — scans `Documents/Games/`; title and
-  MV/MZ detection from the game's own files.
+  MV/MZ detection from the game's own files. Creates Documents/
+  Games/ on launch and leaves a README.txt in Documents, so the
+  app's folder shows up in the Files app even before any import.
+  Accepts a game folder with index.html at its root or in www/,
+  and re-scans when the app returns to the foreground.
 - `GameImporter.swift` — ZIP → game folder. Handles the game at the
   archive root, in a `www/` subfolder, or one folder deep.
 - `ZipExtractor.swift` — dependency-free ZIP reader (stored +
@@ -203,5 +235,5 @@ Concealed Magic β10. Import its ZIP, tap it, and check in order:
 If it stalls on a black screen, the first suspects are a plugin
 that needs a real keyboard event the bridge doesn't send, or a
 `www/` layout the importer didn't flatten — check the game folder
-in Files (it is visible under "On My iPhone → RPGMakerPlayer →
+in Files (it is visible under "On My iPhone → iOSRPGM →
 Games") and confirm `index.html` sits at the folder root.

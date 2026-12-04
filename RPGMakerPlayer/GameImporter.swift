@@ -14,16 +14,50 @@ import Foundation
 enum GameImporter {
     enum ImportError: LocalizedError {
         case noIndexFound
+        case noIndexInFolder
         case emptyTitle
 
         var errorDescription: String? {
             switch self {
             case .noIndexFound:
                 return "No RPG Maker game found in that ZIP — there's no index.html at the root, in a www/ folder, or one folder down. It may not be an MV/MZ game, or the archive may hold something else (like an installer)."
+            case .noIndexInFolder:
+                return "That folder isn't an MV/MZ game — there's no index.html at its root or in a www/ folder inside it. Pick the folder that holds index.html (or the www/ folder)."
             case .emptyTitle:
                 return "Couldn't work out a name for this game."
             }
         }
+    }
+
+    /// Import an already-extracted game folder picked in Files (the
+    /// manual-drop path that bypasses ZIP unpacking entirely). Copies the
+    /// whole folder into Documents/Games/<title>/ and returns the new
+    /// folder name. The folder must hold index.html at its root or in a
+    /// www/ subfolder — that layout is kept as-is, since the library
+    /// now understands www/ (see GameLibrary.gameRoot). If the folder is
+    /// already a direct child of Games/ (i.e. the user picked it from
+    /// inside the app's own folder), there is nothing to copy.
+    static func importFolder(at sourceURL: URL) throws -> String {
+        let fm = FileManager.default
+        let gamesDir = GameLibrary.gamesDirectory
+        try fm.createDirectory(at: gamesDir, withIntermediateDirectories: true)
+
+        guard sourceURL.deletingLastPathComponent().standardizedFileURL != gamesDir.standardizedFileURL else {
+            // Already in the library — just make sure it's a game.
+            guard GameLibrary.gameRoot(for: sourceURL) != nil else {
+                throw ImportError.noIndexInFolder
+            }
+            return sourceURL.lastPathComponent
+        }
+        guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
+            throw ImportError.noIndexInFolder
+        }
+        let title = displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent)
+        guard !title.isEmpty else { throw ImportError.emptyTitle }
+
+        let destination = uniqueFolder(named: title)
+        try fm.copyItem(at: sourceURL, to: destination)
+        return destination.lastPathComponent
     }
 
     /// Import `zipURL` (a copy in a temp location, owned by the caller)

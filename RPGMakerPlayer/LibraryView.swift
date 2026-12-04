@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @ObservedObject var library: GameLibrary
 
-    @State private var showImporter = false
+    @State private var showZipImporter = false
+    @State private var showFolderImporter = false
     @State private var selectedGame: GameInfo?
     @State private var gamePendingDelete: GameInfo?
 
@@ -16,7 +17,7 @@ struct LibraryView: View {
                     ContentUnavailableView(
                         "No games yet",
                         systemImage: "gamecontroller",
-                        description: Text("Import a ZIP of an RPG Maker MV or MZ game from the Files app to start playing.")
+                        description: Text("Import a ZIP of an RPG Maker MV or MZ game, import a folder you already extracted, or drop a game folder into Games in the Files app.")
                     )
                 } else {
                     List {
@@ -53,10 +54,17 @@ struct LibraryView: View {
                     }
                 }
             }
-            .navigationTitle("RPG Maker Player")
+            .navigationTitle("iOSRPGM")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showImporter = true } label: {
+                    Menu {
+                        Button { showZipImporter = true } label: {
+                            Label("Import ZIP…", systemImage: "archivebox")
+                        }
+                        Button { showFolderImporter = true } label: {
+                            Label("Import Folder…", systemImage: "folder")
+                        }
+                    } label: {
                         Label("Import Game", systemImage: "plus")
                     }
                     .disabled(library.isImporting)
@@ -74,7 +82,7 @@ struct LibraryView: View {
                 }
             }
             .fileImporter(
-                isPresented: $showImporter,
+                isPresented: $showZipImporter,
                 allowedContentTypes: [.zip],
                 allowsMultipleSelection: false
             ) { result in
@@ -82,7 +90,19 @@ struct LibraryView: View {
                 case .success(let urls):
                     if let url = urls.first { importPickedFile(url) }
                 case .failure(let error):
-                    library.importError = error.localizedDescription
+                    library.importError = detailedError(error, sourceURL: nil, fileInfo: "The Files picker itself failed.")
+                }
+            }
+            .fileImporter(
+                isPresented: $showFolderImporter,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first { importPickedFolder(url) }
+                case .failure(let error):
+                    library.importError = detailedError(error, sourceURL: nil, fileInfo: "The Files picker itself failed.")
                 }
             }
             .alert(
@@ -123,7 +143,66 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Import
+    // MARK: - Import errors
+
+    /// Never show a bare localizedDescription again: the last import
+    /// failed with just "couldn't be opened", which says nothing about
+    /// why. Include the underlying NSError domain/code plus what we
+    /// could see about the file (exists? size? ZIP magic? iCloud
+    /// download state?) so the next failure is diagnosable from the
+    /// screenshot alone.
+    private func detailedError(_ error: Error, sourceURL: URL?, fileInfo: String) -> String {
+        let nsError = error as NSError
+        var parts = [error.localizedDescription]
+        parts.append("(\(nsError.domain) \(nsError.code))")
+        if let sourceURL {
+            parts.append("File: “\(sourceURL.lastPathComponent)”")
+        }
+        if !fileInfo.isEmpty { parts.append(fileInfo) }
+        return parts.joined(separator: " ")
+    }
+
+    /// What the picked ZIP looks like, gathered while we still hold
+    /// security-scoped access: size, whether it starts with the "PK"
+    /// ZIP magic, and whether it's an iCloud file that hasn't finished
+    /// downloading yet (a common reason a copy fails with "couldn't be
+    /// opened" — the file isn't actually on the device yet).
+    private func zipFileInfo(for url: URL) -> String {
+        let fm = FileManager.default
+        var info: [String] = []
+        if let attrs = try? fm.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? NSNumber {
+            info.append("size \(size.intValue) bytes")
+        } else {
+            info.append("size unknown (file may not exist at that path)")
+        }
+        if let handle = try? FileHandle(forReadingFrom: url),
+           let header = try? handle.read(upToCount: 2) {
+            try? handle.close()
+            info.append(header == Data([0x50, 0x4B]) ? "starts with PK (looks like a ZIP)" : "does NOT start with PK (not a ZIP file)")
+        } else {
+            info.append("couldn't read the first bytes")
+        }
+        if let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
+           values.isUbiquitousItem == true,
+           values.ubiquitousItemDownloadingStatus != .current {
+            info.append("still downloading from iCloud — open the file in Files and wait for it to finish downloading, then try again")
+        }
+        return info.joined(separator: "; ")
+    }
+
+    private func folderInfo(for url: URL) -> String {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+            return "that path isn't a folder on disk."
+        }
+        let hasRootIndex = fm.fileExists(atPath: url.appendingPathComponent("index.html").path)
+        let hasWwwIndex = fm.fileExists(atPath: url.appendingPathComponent("www/index.html").path)
+        return "index.html at root: \(hasRootIndex ? "yes" : "no"); in www/: \(hasWwwIndex ? "yes" : "no")."
+    }
+
+    // MARK: - ZIP import
 
     /// The picker hands us a security-scoped URL that can go away, so
     /// copy the ZIP to a temp file first, then import on a background
@@ -136,6 +215,7 @@ struct LibraryView: View {
             let tempCopy = fm.temporaryDirectory
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension("zip")
+            var fileInfo = ""
             do {
                 let accessing = url.startAccessingSecurityScopedResource()
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -145,6 +225,7 @@ struct LibraryView: View {
                         userInfo: [NSLocalizedDescriptionKey: "Couldn't access that file."]
                     )
                 }
+                fileInfo = zipFileInfo(for: url)
                 try fm.copyItem(at: url, to: tempCopy)
                 _ = try GameImporter.importArchive(at: tempCopy)
                 try? fm.removeItem(at: tempCopy)
@@ -154,9 +235,46 @@ struct LibraryView: View {
                 }
             } catch {
                 try? fm.removeItem(at: tempCopy)
+                let message = detailedError(error, sourceURL: url, fileInfo: fileInfo)
                 await MainActor.run {
                     library.isImporting = false
-                    library.importError = error.localizedDescription
+                    library.importError = message
+                }
+            }
+        }
+    }
+
+    // MARK: - Folder import
+
+    /// Import an already-extracted game folder: the manual path that
+    /// bypasses ZIP unpacking entirely (useful when a ZIP won't open).
+    /// The copy happens inside the security-scoped access block, since
+    /// GameImporter copies the folder recursively.
+    private func importPickedFolder(_ url: URL) {
+        library.isImporting = true
+        library.importError = nil
+        Task.detached(priority: .userInitiated) {
+            var fileInfo = ""
+            do {
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                guard accessing else {
+                    throw NSError(
+                        domain: "RPGMakerPlayer", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Couldn't access that folder."]
+                    )
+                }
+                fileInfo = folderInfo(for: url)
+                _ = try GameImporter.importFolder(at: url)
+                await MainActor.run {
+                    library.isImporting = false
+                    library.refresh()
+                }
+            } catch {
+                let message = detailedError(error, sourceURL: url, fileInfo: fileInfo)
+                await MainActor.run {
+                    library.isImporting = false
+                    library.importError = message
                 }
             }
         }

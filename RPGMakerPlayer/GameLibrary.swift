@@ -31,11 +31,14 @@ struct GameInfo: Identifiable, Equatable {
         GameLibrary.gamesDirectory.appendingPathComponent(folderName)
     }
 
-    /// The entry point the web view loads. Always the index.html inside
-    /// this game's own folder (root, or its www/ subfolder at import time —
-    /// the importer flattens that, so the player never has to guess).
+    /// The entry point the web view loads. Root index.html first, then
+    /// www/index.html — a folder dropped in by hand via the Files app
+    /// often keeps the deploy layout (game/www/index.html), while the
+    /// ZIP importer flattens www/ to the root, so both must work.
     var indexURL: URL {
-        folderURL.appendingPathComponent("index.html")
+        let root = folderURL.appendingPathComponent("index.html")
+        if FileManager.default.fileExists(atPath: root.path) { return root }
+        return folderURL.appendingPathComponent("www/index.html")
     }
 }
 
@@ -43,22 +46,57 @@ struct GameInfo: Identifiable, Equatable {
 ///
 /// Scanning (not a database) is the source of truth, so the library can
 /// never drift from what's actually on disk — deleting a folder in Files
-/// just makes the game disappear from the list on next launch.
+/// just makes the game disappear from the list on next refresh.
 final class GameLibrary: ObservableObject {
     @Published private(set) var games: [GameInfo] = []
     @Published var isImporting = false
     @Published var importError: String?
 
-    static var gamesDirectory: URL {
+    static var documentsDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Games")
+    }
+
+    static var gamesDirectory: URL {
+        documentsDirectory.appendingPathComponent("Games")
     }
 
     init() {
+        ensureDocuments()
         refresh()
     }
 
-    /// Re-scan Documents/Games. Safe to call after an import or a delete.
+    /// Make sure Documents/Games/ exists — and with it, the app's folder
+    /// in the Files app — even before any import has succeeded. The
+    /// plist keys (UIFileSharingEnabled / LSSupportsOpeningDocumentsInPlace)
+    /// expose Documents in Files, but Files only shows the app's folder
+    /// once Documents actually exists on disk, and it never existed
+    /// before because it was only created as a side effect of a
+    /// successful ZIP import. Also leaves a short README in Documents
+    /// (not inside Games/) explaining how to drop games in by hand.
+    func ensureDocuments() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: Self.gamesDirectory, withIntermediateDirectories: true)
+        let readme = Self.documentsDirectory.appendingPathComponent("README.txt")
+        guard !fm.fileExists(atPath: readme.path) else { return }
+        let text = """
+        iOSRPGM — your games live here.
+
+        Drop an extracted RPG Maker MV or MZ game folder into the Games/
+        folder (the folder with index.html in it, or with a www/ folder
+        holding index.html), then open the app — it picks the game up
+        automatically. Or import a ZIP from inside the app with the +
+        button, and choose "Import Folder" for a folder you already
+        extracted in Files.
+
+        Do not rename game folders by hand: saves are tied to the folder
+        location, so renaming a folder orphans its saves.
+        """
+        try? text.write(to: readme, atomically: true, encoding: .utf8)
+    }
+
+    /// Re-scan Documents/Games. Safe to call after an import or a delete,
+    /// or when the app returns to the foreground (folders may have been
+    /// added or removed in Files while it was backgrounded).
     func refresh() {
         let fm = FileManager.default
         let dir = Self.gamesDirectory
@@ -72,7 +110,9 @@ final class GameLibrary: ObservableObject {
         for folder in folders {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else { continue }
-            guard fm.fileExists(atPath: folder.appendingPathComponent("index.html").path) else { continue }
+            // Accept index.html at the folder root OR in www/ — the
+            // latter is the layout of a folder dropped in by hand.
+            guard Self.gameRoot(for: folder) != nil else { continue }
             found.append(GameInfo(
                 folderName: folder.lastPathComponent,
                 title: Self.title(for: folder),
@@ -87,20 +127,40 @@ final class GameLibrary: ObservableObject {
         refresh()
     }
 
+    // MARK: - Layout
+
+    /// The folder the game actually runs from: the folder itself when
+    /// index.html is at its root, its www/ subfolder when that's where
+    /// index.html lives, nil when there's no game here at all.
+    static func gameRoot(for folder: URL) -> URL? {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: folder.appendingPathComponent("index.html").path) {
+            return folder
+        }
+        let www = folder.appendingPathComponent("www")
+        if fm.fileExists(atPath: www.appendingPathComponent("index.html").path) {
+            return www
+        }
+        return nil
+    }
+
     // MARK: - Metadata
 
     /// Title priority: data/System.json "gameTitle" (what the game calls
     /// itself in its own title screen), then package.json "name", then the
-    /// folder name. Never crashes on a malformed file — falls through.
+    /// folder name. Looks inside www/ when that's the game root, so a
+    /// hand-dropped folder gets the right title too. Never crashes on a
+    /// malformed file — falls through.
     private static func title(for folder: URL) -> String {
-        let systemURL = folder.appendingPathComponent("data/System.json")
+        let root = gameRoot(for: folder) ?? folder
+        let systemURL = root.appendingPathComponent("data/System.json")
         if let data = try? Data(contentsOf: systemURL),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let title = json["gameTitle"] as? String,
            !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return title
         }
-        let packageURL = folder.appendingPathComponent("package.json")
+        let packageURL = root.appendingPathComponent("package.json")
         if let data = try? Data(contentsOf: packageURL),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let name = json["name"] as? String,
@@ -111,13 +171,15 @@ final class GameLibrary: ObservableObject {
     }
 
     /// MZ ships js/rmmz_core.js, MV ships js/rpg_core.js. Checked against
-    /// the files, not the folder name or the F95 thread.
+    /// the files (inside www/ when that's the game root), not the folder
+    /// name or the F95 thread.
     private static func engine(for folder: URL) -> GameEngine {
         let fm = FileManager.default
-        if fm.fileExists(atPath: folder.appendingPathComponent("js/rmmz_core.js").path) {
+        let root = gameRoot(for: folder) ?? folder
+        if fm.fileExists(atPath: root.appendingPathComponent("js/rmmz_core.js").path) {
             return .mz
         }
-        if fm.fileExists(atPath: folder.appendingPathComponent("js/rpg_core.js").path) {
+        if fm.fileExists(atPath: root.appendingPathComponent("js/rpg_core.js").path) {
             return .mv
         }
         return .unknown
