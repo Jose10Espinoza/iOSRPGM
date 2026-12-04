@@ -76,6 +76,10 @@ struct LibraryView: View {
                         ProgressView()
                         Text("Importing game…")
                             .font(.subheadline)
+                        Text("A large game can take several minutes — this is normal, don't force-quit.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
                     }
                     .padding(24)
                     .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -204,17 +208,16 @@ struct LibraryView: View {
 
     // MARK: - ZIP import
 
-    /// The picker hands us a security-scoped URL that can go away, so
-    /// copy the ZIP to a temp file first, then import on a background
-    /// task (a big game ZIP can take a few seconds to unpack).
+    /// Import the picked ZIP directly from its security-scoped URL —
+    /// no temp copy. A game ZIP can be ~9 GB, so copying it first
+    /// would double the disk use and the old in-memory extractor
+    /// couldn't open it at all; the streaming extractor reads it
+    /// in place while security-scoped access is held for the whole
+    /// extraction (a big game can take several minutes to unpack).
     private func importPickedFile(_ url: URL) {
         library.isImporting = true
         library.importError = nil
         Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            let tempCopy = fm.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString)
-                .appendingPathExtension("zip")
             var fileInfo = ""
             do {
                 let accessing = url.startAccessingSecurityScopedResource()
@@ -226,15 +229,12 @@ struct LibraryView: View {
                     )
                 }
                 fileInfo = zipFileInfo(for: url)
-                try fm.copyItem(at: url, to: tempCopy)
-                _ = try GameImporter.importArchive(at: tempCopy)
-                try? fm.removeItem(at: tempCopy)
+                _ = try GameImporter.importArchive(at: url)
                 await MainActor.run {
                     library.isImporting = false
                     library.refresh()
                 }
             } catch {
-                try? fm.removeItem(at: tempCopy)
                 let message = detailedError(error, sourceURL: url, fileInfo: fileInfo)
                 await MainActor.run {
                     library.isImporting = false

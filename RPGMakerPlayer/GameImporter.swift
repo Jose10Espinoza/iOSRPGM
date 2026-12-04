@@ -60,9 +60,11 @@ enum GameImporter {
         return destination.lastPathComponent
     }
 
-    /// Import `zipURL` (a copy in a temp location, owned by the caller)
-    /// and return the new game's folder name. Throws ImportError or
-    /// ZipExtractor.ZipError; the staging area is always cleaned up.
+    /// Import `zipURL` — the picked file itself, read in place by
+    /// the streaming extractor (no temp copy: a game ZIP can be
+    /// ~9 GB). The caller must hold security-scoped access for the
+    /// whole call. Throws ImportError or ZipExtractor.ZipError; the
+    /// staging area is always cleaned up.
     static func importArchive(at zipURL: URL) throws -> String {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

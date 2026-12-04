@@ -34,6 +34,14 @@ unpacks it into its own `Documents/Games/<Game Title>/` folder and
 lists it in the library, with an MV or MZ badge (detected from the
 game's own files: `js/rmmz_core.js` = MZ, `js/rpg_core.js` = MV).
 
+Large archives work: the extractor streams the ZIP (including
+Zip64 archives over 4 GB — SAO β10 is ~9.3 GB) instead of loading
+it into memory, and it reads the file in place rather than copying
+it first. A ~9 GB game takes several minutes to unpack — the
+spinner is normal, don't force-quit the app while it's importing.
+If the phone doesn't have enough free space for the unpacked game,
+the import refuses up front and tells you how much room it needs.
+
 The title comes from the game's own `data/System.json` ("gameTitle"),
 falling back to `package.json` ("name"), then the ZIP file name.
 
@@ -159,7 +167,11 @@ the app actually changed.
 - `GameImporter.swift` — ZIP → game folder. Handles the game at the
   archive root, in a `www/` subfolder, or one folder deep.
 - `ZipExtractor.swift` — dependency-free ZIP reader (stored +
-  deflate, CRC32-checked). No RAR/7z in v1.
+  deflate, CRC32-checked, streaming, Zip64-capable). It reads the
+  archive through a FileHandle in 256 KiB chunks and never loads
+  the whole archive — or any whole entry — into memory, so a ~9 GB
+  game ZIP imports. It also checks free space up front against the
+  total unpacked size. No RAR/7z in v1.
 - `PlayerView.swift` — the full-screen `WKWebView` player. Loads
   the game's `index.html` with read access scoped to its own folder,
   persistent data store (saves), no-scroll/no-bounce, media autoplay
@@ -182,8 +194,8 @@ the app actually changed.
   RAR/7z, extract it on a PC first and re-zip it, or wait for a
   later version. (Deliberately not half-added: a broken extractor
   is worse than a clear "ZIP only" message.)
-- **Zip64 / encrypted ZIPs:** rejected with an error, not silently
-  mis-unpacked.
+- **Encrypted ZIPs:** rejected with an error, not silently
+  mis-unpacked. Zip64 archives are supported (streaming).
 - **Games that need a plugin's external service** (e.g. a plugin
   that phones home to a server): the game runs locally, so anything
   requiring its own server won't work — same as playing the HTML5

@@ -1,191 +1,333 @@
 import Compression
 import Foundation
 
-/// Minimal ZIP reader: stored (method 0) and deflate (method 8) only, no
-/// external dependency, so the project stays a single Xcode project with
-/// no Swift Package to resolve on the Actions runner.
+/// Streaming, Zip64-capable ZIP reader: stored (method 0) and deflate
+/// (method 8) only, no external dependency, so the project stays a
+/// single Xcode project with no Swift Package to resolve on the
+/// Actions runner.
 ///
-/// Deliberate limits for v1 (all surfaced as errors, never silent):
+/// Why streaming: a game ZIP can be ~9 GB (SAO β10 is 9,325,370,630
+/// bytes). The old extractor did `Data(contentsOf:)` on the whole
+/// archive, which fails outright on a file that big, and the caller
+/// also copied it to a temp file first. This version never loads the
+/// whole archive — or any whole entry — into memory: it seeks with a
+/// FileHandle, parses the central directory entry by entry, and
+/// inflates each file in 256 KiB chunks, writing output in chunks.
+///
+/// Zip64: a file that big is necessarily Zip64 (offsets/sizes over
+/// 4 GiB don't fit in 32 bits). The End Of Central Directory record,
+/// the Zip64 EOCD locator/record, and the per-entry Zip64 extra field
+/// (0x0001) are all handled, with UInt64 sizes/offsets throughout.
+///
+/// Deliberate limits (all surfaced as errors, never silent):
 /// - No RAR / 7z — ZIP only (see README, future work).
-/// - No Zip64, no encrypted entries.
-/// - CRC32 of every inflated file is verified against the central
-///   directory, so a bad decode is caught instead of launching a
-///   half-extracted game.
+/// - No encrypted entries.
+/// - CRC32 of every file is verified incrementally against the
+///   central directory, so a bad decode is caught instead of
+///   launching a half-extracted game.
 ///
 /// Deflate note: a ZIP entry holds *raw* deflate data, but Apple's
-/// Compression framework only decodes the zlib wrapper format. We feed
-/// the raw stream with a synthetic 2-byte zlib header (0x78 0x9C) and
-/// finish with COMPRESSION_STREAM_FINALIZE, which ends the stream
-/// without requiring the trailing Adler-32 checksum. The CRC32 check
-/// below is what proves the output is actually correct.
+/// Compression framework only decodes the zlib wrapper format. We
+/// feed the raw stream with a synthetic 2-byte zlib header (0x78
+/// 0x9C) and finish with COMPRESSION_STREAM_FINALIZE, which ends
+/// the stream without requiring the trailing Adler-32 checksum.
+/// The CRC32 check is what proves the output is actually correct.
 enum ZipExtractor {
     enum ZipError: LocalizedError {
         case notAZipFile
         case corruptArchive(String)
         case unsupportedEntry(String)
+        case insufficientSpace(String)
 
         var errorDescription: String? {
             switch self {
             case .notAZipFile: return "That file isn't a ZIP archive."
             case .corruptArchive(let detail): return "The ZIP archive looks damaged: \(detail)"
-            case .unsupportedEntry(let detail): return "This ZIP uses a feature v1 can't unpack: \(detail)"
+            case .unsupportedEntry(let detail): return "This ZIP uses a feature that can't be unpacked: \(detail)"
+            case .insufficientSpace(let detail): return detail
             }
         }
     }
+
+    // fileprivate (not private): ZipReader below, a separate type
+    // in this file, builds and reads these.
+    fileprivate struct Entry {
+        let name: String
+        let flags: UInt16
+        let method: UInt16
+        let crc: UInt32
+        let compressedSize: UInt64
+        let uncompressedSize: UInt64
+        let localHeaderOffset: UInt64
+    }
+
+    private static let chunkSize = 256 * 1024
+    /// Free space that must remain after the unpacked game lands.
+    private static let freeSpaceMargin: UInt64 = 512 * 1024 * 1024
 
     /// Extract every file in `zipURL` into `destination` (created if
     /// needed). Directory entries, __MACOSX noise and .DS_Store files
     /// are skipped. Path traversal ("../", absolute paths) is rejected.
+    /// The archive is read through a FileHandle, never loaded in full.
     static func extract(zipURL: URL, to destination: URL) throws {
-        let data = try Data(contentsOf: zipURL)
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
 
-        let (centralOffset, entryCount) = try endOfCentralDirectory(in: data)
-        var cursor = centralOffset
-        for _ in 0..<entryCount {
-            guard cursor + 46 <= data.count, u32(data, cursor) == 0x02014b50 else {
-                throw ZipError.corruptArchive("central directory entry is truncated or has a bad signature")
-            }
-            let flags = u16(data, cursor + 8)
-            let method = u16(data, cursor + 10)
-            let crc = u32(data, cursor + 16)
-            let compressedSize = u32(data, cursor + 20)
-            let uncompressedSize = u32(data, cursor + 24)
-            let nameLength = Int(u16(data, cursor + 28))
-            let extraLength = Int(u16(data, cursor + 30))
-            let commentLength = Int(u16(data, cursor + 32))
-            let localHeaderOffset = Int(u32(data, cursor + 42))
-            guard cursor + 46 + nameLength + extraLength + commentLength <= data.count else {
-                throw ZipError.corruptArchive("central directory entry runs past the end of the file")
-            }
-            let nameData = data[cursor + 46 ..< cursor + 46 + nameLength]
-            guard let rawName = String(data: nameData, encoding: .utf8) else {
-                throw ZipError.corruptArchive("a file name inside the ZIP isn't valid UTF-8")
-            }
-            cursor += 46 + nameLength + extraLength + commentLength
+        let reader = try ZipReader(url: zipURL)
+        defer { reader.close() }
 
-            if compressedSize == 0xFFFF_FFFF || uncompressedSize == 0xFFFF_FFFF {
-                throw ZipError.unsupportedEntry("Zip64 archives")
-            }
-            if flags & 0x0001 != 0 {
+        let entries = try reader.centralDirectoryEntries()
+        try checkFreeSpace(for: entries, on: destination)
+
+        for entry in entries {
+            if entry.flags & 0x0001 != 0 {
                 throw ZipError.unsupportedEntry("encrypted entries")
             }
-            let name = rawName.replacingOccurrences(of: "\\", with: "/")
+            let name = entry.name.replacingOccurrences(of: "\\", with: "/")
             if name.hasSuffix("/") || name.hasPrefix("__MACOSX/") || name.hasSuffix(".DS_Store") {
                 continue
             }
             let target = try safeDestination(for: name, under: destination)
-
-            let payload = try localPayload(
-                in: data, localHeaderOffset: localHeaderOffset, compressedSize: Int(compressedSize)
-            )
-            let contents: Data
-            switch method {
-            case 0:
-                contents = payload
-            case 8:
-                contents = try inflate(payload, expectedSize: Int(uncompressedSize))
+            switch entry.method {
+            case 0, 8:
+                try extractEntry(entry, name: name, target: target, reader: reader)
             default:
-                throw ZipError.unsupportedEntry("compression method \(method)")
+                throw ZipError.unsupportedEntry("compression method \(entry.method)")
             }
-            guard contents.count == Int(uncompressedSize) else {
-                throw ZipError.corruptArchive("'\(name)' unpacked to the wrong size")
+        }
+    }
+
+    // MARK: - Free-space guard
+
+    /// Sum the uncompressed sizes first and refuse up front, with a
+    /// clear message, instead of dying mid-extract when the disk fills.
+    private static func checkFreeSpace(for entries: [Entry], on destination: URL) throws {
+        var total: UInt64 = 0
+        for entry in entries {
+            let (sum, overflow) = total.addingReportingOverflow(entry.uncompressedSize)
+            guard !overflow else {
+                throw ZipError.corruptArchive("the archive's total unpacked size overflows")
             }
-            guard crc32(contents) == crc else {
-                throw ZipError.corruptArchive("'\(name)' failed its checksum")
+            total = sum
+        }
+        let needed = total + freeSpaceMargin
+        let values = try? destination.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+        ])
+        if let available = values?.volumeAvailableCapacityForImportantUsage
+            ?? values?.volumeAvailableCapacity, available >= 0 {
+            let availableBytes = UInt64(available)
+            guard needed <= availableBytes else {
+                throw ZipError.insufficientSpace(
+                    "Not enough free space to import this game: it needs \(formatBytes(total)) unpacked, but only \(formatBytes(availableBytes)) is free on this iPhone. Free up \(formatBytes(needed - availableBytes)) and try again."
+                )
             }
-            try fm.createDirectory(
-                at: target.deletingLastPathComponent(), withIntermediateDirectories: true
+        }
+        // If the volume won't tell us its free space, proceed and let
+        // the write fail with its own error rather than blocking import.
+    }
+
+    private static func formatBytes(_ bytes: UInt64) -> String {
+        let gb = Double(bytes) / 1_000_000_000.0
+        if gb >= 1 { return String(format: "%.1f GB", gb) }
+        let mb = Double(bytes) / 1_000_000.0
+        if mb >= 1 { return String(format: "%.0f MB", mb) }
+        return "\(bytes) bytes"
+    }
+
+    // MARK: - Per-entry extraction
+
+    private static func extractEntry(_ entry: Entry, name: String, target: URL, reader: ZipReader) throws {
+        let fm = FileManager.default
+        let (dataStart, _) = try reader.localDataStart(
+            localHeaderOffset: entry.localHeaderOffset,
+            compressedSize: entry.compressedSize
+        )
+        try fm.createDirectory(
+            at: target.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        guard fm.createFile(atPath: target.path, contents: nil) else {
+            throw ZipError.corruptArchive("couldn't create '\(name)'")
+        }
+        let outHandle = try FileHandle(forWritingTo: target)
+        defer { try? outHandle.close() }
+
+        var crcState: UInt32 = 0xFFFF_FFFF
+        var produced: UInt64 = 0
+        switch entry.method {
+        case 0:
+            var remaining = entry.compressedSize
+            try reader.seek(to: dataStart)
+            while remaining > 0 {
+                let toRead = Int(min(UInt64(chunkSize), remaining))
+                let chunk = try reader.readExact(count: toRead)
+                crcState = updateCRC(crcState, chunk)
+                try outHandle.write(contentsOf: chunk)
+                produced += UInt64(chunk.count)
+                remaining -= UInt64(chunk.count)
+            }
+        case 8:
+            produced = try inflate(
+                reader: reader, dataStart: dataStart,
+                compressedSize: entry.compressedSize,
+                outHandle: outHandle, crcState: &crcState
             )
-            try contents.write(to: target, options: [.atomic])
+        default:
+            throw ZipError.unsupportedEntry("compression method \(entry.method)")
+        }
+        guard produced == entry.uncompressedSize else {
+            throw ZipError.corruptArchive("'\(name)' unpacked to the wrong size")
+        }
+        guard (crcState ^ 0xFFFF_FFFF) == entry.crc else {
+            throw ZipError.corruptArchive("'\(name)' failed its checksum")
         }
     }
 
-    // MARK: - Central directory
+    // MARK: - Streaming inflate
 
-    private static func endOfCentralDirectory(in data: Data) throws -> (offset: Int, count: Int) {
-        // The End Of Central Directory record is the last ≤ 64 KiB + 22 bytes.
-        let searchStart = max(0, data.count - 65_557)
-        var cursor = data.count - 22
-        while cursor >= searchStart {
-            if u32(data, cursor) == 0x06054b50 {
-                let count = Int(u16(data, cursor + 10))
-                let offset = Int(u32(data, cursor + 16))
-                return (offset, count)
-            }
-            cursor -= 1
-        }
-        throw ZipError.notAZipFile
-    }
-
-    // MARK: - Local file data
-
-    private static func localPayload(in data: Data, localHeaderOffset: Int, compressedSize: Int) throws -> Data {
-        guard localHeaderOffset + 30 <= data.count, u32(data, localHeaderOffset) == 0x04034b50 else {
-            throw ZipError.corruptArchive("a local file header is missing or has a bad signature")
-        }
-        let nameLength = Int(u16(data, localHeaderOffset + 26))
-        let extraLength = Int(u16(data, localHeaderOffset + 28))
-        let start = localHeaderOffset + 30 + nameLength + extraLength
-        guard start + compressedSize <= data.count else {
-            throw ZipError.corruptArchive("a file's data runs past the end of the archive")
-        }
-        return data[start ..< start + compressedSize]
-    }
-
-    // MARK: - Inflate
-
-    private static func inflate(_ data: Data, expectedSize: Int) throws -> Data {
-        // Synthetic zlib header in front of the raw deflate stream.
-        var input = Data([0x78, 0x9C])
-        input.append(data)
-        var output = Data(count: max(expectedSize, 1))
-
-        // Xcode 26 SDK: compression_stream has no zero-arg init, and its
-        // memberwise init takes non-optional pointers, so seed it with a
-        // real 1-byte scratch buffer (never used — the real pointers are
-        // assigned right after init).
+    /// Inflate a raw-deflate stream in chunks. The 2-byte synthetic
+    /// zlib header is fed first, then the compressed data chunk by
+    /// chunk; the last chunk is processed with FINALIZE. Output is
+    /// written to `outHandle` in chunks as it is produced, and the
+    /// CRC is updated incrementally. Returns the total bytes produced.
+    private static func inflate(
+        reader: ZipReader, dataStart: UInt64, compressedSize: UInt64,
+        outHandle: FileHandle, crcState: inout UInt32
+    ) throws -> UInt64 {
+        let inBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        let outBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        // Xcode 26 SDK: compression_stream has no zero-arg init, and
+        // its memberwise init takes non-optional pointers, so seed it
+        // with a real 1-byte scratch buffer (never used — the real
+        // pointers are assigned right after init).
         let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        defer {
+            inBuf.deallocate()
+            outBuf.deallocate()
+            scratch.deallocate()
+        }
         var stream = compression_stream(
             dst_ptr: scratch, dst_size: 0, src_ptr: UnsafePointer(scratch), src_size: 0, state: nil
         )
         guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
             == COMPRESSION_STATUS_OK
         else {
-            scratch.deallocate()
+            // The defer above deallocates the scratch buffer.
             throw ZipError.corruptArchive("couldn't start the decompressor")
         }
-        defer {
-            compression_stream_destroy(&stream)
-            scratch.deallocate()
-        }
+        defer { compression_stream_destroy(&stream) }
 
-        // Hoist counts before the closures: reading `input.count` /
-        // `output.count` inside `withUnsafeMutableBytes` is an overlapping
-        // access (exclusive-access violation) while the buffers are borrowed.
-        let inputCount = input.count
-        let outputCount = output.count
+        var produced: UInt64 = 0
 
-        let produced = try input.withUnsafeBytes { inputPtr in
-            try output.withUnsafeMutableBytes { outputPtr in
-                guard let src = inputPtr.baseAddress, let dst = outputPtr.baseAddress else {
-                    throw ZipError.corruptArchive("couldn't access the decompression buffers")
+        // Feed the synthetic zlib header first (flags 0, not final).
+        // Copy it into the (long-lived) input buffer — a pointer
+        // taken inside a withUnsafeBytes closure must not escape it.
+        inBuf[0] = 0x78
+        inBuf[1] = 0x9C
+        stream.src_ptr = inBuf
+        stream.src_size = 2
+        try drain(stream: &stream, outBuf: outBuf, isFinal: false, outHandle: outHandle, crcState: &crcState, produced: &produced)
+
+        try reader.seek(to: dataStart)
+        var remaining = compressedSize
+        var status: compression_status = COMPRESSION_STATUS_OK
+        while remaining > 0 {
+            let toRead = Int(min(UInt64(chunkSize), remaining))
+            let chunk = try reader.readExact(count: toRead)
+            remaining -= UInt64(chunk.count)
+            let isFinal = remaining == 0
+            // Copy into the long-lived input buffer for the same
+            // reason as the header above.
+            chunk.withUnsafeBytes { raw in
+                inBuf.update(from: raw.baseAddress!.assumingMemoryBound(to: UInt8.self), count: chunk.count)
+            }
+            stream.src_ptr = inBuf
+            stream.src_size = chunk.count
+            // Drain this input chunk. Keep calling while the stream
+            // still holds input (output buffer filled) — and, on the
+            // final chunk, keep calling with FINALIZE until the
+            // stream reports END.
+            var calls = 0
+            var emptyFinalCalls = 0
+            while true {
+                calls += 1
+                guard calls <= 10_000 else {
+                    throw ZipError.corruptArchive("decompression stalled")
                 }
-                stream.src_ptr = src.assumingMemoryBound(to: UInt8.self)
-                stream.src_size = inputCount
-                stream.dst_ptr = dst.assumingMemoryBound(to: UInt8.self)
-                stream.dst_size = outputCount
-                let status = compression_stream_process(
-                    &stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
+                stream.dst_ptr = outBuf
+                stream.dst_size = chunkSize
+                status = compression_stream_process(
+                    &stream, isFinal ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
                 )
-                guard status == COMPRESSION_STATUS_END || status == COMPRESSION_STATUS_OK else {
+                let made = chunkSize - stream.dst_size
+                if made > 0 {
+                    let outData = Data(bytes: outBuf, count: made)
+                    crcState = updateCRC(crcState, outData)
+                    try outHandle.write(contentsOf: outData)
+                    produced += UInt64(made)
+                    emptyFinalCalls = 0
+                }
+                guard status != COMPRESSION_STATUS_ERROR else {
                     throw ZipError.corruptArchive("decompression failed (status \(status))")
                 }
-                return outputCount - stream.dst_size
+                if status == COMPRESSION_STATUS_END { break }
+                if stream.src_size == 0 && !isFinal { break }
+                if stream.src_size == 0 && isFinal && made == 0 {
+                    // Final input consumed but the stream hasn't
+                    // ended yet — give it a couple more FINALIZE
+                    // calls before calling the stream truncated.
+                    emptyFinalCalls += 1
+                    guard emptyFinalCalls < 3 else {
+                        throw ZipError.corruptArchive("decompression ended early (stream truncated)")
+                    }
+                }
             }
+            if status == COMPRESSION_STATUS_END { break }
         }
-        return output.prefix(produced)
+        // The stream should have ended on the final chunk. If the
+        // archive's last chunk produced END already, this is a no-op
+        // guard; if it didn't, flush once more with empty input.
+        if status != COMPRESSION_STATUS_END && compressedSize > 0 {
+            stream.src_ptr = scratch
+            stream.src_size = 0
+            try drain(stream: &stream, outBuf: outBuf, isFinal: true, outHandle: outHandle, crcState: &crcState, produced: &produced)
+        }
+        return produced
+    }
+
+    /// Process calls until the stream's current input is consumed
+    /// (or, with `isFinal`, until it reports END), writing whatever
+    /// it produces. Used for the synthetic header and the final flush.
+    private static func drain(
+        stream: inout compression_stream, outBuf: UnsafeMutablePointer<UInt8>,
+        isFinal: Bool, outHandle: FileHandle, crcState: inout UInt32, produced: inout UInt64
+    ) throws {
+        var calls = 0
+        while true {
+            calls += 1
+            guard calls <= 100 else {
+                throw ZipError.corruptArchive("decompression stalled")
+            }
+            stream.dst_ptr = outBuf
+            stream.dst_size = chunkSize
+            let status = compression_stream_process(
+                &stream, isFinal ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+            )
+            let made = chunkSize - stream.dst_size
+            if made > 0 {
+                let outData = Data(bytes: outBuf, count: made)
+                crcState = updateCRC(crcState, outData)
+                try outHandle.write(contentsOf: outData)
+                produced += UInt64(made)
+            }
+            guard status != COMPRESSION_STATUS_ERROR else {
+                throw ZipError.corruptArchive("decompression failed (status \(status))")
+            }
+            if status == COMPRESSION_STATUS_END { return }
+            if stream.src_size == 0 && !isFinal { return }
+            if stream.src_size == 0 && isFinal && made == 0 { return }
+        }
     }
 
     // MARK: - Safety helpers
@@ -205,15 +347,22 @@ enum ZipExtractor {
 
     // MARK: - Little-endian reads + CRC32
 
-    private static func u16(_ data: Data, _ offset: Int) -> UInt16 {
+    // fileprivate: used by ZipReader below.
+    fileprivate static func u16(_ data: Data, _ offset: Int) -> UInt16 {
         UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
     }
 
-    private static func u32(_ data: Data, _ offset: Int) -> UInt32 {
+    fileprivate static func u32(_ data: Data, _ offset: Int) -> UInt32 {
         UInt32(data[offset])
             | (UInt32(data[offset + 1]) << 8)
             | (UInt32(data[offset + 2]) << 16)
             | (UInt32(data[offset + 3]) << 24)
+    }
+
+    fileprivate static func u64(_ data: Data, _ offset: Int) -> UInt64 {
+        var value: UInt64 = 0
+        for i in 0..<8 { value |= UInt64(data[offset + i]) << (8 * i) }
+        return value
     }
 
     private static let crcTable: [UInt32] = {
@@ -224,9 +373,225 @@ enum ZipExtractor {
         }
     }()
 
-    private static func crc32(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
+    /// Incremental CRC32: `state` starts at 0xFFFF_FFFF; the final
+    /// CRC is `state ^ 0xFFFF_FFFF`.
+    private static func updateCRC(_ state: UInt32, _ data: Data) -> UInt32 {
+        var crc = state
         for byte in data { crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8) }
-        return crc ^ 0xFFFF_FFFF
+        return crc
+    }
+}
+
+// MARK: - FileHandle-based ZIP reader
+
+/// Seeks and reads a ZIP archive without loading it into memory.
+/// All offsets/sizes are UInt64 so Zip64 archives work.
+private final class ZipReader {
+    private let handle: FileHandle
+    private let fileSize: UInt64
+
+    init(url: URL) throws {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard let size = attrs[.size] as? NSNumber else {
+            throw ZipExtractor.ZipError.corruptArchive("couldn't get the archive's size")
+        }
+        self.fileSize = UInt64(size.uint64Value)
+        self.handle = try FileHandle(forReadingFrom: url)
+    }
+
+    func close() { try? handle.close() }
+
+    func seek(to offset: UInt64) throws {
+        try handle.seek(toOffset: offset)
+    }
+
+    /// Read exactly `count` bytes from the current position, looping
+    /// if a read returns short. Throws on EOF.
+    func readExact(count: Int) throws -> Data {
+        var result = Data()
+        result.reserveCapacity(count)
+        var remaining = count
+        while remaining > 0 {
+            guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else {
+                throw ZipExtractor.ZipError.corruptArchive("unexpected end of archive")
+            }
+            result.append(chunk)
+            remaining -= chunk.count
+        }
+        return result
+    }
+
+    /// Read `count` bytes at `offset` without disturbing the caller's
+    /// sequential position (callers re-seek afterwards as needed).
+    func readAt(offset: UInt64, count: Int) throws -> Data {
+        try seek(to: offset)
+        return try readExact(count: count)
+    }
+
+    // MARK: Central directory
+
+    /// Parse the End Of Central Directory (handling Zip64) and then
+    /// every central-directory entry, in order.
+    func centralDirectoryEntries() throws -> [ZipExtractor.Entry] {
+        let (cdOffset, cdSize, totalEntries) = try endOfCentralDirectory()
+        guard totalEntries <= UInt64(Int.max) else {
+            throw ZipExtractor.ZipError.corruptArchive("archive has too many entries")
+        }
+        var entries: [ZipExtractor.Entry] = []
+        entries.reserveCapacity(Int(min(totalEntries, 10_000)))
+        var cursor = cdOffset
+        let cdEnd = cdOffset + cdSize
+        for _ in 0..<totalEntries {
+            guard cursor + 46 <= cdEnd, cursor + 46 <= fileSize else {
+                throw ZipExtractor.ZipError.corruptArchive("central directory entry is truncated or has a bad signature")
+            }
+            let header = try readAt(offset: cursor, count: 46)
+            guard ZipExtractor.u32(header, 0) == 0x02014b50 else {
+                throw ZipExtractor.ZipError.corruptArchive("central directory entry is truncated or has a bad signature")
+            }
+            let flags = ZipExtractor.u16(header, 8)
+            let method = ZipExtractor.u16(header, 10)
+            let crc = ZipExtractor.u32(header, 16)
+            var compressedSize = UInt64(ZipExtractor.u32(header, 20))
+            var uncompressedSize = UInt64(ZipExtractor.u32(header, 24))
+            let nameLength = Int(ZipExtractor.u16(header, 28))
+            let extraLength = Int(ZipExtractor.u16(header, 30))
+            let commentLength = Int(ZipExtractor.u16(header, 32))
+            var localHeaderOffset = UInt64(ZipExtractor.u32(header, 42))
+            let recordLength = 46 + nameLength + extraLength + commentLength
+            guard cursor + UInt64(recordLength) <= cdEnd else {
+                throw ZipExtractor.ZipError.corruptArchive("central directory entry runs past the end of the file")
+            }
+            let nameData = try readAt(offset: cursor + 46, count: nameLength)
+            guard let rawName = String(data: nameData, encoding: .utf8) else {
+                throw ZipExtractor.ZipError.corruptArchive("a file name inside the ZIP isn't valid UTF-8")
+            }
+            if compressedSize == 0xFFFF_FFFF || uncompressedSize == 0xFFFF_FFFF
+                || localHeaderOffset == 0xFFFF_FFFF {
+                let extra = try readAt(offset: cursor + 46 + UInt64(nameLength), count: extraLength)
+                // Zip64 extra values appear only for the fields whose
+                // 32-bit value was 0xFFFFFFFF, in the order:
+                // uncompressed, compressed, local offset, disk start.
+                let zip64 = parseZip64Extra(
+                    extra,
+                    needsUncompressed: uncompressedSize == 0xFFFF_FFFF,
+                    needsCompressed: compressedSize == 0xFFFF_FFFF,
+                    needsOffset: localHeaderOffset == 0xFFFF_FFFF
+                )
+                if compressedSize == 0xFFFF_FFFF { compressedSize = zip64.compressedSize }
+                if uncompressedSize == 0xFFFF_FFFF { uncompressedSize = zip64.uncompressedSize }
+                if localHeaderOffset == 0xFFFF_FFFF { localHeaderOffset = zip64.localHeaderOffset }
+            }
+            entries.append(ZipExtractor.Entry(
+                name: rawName, flags: flags, method: method, crc: crc,
+                compressedSize: compressedSize, uncompressedSize: uncompressedSize,
+                localHeaderOffset: localHeaderOffset
+            ))
+            cursor += UInt64(recordLength)
+        }
+        return entries
+    }
+
+    /// Zip64 extra field (header 0x0001): values appear only for the
+    /// fields whose 32-bit value was 0xFFFFFFFF, in the order
+    /// uncompressed size, compressed size, local header offset,
+    /// disk start. Consume them in that order, assigning only the
+    /// ones the caller asked for.
+    private func parseZip64Extra(
+        _ extra: Data,
+        needsUncompressed: Bool, needsCompressed: Bool, needsOffset: Bool
+    ) -> (uncompressedSize: UInt64, compressedSize: UInt64, localHeaderOffset: UInt64) {
+        var cursor = 0
+        var result: (UInt64, UInt64, UInt64) = (0, 0, 0)
+        while cursor + 4 <= extra.count {
+            let headerID = ZipExtractor.u16(extra, cursor)
+            let dataSize = Int(ZipExtractor.u16(extra, cursor + 2))
+            cursor += 4
+            guard cursor + dataSize <= extra.count else { break }
+            if headerID == 0x0001 {
+                var p = cursor
+                let end = cursor + dataSize
+                if needsUncompressed, p + 8 <= end {
+                    result.0 = ZipExtractor.u64(extra, p); p += 8
+                }
+                if needsCompressed, p + 8 <= end {
+                    result.1 = ZipExtractor.u64(extra, p); p += 8
+                }
+                if needsOffset, p + 8 <= end {
+                    result.2 = ZipExtractor.u64(extra, p); p += 8
+                }
+                return result
+            }
+            cursor += dataSize
+        }
+        return result
+    }
+
+    /// Find the EOCD record (last ≤ 64 KiB + 22 bytes), following the
+    /// Zip64 locator/record when the 16/32-bit fields are maxed out.
+    /// Returns (central directory offset, size, total entry count).
+    private func endOfCentralDirectory() throws -> (offset: UInt64, size: UInt64, count: UInt64) {
+        guard fileSize >= 22 else { throw ZipExtractor.ZipError.notAZipFile }
+        let tailSize = Int(min(fileSize, 65_557 + 22))
+        let tailStart = fileSize - UInt64(tailSize)
+        let tail = try readAt(offset: tailStart, count: tailSize)
+        var eocdInTail = -1
+        var i = tail.count - 22
+        while i >= 0 {
+            if ZipExtractor.u32(tail, i) == 0x06054b50 { eocdInTail = i; break }
+            i -= 1
+        }
+        guard eocdInTail >= 0 else { throw ZipExtractor.ZipError.notAZipFile }
+        let eocdOffsetInFile = tailStart + UInt64(eocdInTail)
+        var count16 = ZipExtractor.u16(tail, eocdInTail + 10)
+        var cdSize32 = ZipExtractor.u32(tail, eocdInTail + 12)
+        var cdOffset32 = ZipExtractor.u32(tail, eocdInTail + 16)
+        // Also check the per-disk count (offset +8) — a Zip64 archive
+        // maxes out both count fields.
+        if ZipExtractor.u16(tail, eocdInTail + 8) == 0xFFFF { count16 = 0xFFFF }
+        if count16 == 0xFFFF || cdSize32 == 0xFFFF_FFFF || cdOffset32 == 0xFFFF_FFFF {
+            // Zip64 EOCD locator sits 20 bytes before the EOCD record.
+            guard eocdOffsetInFile >= 20 else {
+                throw ZipExtractor.ZipError.corruptArchive("Zip64 locator is missing")
+            }
+            let locator = try readAt(offset: eocdOffsetInFile - 20, count: 20)
+            guard ZipExtractor.u32(locator, 0) == 0x07064b50 else {
+                throw ZipExtractor.ZipError.corruptArchive("Zip64 locator is missing")
+            }
+            let zip64Offset = ZipExtractor.u64(locator, 8)
+            let record = try readAt(offset: zip64Offset, count: 56)
+            guard ZipExtractor.u32(record, 0) == 0x06064b50 else {
+                throw ZipExtractor.ZipError.corruptArchive("Zip64 end-of-central-directory record is missing")
+            }
+            return (
+                offset: ZipExtractor.u64(record, 48),
+                size: ZipExtractor.u64(record, 40),
+                count: ZipExtractor.u64(record, 32)
+            )
+        }
+        return (offset: UInt64(cdOffset32), size: UInt64(cdSize32), count: UInt64(count16))
+    }
+
+    // MARK: Local headers
+
+    /// Read a local file header and return (data start offset, data
+    /// size from the central directory). Sizes come from the central
+    /// directory, never the local header, so data-descriptor archives
+    /// (flag bit 3, zero sizes in the local header) work.
+    func localDataStart(localHeaderOffset: UInt64, compressedSize: UInt64) throws -> (UInt64, UInt64) {
+        guard localHeaderOffset + 30 <= fileSize else {
+            throw ZipExtractor.ZipError.corruptArchive("a local file header is missing or has a bad signature")
+        }
+        let header = try readAt(offset: localHeaderOffset, count: 30)
+        guard ZipExtractor.u32(header, 0) == 0x04034b50 else {
+            throw ZipExtractor.ZipError.corruptArchive("a local file header is missing or has a bad signature")
+        }
+        let nameLength = UInt64(ZipExtractor.u16(header, 26))
+        let extraLength = UInt64(ZipExtractor.u16(header, 28))
+        let start = localHeaderOffset + 30 + nameLength + extraLength
+        guard start + compressedSize <= fileSize else {
+            throw ZipExtractor.ZipError.corruptArchive("a file's data runs past the end of the archive")
+        }
+        return (start, compressedSize)
     }
 }
