@@ -1,0 +1,117 @@
+import Foundation
+
+/// Turns a ZIP picked in the Files app into a game folder in
+/// Documents/Games/<title>/.
+///
+/// Archive layouts handled (MV/MZ downloads ship in all three):
+///   1. index.html at the archive root
+///   2. index.html inside a www/ subfolder (the usual MV/MZ deploy layout)
+///   3. everything one folder deep — a single top-level folder holding
+///      either of the above (the usual "extract and run" download)
+///
+/// The located game root is moved into place as-is; anything else in the
+/// archive (readmes, extra folders) is discarded with the staging area.
+enum GameImporter {
+    enum ImportError: LocalizedError {
+        case noIndexFound
+        case emptyTitle
+
+        var errorDescription: String? {
+            switch self {
+            case .noIndexFound:
+                return "No RPG Maker game found in that ZIP — there's no index.html at the root, in a www/ folder, or one folder down. It may not be an MV/MZ game, or the archive may hold something else (like an installer)."
+            case .emptyTitle:
+                return "Couldn't work out a name for this game."
+            }
+        }
+    }
+
+    /// Import `zipURL` (a copy in a temp location, owned by the caller)
+    /// and return the new game's folder name. Throws ImportError or
+    /// ZipExtractor.ZipError; the staging area is always cleaned up.
+    static func importArchive(at zipURL: URL) throws -> String {
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        try ZipExtractor.extract(zipURL: zipURL, to: staging)
+
+        guard let gameRoot = locateGameRoot(in: staging) else {
+            throw ImportError.noIndexFound
+        }
+        let title = displayTitle(for: gameRoot, fallback: zipURL.deletingPathExtension().lastPathComponent)
+        guard !title.isEmpty else { throw ImportError.emptyTitle }
+
+        try fm.createDirectory(at: GameLibrary.gamesDirectory, withIntermediateDirectories: true)
+        let destination = uniqueFolder(named: title)
+        try fm.moveItem(at: gameRoot, to: destination)
+        return destination.lastPathComponent
+    }
+
+    // MARK: - Layout detection
+
+    private static func locateGameRoot(in staging: URL) -> URL? {
+        let fm = FileManager.default
+        func hasIndex(_ url: URL) -> Bool {
+            fm.fileExists(atPath: url.appendingPathComponent("index.html").path)
+        }
+        if hasIndex(staging) { return staging }
+        let www = staging.appendingPathComponent("www")
+        if hasIndex(www) { return www }
+        // One folder deep: exactly one real top-level folder (ignoring
+        // __MACOSX, which the extractor already skips, and dot-files).
+        guard let entries = try? fm.contentsOfDirectory(
+            at: staging, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) else { return nil }
+        let folders = entries.filter {
+            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+        guard folders.count == 1, let only = folders.first else { return nil }
+        if hasIndex(only) { return only }
+        if hasIndex(only.appendingPathComponent("www")) {
+            return only.appendingPathComponent("www")
+        }
+        return nil
+    }
+
+    // MARK: - Naming
+
+    /// Same title rule as the library scan, so the folder name matches
+    /// what the library will show: data/System.json "gameTitle" first,
+    /// then package.json "name", then the archive file name.
+    private static func displayTitle(for gameRoot: URL, fallback: String) -> String {
+        let systemURL = gameRoot.appendingPathComponent("data/System.json")
+        if let data = try? Data(contentsOf: systemURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let title = json["gameTitle"] as? String {
+            let clean = sanitized(title)
+            if !clean.isEmpty { return clean }
+        }
+        let packageURL = gameRoot.appendingPathComponent("package.json")
+        if let data = try? Data(contentsOf: packageURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let name = json["name"] as? String {
+            let clean = sanitized(name)
+            if !clean.isEmpty { return clean }
+        }
+        return sanitized(fallback)
+    }
+
+    /// Folder-safe: no path separators or control characters, trimmed.
+    private static func sanitized(_ raw: String) -> String {
+        let bad = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
+        return raw.components(separatedBy: bad).joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// First free name under Documents/Games: "Title", "Title (2)", …
+    private static func uniqueFolder(named title: String) -> URL {
+        let fm = FileManager.default
+        var candidate = GameLibrary.gamesDirectory.appendingPathComponent(title)
+        var n = 2
+        while fm.fileExists(atPath: candidate.path) {
+            candidate = GameLibrary.gamesDirectory.appendingPathComponent("\(title) (\(n))")
+            n += 1
+        }
+        return candidate
+    }
+}

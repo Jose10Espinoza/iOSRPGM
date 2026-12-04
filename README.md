@@ -1,0 +1,207 @@
+# RPGMakerPlayer for iOS
+
+A minimal native iOS app written in **SwiftUI** that plays **RPG Maker MV
+and MZ** games on iPhone. MV/MZ games are HTML5, so the app runs each game
+locally in a `WKWebView` — no server, no account, no analytics, nothing
+leaves your device.
+
+**v1 scope: MV/MZ only.** RPG Maker XP / VX / VX Ace are Ruby games, not
+web games, and need a different engine (mkxp-z). That is a later phase,
+only if you need it — see "What it doesn't play" below.
+
+## What you need
+
+- An **iPhone** running **iOS 17 or newer**.
+- A **Mac** with Xcode 16+ — or no Mac at all: use the GitHub Actions
+  build below, which is how this project is meant to be built.
+- A free **Apple ID** for sideloading (SideStore / Sideloadly).
+  Free Apple IDs expire after 7 days and need re-signing, same as any
+  sideloaded app.
+
+## Using it
+
+### 1. Get a game ZIP
+
+Download an MV/MZ game as a ZIP (from the Files app, Safari, or
+wherever you keep it). The ZIP should hold the game itself — the
+folder with `index.html` in it, or a `www/` folder with `index.html`
+in it. Most "extract and run" downloads are exactly that.
+
+### 2. Import
+
+Open the app, tap **+**, pick the ZIP in the Files picker. The app
+unpacks it into its own `Documents/Games/<Game Title>/` folder and
+lists it in the library, with an MV or MZ badge (detected from the
+game's own files: `js/rmmz_core.js` = MZ, `js/rpg_core.js` = MV).
+
+The title comes from the game's own `data/System.json` ("gameTitle"),
+falling back to `package.json` ("name"), then the ZIP file name.
+
+### 3. Play
+
+Tap a game. It opens full-screen. Native touch works as-is — MV/MZ
+games already accept touch input, so tapping the screen walks,
+talks, and picks menu items.
+
+### Controls
+
+- **Touch:** works directly, as in the PC version.
+- **On-screen gamepad:** tap the controller icon in the top bar.
+  D-pad (move) + **A** (confirm) + **B** (cancel) + menu button.
+  Buttons are press-and-hold: holding a direction keeps walking,
+  lifting off stops. Turn it off the same way when you want the
+  full screen back.
+- **Physical controller:** pair an Xbox / PS5 / MFi controller in
+  iOS Settings → Bluetooth, then just play. Mapping:
+
+  | Controller | Does |
+  |---|---|
+  | D-pad / left stick | Move |
+  | A | Confirm (OK) |
+  | B | Cancel |
+  | X | Dash (Shift) |
+  | Menu / Start | Menu (Esc) |
+  | L1 / R1 | Page up / page down |
+
+  The controller's name shows in the top bar while one is connected.
+
+### Saves
+
+Saves work the way they do on PC: use the game's own save points /
+save menu. They are stored in the web view's persistent storage and
+**survive quitting the game, quitting the app, and updating the app**.
+Nothing in this app ever clears that storage — that is deliberate,
+and the one thing to never "fix" later.
+
+Two consequences worth knowing:
+
+- Deleting a game from the library removes its folder, but **not**
+  its saves (they live in the player's storage, not the game folder).
+  Re-importing the same game later picks those old saves back up.
+- Saves belong to the game folder's location, so renaming a game in
+  Files would orphan its saves. Don't rename game folders by hand.
+
+### Leaving a game
+
+Tap **‹** in the top bar. Leaving is always safe — the game only
+writes saves when you save in-game, never on exit.
+
+## No Mac? Build it free on GitHub
+
+Xcode only runs on macOS, so this project builds on GitHub's Mac
+runners and you install the result with SideStore/Sideloadly.
+
+The workflow (`.github/workflows/build-ipa.yml`) runs **only when
+you start it by hand** — there is no automatic trigger, so commits
+never burn build minutes by accident. One build takes ~10–15 minutes
+of macOS runner time (macOS bills 10x against the 2,000 min/month
+quota, so roughly 100–150 quota-minutes per build). Build only when
+the app actually changed.
+
+1. **Create a repo** (private is fine) and push this project to it.
+2. In the repo, go to the **Actions** tab → **Build unsigned IPA** →
+   **Run workflow**. Wait for it to finish (~10–15 min).
+3. Download the `RPGMakerPlayer-unsigned-ipa` artifact and unzip it.
+4. **Sideload with SideStore** (or Sideloadly from a PC): drag the
+   `.ipa` onto it, sign with a free Apple ID, then on the iPhone:
+   **Settings → General → VPN & Device Management** → trust your
+   Apple ID.
+5. **Re-sign every 7 days** with a free Apple ID (SideStore can
+   automate this over Wi-Fi).
+
+## Build & install (on a Mac)
+
+1. Double-click `RPGMakerPlayer.xcodeproj`.
+2. Change the bundle ID `com.jose10espinoza.rpgmakerplayer` to
+   something unique to you if you ever ship a second copy.
+3. Pick your Apple ID under Signing & Capabilities, connect your
+   iPhone, press **Run**.
+
+## How it works (for the next person who opens this code)
+
+- `RPGMakerPlayerApp.swift` — app entry point.
+- `ContentView.swift` — hosts the library.
+- `LibraryView.swift` — game list, import picker, swipe-to-delete.
+- `GameLibrary.swift` — scans `Documents/Games/`; title and
+  MV/MZ detection from the game's own files.
+- `GameImporter.swift` — ZIP → game folder. Handles the game at the
+  archive root, in a `www/` subfolder, or one folder deep.
+- `ZipExtractor.swift` — dependency-free ZIP reader (stored +
+  deflate, CRC32-checked). No RAR/7z in v1.
+- `PlayerView.swift` — the full-screen `WKWebView` player. Loads
+  the game's `index.html` with read access scoped to its own folder,
+  persistent data store (saves), no-scroll/no-bounce, media autoplay
+  without a tap. File access from file URLs is enabled so the game
+  can load its `data/*.json` files.
+- `GameInput.swift` — the one shared button vocabulary. The
+  injected `window.__rpgInput(name, down)` sends a synthetic
+  keyboard event *and* writes `Input._currentState`, because neither
+  channel alone is reliable for every MV/MZ build.
+- `GamepadOverlay.swift` — the on-screen pad (press-and-hold
+  buttons, never tap-only, so directions can't stick).
+- `GameControllerManager.swift` — GameController framework wiring
+  for Xbox / PS5 / MFi controllers, same input channel as the pad.
+
+## What it doesn't play (known limits)
+
+- **XP / VX / VX Ace:** not web games. Needs mkxp-z — a later
+  phase, not this app.
+- **RAR / 7z archives:** ZIP only in v1. If a game only comes as
+  RAR/7z, extract it on a PC first and re-zip it, or wait for a
+  later version. (Deliberately not half-added: a broken extractor
+  is worse than a clear "ZIP only" message.)
+- **Zip64 / encrypted ZIPs:** rejected with an error, not silently
+  mis-unpacked.
+- **Games that need a plugin's external service** (e.g. a plugin
+  that phones home to a server): the game runs locally, so anything
+  requiring its own server won't work — same as playing the HTML5
+  deploy offline on PC.
+- **Plugins that assume a keyboard:** most work through the pad /
+  controller (they see the same key presses), but a plugin with its
+  own custom key bindings may need keys this pad doesn't send.
+- **Performance:** the game runs in a web view, so a very heavy
+  MZ game with lots of parallel events / big maps will run about
+  like the same game in mobile Safari — fine for most games, not
+  magic.
+
+## Project layout
+
+```
+rpgmaker-player-ios/
+├── RPGMakerPlayer.xcodeproj/        # double-click to open in Xcode
+│   ├── project.pbxproj
+│   └── xcshareddata/xcschemes/      # shared build scheme
+├── RPGMakerPlayer/
+│   ├── RPGMakerPlayerApp.swift      # app entry point
+│   ├── ContentView.swift             # hosts the library
+│   ├── LibraryView.swift             # game list, import, delete
+│   ├── GameLibrary.swift             # Documents/Games scan, titles, MV/MZ detect
+│   ├── GameImporter.swift            # ZIP -> game folder (root / www / one-deep)
+│   ├── ZipExtractor.swift            # dependency-free ZIP reader
+│   ├── PlayerView.swift              # fullscreen WKWebView player, saves
+│   ├── GameInput.swift               # shared button -> JS input bridge
+│   ├── GamepadOverlay.swift          # on-screen D-pad + A/B/Menu
+│   ├── GameControllerManager.swift   # Xbox / PS5 / MFi controller support
+│   └── Assets.xcassets/              # app icon + accent color
+├── .github/workflows/build-ipa.yml    # manual unsigned-IPA build
+├── .gitignore
+└── README.md
+```
+
+## First test (SAO)
+
+The game this was built for first: SAO – The Trap of Breath /
+Concealed Magic β10. Import its ZIP, tap it, and check in order:
+
+1. The title screen appears (proves `index.html` + data files load).
+2. A new game starts and the opening map renders.
+3. Touch movement works; then the on-screen pad; then a controller
+   if one is paired.
+4. Save at a save point, quit to the library, reopen — the save is
+   still there (proves persistent storage).
+
+If it stalls on a black screen, the first suspects are a plugin
+that needs a real keyboard event the bridge doesn't send, or a
+`www/` layout the importer didn't flatten — check the game folder
+in Files (it is visible under "On My iPhone → RPGMakerPlayer →
+Games") and confirm `index.html` sits at the folder root.

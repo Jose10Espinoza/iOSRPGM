@@ -1,0 +1,106 @@
+import SwiftUI
+
+/// Optional on-screen gamepad, toggled from the player top bar.
+/// Native touch still works underneath (MV/MZ accept touch input
+/// directly); this pad exists for games that play better with buttons,
+/// and for moments when tapping the screen is awkward.
+///
+/// Every button is press-and-hold, not a tap: touch-down sends
+/// "pressed", lift-off sends "released". A tap-only button would leave
+/// a held direction stuck in the game.
+struct GamepadOverlay: View {
+    /// (button, pressed) — the same channel physical controllers use.
+    let send: (GameInputButton, Bool) -> Void
+
+    var body: some View {
+        HStack(alignment: .bottom) {
+            dPad
+            Spacer()
+            actionButtons
+        }
+        .padding(.horizontal, 20)
+    }
+
+    // MARK: - D-pad (cross layout)
+
+    private var dPad: some View {
+        VStack(spacing: 6) {
+            // Centred over the three-button row below: one button (54)
+            // plus one gap (6) of leading offset.
+            padButton(.up, systemImage: "chevron.up")
+                .padding(.leading, 60)
+            HStack(spacing: 6) {
+                padButton(.left, systemImage: "chevron.left")
+                padButton(.down, systemImage: "chevron.down")
+                padButton(.right, systemImage: "chevron.right")
+            }
+        }
+    }
+
+    // MARK: - Action buttons
+
+    private var actionButtons: some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            padButton(.menu, systemImage: "line.3.horizontal", size: 44)
+            HStack(spacing: 12) {
+                padButton(.cancel, label: "B", size: 56)
+                padButton(.ok, label: "A", size: 68)
+            }
+        }
+    }
+
+    // MARK: - One press-and-hold button
+
+    private func padButton(
+        _ button: GameInputButton, systemImage: String? = nil, label: String? = nil, size: CGFloat = 54
+    ) -> some View {
+        PadButton(size: size, systemImage: systemImage, label: label) { pressed in
+            send(button, pressed)
+        }
+    }
+}
+
+/// A single round button that reports touch-down and lift-off.
+/// The DragGesture with minimumDistance 0 is what makes this a
+/// hold-button instead of a tap: onChanged fires the moment the
+/// finger lands, onEnded fires when it lifts (or the touch is
+/// cancelled, e.g. by an incoming call).
+private struct PadButton: View {
+    let size: CGFloat
+    let systemImage: String?
+    let label: String?
+    let onPressChanged: (Bool) -> Void
+
+    @State private var isPressed = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(.ultraThinMaterial)
+                .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: size * 0.38, weight: .bold))
+            } else if let label {
+                Text(label)
+                    .font(.system(size: size * 0.4, weight: .bold))
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: size, height: size)
+        .opacity(isPressed ? 0.55 : 1)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    if !isPressed {
+                        isPressed = true
+                        onPressChanged(true)
+                    }
+                }
+                .onEnded { _ in
+                    isPressed = false
+                    onPressChanged(false)
+                }
+        )
+    }
+}

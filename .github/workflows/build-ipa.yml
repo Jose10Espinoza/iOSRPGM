@@ -1,0 +1,58 @@
+# Builds an unsigned .ipa of RPGMakerPlayer on GitHub's macOS runners,
+# so you don't need a Mac. Sideload the resulting .ipa with SideStore
+# (or Sideloadly) using a free Apple ID.
+#
+# Quota note: this workflow runs ONLY when you start it by hand
+# (Actions tab -> Build unsigned IPA -> Run workflow). There is no
+# push trigger, so a commit never burns macOS minutes by accident.
+# A single build takes ~10-15 minutes of macOS runner time (10x billing
+# against the 2,000 min/month quota, so ~100-150 quota-minutes a build).
+# Keep builds manual and infrequent.
+
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE/Contents/Developer"; fi
+          xcodebuild -version
+
+      - name: Find the Xcode project
+        run: |
+          PROJ=$(find . -maxdepth 4 -name "RPGMakerPlayer.xcodeproj" | head -1)
+          if [ -z "$PROJ" ]; then echo "ERROR: RPGMakerPlayer.xcodeproj not found"; find . -maxdepth 3 | head -30; exit 1; fi
+          echo "Found: $PROJ"
+          echo "PROJECT_PATH=$PROJ" >> "$GITHUB_ENV"
+
+      - name: Build app (unsigned)
+        run: |
+          xcodebuild -project "$PROJECT_PATH" \
+            -scheme RPGMakerPlayer \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R "build/Build/Products/Release-iphoneos/RPGMakerPlayer.app" Payload/
+          zip -r RPGMakerPlayer-unsigned.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RPGMakerPlayer-unsigned-ipa
+          path: RPGMakerPlayer-unsigned.ipa
