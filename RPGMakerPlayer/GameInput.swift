@@ -1,4 +1,5 @@
 import Foundation
+import WebKit
 
 /// The one shared vocabulary for "press a game button", used by both the
 /// on-screen gamepad and physical controllers, so the two can never drift
@@ -45,6 +46,98 @@ enum GameInputButton: String, CaseIterable {
         case .pageUp: return 33
         case .pageDown: return 34
         }
+    }
+}
+
+/// Forwards the game's own JavaScript errors to Swift so they land in
+/// the debug log. The log could already see native events (navigation,
+/// web-process termination, HTTP 404s) but was blind to what the game
+/// itself throws — e.g. the MOG_AnimatedText crash this game is known
+/// for in other players. Injected at document start, BEFORE the input
+/// bridge script.
+///
+/// Uses addEventListener (never assigns window.onerror) so a game
+/// script that later sets window.onerror of its own does not clobber
+/// the capture, and vice versa. console.error/warn are wrapped but
+/// the originals still run, so the game's own console behaviour is
+/// unchanged. Everything is guarded: if the message handler is ever
+/// missing, the game plays on exactly as before.
+enum GameConsole {
+    static let script = """
+    (function () {
+      function send(kind, msg, source, line) {
+        try {
+          window.webkit.messageHandlers.rpgConsole.postMessage({
+            kind: kind, message: String(msg), source: source || '', line: line || 0
+          });
+        } catch (e) {}
+      }
+      window.addEventListener('error', function (ev) {
+        var msg = ev.message || 'unknown error';
+        if (ev.error && ev.error.stack) {
+          msg += ' | ' + String(ev.error.stack).split('\\n')[0];
+        }
+        send('error', msg, ev.filename || '', ev.lineno || 0);
+      });
+      window.addEventListener('unhandledrejection', function (ev) {
+        var reason = ev.reason;
+        var msg = 'unhandled promise rejection: ';
+        try { msg += (typeof reason === 'string') ? reason : JSON.stringify(reason); }
+        catch (e) { msg += String(reason); }
+        send('error', msg, '', 0);
+      });
+      function wrap(name, kind) {
+        var orig = console[name];
+        console[name] = function () {
+          try {
+            var parts = [];
+            for (var i = 0; i < arguments.length; i++) {
+              var a = arguments[i];
+              try { parts.push(typeof a === 'string' ? a : JSON.stringify(a)); }
+              catch (e) { parts.push(String(a)); }
+            }
+            send(kind, parts.join(' '), '', 0);
+          } catch (e) {}
+          orig.apply(console, arguments);
+        };
+      }
+      wrap('error', 'console.error');
+      wrap('warn', 'console.warn');
+    })();
+    """
+
+    /// The Swift side of the "rpgConsole" message handler. Only logs
+    /// to DebugLog — it never touches the game. Capped at 50 forwarded
+    /// messages per player session so a chatty game cannot flood the
+    /// (200-line) log; when the cap is hit it says so once and then
+    /// stays silent.
+    static let maxMessagesPerSession = 50
+}
+
+final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
+    private var forwarded = 0
+    private var capLogged = false
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "rpgConsole" else { return }
+        if forwarded >= GameConsole.maxMessagesPerSession {
+            if !capLogged {
+                capLogged = true
+                DebugLog.log("js log cap reached (\(GameConsole.maxMessagesPerSession)) — further JS messages dropped")
+            }
+            return
+        }
+        forwarded += 1
+        guard let body = message.body as? [String: Any] else { return }
+        let kind = body["kind"] as? String ?? "error"
+        let text = body["message"] as? String ?? ""
+        let source = body["source"] as? String ?? ""
+        let line = body["line"] as? Int ?? 0
+        var location = ""
+        if !source.isEmpty {
+            location = " (\(source)" + (line > 0 ? ":\(line)" : "") + ")"
+        }
+        DebugLog.log("js \(kind): \(text)\(location)")
     }
 }
 

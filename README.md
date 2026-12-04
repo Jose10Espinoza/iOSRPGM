@@ -153,13 +153,23 @@ Do not guess — send the debug log. The app writes a small log to
 **Documents/iOSRPGM-debug.log** (in the Files app, next to the
 `Games/` folder) with timestamps for: app launched, opening a game,
 player created, http server started, load started, load finished,
-load failed, and the web content process stopping.
-It keeps only the last ~200 lines. The log is created on app
-launch, so it exists even if a game crashes before the player
-starts — and you can also read it inside the app: tap the
-**doc.text button at the top-left of the library** to open it,
-with a Copy button. If the sheet says "No log file yet", the app
-hasn't written one.
+load failed, and the web content process stopping. It keeps only
+the last ~200 lines. The log is created on app launch, so it exists
+even if a game crashes before the player starts — and you can also
+read it inside the app: tap the **doc.text button at the top-left
+of the library** to open it, with a Copy button. If the sheet says
+"No log file yet", the app hasn't written one.
+
+Build 13 also captures what the game itself throws: its JavaScript
+errors and `console.error` / `console.warn` output are forwarded
+into the log as `js error: …` lines (with the script file and line
+number when known), capped at 50 per session. A missing file on
+the local server is logged as `http 404` with the raw
+percent-encoded request path and whether the same name exists on
+disk under another extension (`.ogg`, `.rpgmvm`, `.m4a_`); the
+player also logs a one-line `audio inventory` on boot saying
+which extensions the two known-missing audio files actually exist
+as, and how many files their folders hold.
 
 If a game stops when you tap it, send:
 
@@ -277,7 +287,14 @@ the app actually changed.
 - `GameInput.swift` — the one shared button vocabulary. The
   injected `window.__rpgInput(name, down)` sends a synthetic
   keyboard event *and* writes `Input._currentState`, because neither
-  channel alone is reliable for every MV/MZ build.
+  channel alone is reliable for every MV/MZ build. Build 13 adds
+  `GameConsole` in the same file: a document-start script that
+  forwards the game's JS errors (and `console.error`/`console.warn`)
+  to Swift via a `rpgConsole` message handler, logged as `js …`
+  lines (capped at 50 per session), plus the `audio inventory`
+  log line in `PlayerView` and the 404 sibling/raw-path note in
+  `LocalGameServer` — all so the next debug log can say what the
+  game itself is throwing and which audio files it really ships.
 - `GamepadOverlay.swift` — the on-screen pad (press-and-hold
   buttons, never tap-only, so directions can't stick).
 - `GameControllerManager.swift` — GameController framework wiring

@@ -158,7 +158,11 @@ final class LocalGameServer {
             return
         }
         let method = String(parts[0]).uppercased()
-        var rawPath = String(parts[1])
+        // The request path exactly as it arrived (percent-encoded,
+        // query string included) — kept for the 404 log, so a
+        // non-ASCII encoding mismatch can be ruled in or out.
+        let rawRequestPath = String(parts[1])
+        var rawPath = rawRequestPath
         guard method == "GET" || method == "HEAD" else {
             sendSimple(connection, status: "405 Method Not Allowed", body: "Only GET and HEAD are supported")
             return
@@ -188,14 +192,21 @@ final class LocalGameServer {
         // A directory request serves its index.html.
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
-            DebugLog.log("http 404 \"\(relative)\"")
+            // Log only — never serve a sibling file for a different
+            // extension. The sibling note answers whether the game
+            // ships the file under another extension (.ogg instead of
+            // .m4a), or still has the encrypted .rpgmvm the
+            // decrypter should have handled; the raw path next to the
+            // decoded one shows whether the request arrived with a
+            // different percent-encoding than the file on disk.
+            DebugLog.log("http 404 \"\(relative)\" raw=\"\(rawRequestPath)\" \(siblingNote(for: fileURL))")
             sendSimple(connection, status: "404 Not Found", body: "Not found")
             return
         }
         if isDir.boolValue {
             fileURL = fileURL.appendingPathComponent("index.html").standardizedFileURL
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
-                DebugLog.log("http 404 \"\(relative)\" (directory, no index.html)")
+                DebugLog.log("http 404 \"\(relative)\" raw=\"\(rawRequestPath)\" (directory, no index.html)")
                 sendSimple(connection, status: "404 Not Found", body: "Not found")
                 return
             }
@@ -336,6 +347,24 @@ final class LocalGameServer {
     }
 
     // MARK: - Small helpers
+
+    /// For a 404: does the same base name exist on disk under a
+    /// different extension? Checks the extensions a missing audio
+    /// file could plausibly live under — .ogg (the game ships only
+    /// .ogg), .rpgmvm (still-encrypted MV audio the decrypter should
+    /// have handled), .m4a_ (still-encrypted MZ audio). Log only;
+    /// the server never serves one of these in place of the request.
+    private func siblingNote(for fileURL: URL) -> String {
+        let base = fileURL.deletingPathExtension()
+        let fm = FileManager.default
+        var found: [String] = []
+        for ext in ["ogg", "rpgmvm", "m4a_"] {
+            if fm.fileExists(atPath: base.appendingPathExtension(ext).path) {
+                found.append(".\(ext)")
+            }
+        }
+        return found.isEmpty ? "no sibling" : "sibling \(found.joined(separator: ", ")) exists"
+    }
 
     private func sendSimple(_ connection: NWConnection, status: String, body: String) {
         let bodyData = Data(body.utf8)

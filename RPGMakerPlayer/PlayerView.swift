@@ -59,6 +59,10 @@ final class GamePlayer: ObservableObject {
     /// Localhost server serving this game's folder. Kept alive for
     /// the whole player session — stopping it would kill the page.
     private let server: LocalGameServer
+    /// Receives the game's JS errors via the "rpgConsole" message
+    /// handler. Kept alive here (the user content controller also
+    /// retains it) for the whole player session.
+    private let consoleHandler = RPGConsoleHandler()
     /// The http://127.0.0.1:<port>/index.html URL the game loads
     /// from, once the server is up. Nil while starting / if the
     /// server failed (then loadFileURL is the fallback).
@@ -74,6 +78,15 @@ final class GamePlayer: ObservableObject {
         // Games play their own audio/video on their own schedule — no
         // tap-to-play gate.
         config.mediaTypesRequiringUserActionForPlayback = []
+        // The game's own JS errors, forwarded to the debug log
+        // (GameConsole). Injected BEFORE the bridge script so it is
+        // in place before any game script runs.
+        config.userContentController.add(consoleHandler, name: "rpgConsole")
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameConsole.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // The virtual gamepad / controller bridge (GameInput.swift).
         config.userContentController.addUserScript(WKUserScript(
             source: GameInput.bridgeScript,
@@ -101,6 +114,7 @@ final class GamePlayer: ObservableObject {
         // Serve the folder holding index.html (the game root — root
         // index.html, or www/ when that's the layout).
         let gameRoot = game.indexURL.deletingLastPathComponent()
+        logAudioInventory(root: gameRoot)
         let server = LocalGameServer(root: gameRoot)
         self.server = server
         DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
@@ -124,6 +138,39 @@ final class GamePlayer: ObservableObject {
     func stopServer() {
         DebugLog.log("http server stopping game=\"\(game.title)\"")
         server.stop()
+    }
+
+    /// One-line summary of what is actually on disk for the two
+    /// audio files the build 12 log showed 404ing (audio/bgm/
+    /// 悲しみを越えて.m4a and audio/se/文字响声_1_键盘.m4a), plus how
+    /// many files each audio folder holds. Answers, without anyone
+    /// having to browse Japanese filenames in Files, whether the
+    /// game ships .m4a at all, ships only .ogg, or still has the
+    /// encrypted .rpgmvm the decrypter should have handled.
+    private func logAudioInventory(root: URL) {
+        let fm = FileManager.default
+        func extensionsPresent(dir: String, base: String) -> [String] {
+            let folder = root.appendingPathComponent(dir)
+            guard let files = try? fm.contentsOfDirectory(atPath: folder.path) else { return [] }
+            return files
+                .filter { $0.hasPrefix(base + ".") }
+                .map { String($0.dropFirst(base.count + 1)) }
+                .sorted()
+        }
+        func fileCount(in dir: String) -> String {
+            guard let files = try? fm.contentsOfDirectory(
+                atPath: root.appendingPathComponent(dir).path
+            ) else { return "folder missing" }
+            return "\(files.count) files"
+        }
+        let bgm = extensionsPresent(dir: "audio/bgm", base: "悲しみを越えて")
+        let se = extensionsPresent(dir: "audio/se", base: "文字响声_1_键盘")
+        DebugLog.log(
+            "audio inventory bgm/悲しみを越えて.* = \(bgm.isEmpty ? "none" : bgm.joined(separator: ","))"
+            + " (audio/bgm: \(fileCount(in: "audio/bgm")));"
+            + " se/文字响声_1_键盘.* = \(se.isEmpty ? "none" : se.joined(separator: ","))"
+            + " (audio/se: \(fileCount(in: "audio/se")))"
+        )
     }
 
     /// One press/release of a virtual or physical button.
