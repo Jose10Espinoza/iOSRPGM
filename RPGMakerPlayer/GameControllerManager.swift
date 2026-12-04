@@ -66,7 +66,7 @@ final class GameControllerManager: ObservableObject {
     // MARK: - Wiring
 
     private func refresh() {
-        guard let controller = GCController.controllers.first else {
+        guard let controller = GCController.controllers().first else {
             controllerName = nil
             return
         }
@@ -93,8 +93,9 @@ final class GameControllerManager: ObservableObject {
                 self?.updateDirections(x: x, y: y)
             }
             watch(pad.buttonA, mapsTo: .ok)
-            watch(pad.buttonB, mapsTo: .cancel)
-            watch(pad.buttonX, mapsTo: .shift)
+            // GCMicroGamepad (Siri Remote etc.) has no buttonB: its second
+            // face button is buttonX, mapped to cancel here (no dash).
+            watch(pad.buttonX, mapsTo: .cancel)
             watch(pad.buttonMenu, mapsTo: .menu)
         }
     }
