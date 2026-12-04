@@ -142,15 +142,24 @@ enum ZipExtractor {
         input.append(data)
         var output = Data(count: max(expectedSize, 1))
 
-        // Xcode 26 SDK: compression_stream has no zero-arg init; use the
-        // memberwise init with empty pointers (filled in below).
-        var stream = compression_stream(dst_ptr: nil, dst_size: 0, src_ptr: nil, src_size: 0, state: nil)
+        // Xcode 26 SDK: compression_stream has no zero-arg init, and its
+        // memberwise init takes non-optional pointers, so seed it with a
+        // real 1-byte scratch buffer (never used — the real pointers are
+        // assigned right after init).
+        let scratch = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
+        var stream = compression_stream(
+            dst_ptr: scratch, dst_size: 0, src_ptr: UnsafePointer(scratch), src_size: 0, state: nil
+        )
         guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
             == COMPRESSION_STATUS_OK
         else {
+            scratch.deallocate()
             throw ZipError.corruptArchive("couldn't start the decompressor")
         }
-        defer { compression_stream_destroy(&stream) }
+        defer {
+            compression_stream_destroy(&stream)
+            scratch.deallocate()
+        }
 
         let produced = try input.withUnsafeBytes { inputPtr in
             try output.withUnsafeMutableBytes { outputPtr in
