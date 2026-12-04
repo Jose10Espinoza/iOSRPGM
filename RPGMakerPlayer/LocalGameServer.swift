@@ -64,7 +64,12 @@ final class LocalGameServer {
         let port = preferredPorts[index]
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
-        let listener = NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port)!)
+        // NWListener(using:on:) throws in this SDK, so a failed
+        // bind is caught here and the next port is tried.
+        guard let listener = try? NWListener(using: parameters, on: NWEndpoint.Port(rawValue: port)!) else {
+            queue.async { [weak self] in self?.tryNextPort(at: index + 1) }
+            return
+        }
         self.listener = listener
         listener.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
