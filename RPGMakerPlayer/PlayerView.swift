@@ -55,6 +55,10 @@ final class GamePlayer: ObservableObject {
     let webView: WKWebView
     @Published var isLoading = true
     @Published var loadError: String?
+    /// Fill-scaling zoom factor (1 when Fit, or when the canvas
+    /// hasn't been measured yet). Measured from the game's own
+    /// canvas rect vs the window — see GameWebView.Coordinator.
+    @Published var fillScale: CGFloat = 1
 
     /// Localhost server serving this game's folder. Kept alive for
     /// the whole player session — stopping it would kill the page.
@@ -236,6 +240,52 @@ struct GameWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             DebugLog.log("didFinish navigation")
             Task { @MainActor in self.player.isLoading = false }
+            measureFillScale(in: webView)
+            // Auto backup saves (Settings): snapshot localStorage
+            // now, before this session's play overwrites anything.
+            // A failure only logs — it never blocks the game.
+            if AppSettings.shared.autoBackupSaves {
+                Task {
+                    await SaveBackupManager.backupForGame(self.player.game, from: webView)
+                }
+            }
+        }
+
+        /// Fill scaling: the engine letterboxes its canvas inside
+        /// the window (bars on the sides or top/bottom). Measure the
+        /// canvas rect vs the window and work out the zoom that
+        /// would make the canvas cover the screen. Fit ignores it;
+        /// Fill applies it as a centred scaleEffect (see PlayerView).
+        /// Retries once after 2s — the canvas may not exist yet at
+        /// didFinish for a slow-loading game.
+        private func measureFillScale(in webView: WKWebView) {
+            let js = """
+            (function () {
+              var c = document.querySelector('canvas');
+              if (!c) return null;
+              var r = c.getBoundingClientRect();
+              if (!r.width || !r.height) return null;
+              return JSON.stringify({ cw: r.width, ch: r.height,
+                ww: window.innerWidth, wh: window.innerHeight });
+            })();
+            """
+            let measure: () -> Void = {
+                webView.evaluateJavaScript(js) { [weak self] result, _ in
+                    guard let self,
+                          let text = result as? String,
+                          let data = text.data(using: .utf8),
+                          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Double],
+                          let cw = json["cw"], let ch = json["ch"],
+                          let ww = json["ww"], let wh = json["wh"],
+                          cw > 0, ch > 0, ww > 0, wh > 0 else { return }
+                    let factor = max(ww / cw, wh / ch)
+                    // Sanity: never shrink, never zoom more than 3x.
+                    let clamped = min(max(factor, 1), 3)
+                    Task { @MainActor in self.player.fillScale = clamped }
+                }
+            }
+            measure()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { measure() }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -301,8 +351,11 @@ struct PlayerView: View {
 
     @StateObject private var player: GamePlayer
     @StateObject private var controllers = GameControllerManager()
+    @ObservedObject private var settings = AppSettings.shared
     @State private var showPad = false
     @State private var showExitConfirm = false
+    /// When this session started, for the play-time counter.
+    @State private var sessionStartedAt: Date?
 
     init(game: GameInfo, onExit: @escaping () -> Void) {
         self.game = game
@@ -318,6 +371,22 @@ struct PlayerView: View {
         ZStack {
             GameWebView(player: player)
                 .ignoresSafeArea()
+                // Fill scaling: zoom the letterboxed canvas to cover
+                // the screen (factor measured from the game's own
+                // canvas). Fit leaves the web view untouched.
+                .scaleEffect(settings.scaling == .fill ? player.fillScale : 1)
+                .clipped()
+
+            // "Touch game while pad is open" off: the pad takes over
+            // the screen — taps anywhere except the pad buttons and
+            // the top bar are swallowed instead of reaching the game.
+            // Sits above the web view but below the top bar + pad.
+            if showPad && !settings.touchWithPad {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+                    .ignoresSafeArea()
+            }
 
             if player.isLoading {
                 ProgressView()
@@ -346,8 +415,13 @@ struct PlayerView: View {
                 topBar
                 Spacer()
                 if showPad {
-                    GamepadOverlay(send: { player.send($0, pressed: $1) })
-                        .padding(.bottom, 8)
+                    GamepadOverlay(
+                        send: { player.send($0, pressed: $1) },
+                        scale: settings.padSize,
+                        opacity: settings.padOpacity,
+                        hapticsEnabled: settings.hapticsEnabled
+                    )
+                    .padding(.bottom, 8)
                 }
             }
         }
@@ -364,13 +438,22 @@ struct PlayerView: View {
             controllers.onInput = { button, pressed in player.send(button, pressed: pressed) }
             controllers.start()
             UIApplication.shared.isIdleTimerDisabled = true
+            sessionStartedAt = Date()
+            showPad = settings.autoActivatePad
+            // Auto-rotate off: lock to landscape while a game is open.
+            AppDelegate.orientationLock = settings.autoRotate ? .all : .landscape
         }
         .onDisappear {
+            if let started = sessionStartedAt {
+                AppSettings.addPlayTime(Date().timeIntervalSince(started), for: game.folderName)
+                sessionStartedAt = nil
+            }
             DebugLog.log("player disappeared game=\"\(game.title)\"")
             player.stopServer()
             controllers.releaseAll()
             controllers.stop()
             UIApplication.shared.isIdleTimerDisabled = false
+            AppDelegate.orientationLock = .all
         }
     }
 

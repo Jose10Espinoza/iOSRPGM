@@ -1,0 +1,117 @@
+import SwiftUI
+
+/// App settings, reachable from the library ⋯ menu.
+///
+/// Every control here is wired to AppSettings and actually applied
+/// — there are no dead toggles. Sections mirror what Jose asked for
+/// from RPGPlayer's settings, cut to what this app can really do:
+/// no Face ID lock, no iCloud sync, no translation, no RTP manager.
+struct SettingsView: View {
+    @ObservedObject var settings: AppSettings
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var showResetConfirm = false
+    @State private var searchText = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                appearanceSection
+                controlsSection
+                gameplaySection
+                importBackupSection
+                aboutSection
+            }
+            .searchable(text: $searchText, prompt: "Search settings")
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .confirmationDialog("Reset all settings?", isPresented: $showResetConfirm) {
+                Button("Reset to Defaults", role: .destructive) { settings.resetToDefaults() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This restores the library layout, gamepad, gameplay, import and backup settings to their defaults. It doesn't touch your games or saves.")
+            }
+        }
+    }
+
+    // MARK: - Appearance
+
+    private var appearanceSection: some View {
+        Section("Appearance") {
+            Toggle("Dark mode", isOn: $settings.darkMode)
+            Picker("Library layout", selection: $settings.libraryLayoutGrid) {
+                Text("Grid").tag(true)
+                Text("List").tag(false)
+            }
+            .pickerStyle(.segmented)
+        } footer: {
+            Text("Dark mode is the purple dark theme. Turn it off to follow the system appearance.")
+        }
+    }
+
+    // MARK: - Controls
+
+    private var controlsSection: some View {
+        Section("Controls") {
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("Gamepad size", value: String(format: "%.1fx", settings.padSize))
+                Slider(value: $settings.padSize, in: 0.8...1.4, step: 0.05)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("Gamepad opacity", value: "\(Int(settings.padOpacity * 100))%")
+                Slider(value: $settings.padOpacity, in: 0.3...1.0, step: 0.05)
+            }
+            Toggle("Auto-activate gamepad", isOn: $settings.autoActivatePad)
+            Toggle("Haptics on pad press", isOn: $settings.hapticsEnabled)
+            Toggle("Touch game while pad is open", isOn: $settings.touchWithPad)
+        } footer: {
+            Text("Gamepad size and opacity apply the next time you open a game. Turning off \"Touch game while pad is open\" makes the pad take over the screen — only its buttons work until you close it.")
+        }
+    }
+
+    // MARK: - Gameplay
+
+    private var gameplaySection: some View {
+        Section("Gameplay") {
+            Toggle("Auto-rotate in games", isOn: $settings.autoRotate)
+            Picker("Screen scaling", selection: $settings.scaling) {
+                Text("Fit").tag(AppSettings.Scaling.fit)
+                Text("Fill").tag(AppSettings.Scaling.fill)
+            }
+            .pickerStyle(.segmented)
+        } footer: {
+            Text("Fit shows the whole game with bars on the sides, as today. Fill zooms in until the screen is covered, cropping the edges. Turning off auto-rotate locks games to landscape.")
+        }
+    }
+
+    // MARK: - Import & Backup
+
+    private var importBackupSection: some View {
+        Section("Import & Backup") {
+            Toggle("Convert OGG audio at import", isOn: $settings.convertOggAtImport)
+            Toggle("Auto backup saves", isOn: $settings.autoBackupSaves)
+        } footer: {
+            Text("Converting OGG audio at import makes each game's audio playable files on disk, so it plays natively. When it's off, imports skip conversion and the game relies on the built-in decoder while playing. Auto backup saves a copy of your save data to Files (Documents/Saves) every time a game starts.")
+        }
+    }
+
+    // MARK: - About
+
+    private var aboutSection: some View {
+        Section("About") {
+            LabeledContent("App", value: "iOSRPGM")
+            LabeledContent("Version", value: "Build 16")
+            LabeledContent("Platform", value: "iPhone")
+            Button(role: .destructive) {
+                showResetConfirm = true
+            } label: {
+                Label("Reset to Defaults", systemImage: "arrow.uturn.backward")
+            }
+        }
+    }
+}

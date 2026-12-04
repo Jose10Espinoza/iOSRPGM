@@ -58,6 +58,20 @@ final class GameLibrary: ObservableObject {
     @Published private(set) var games: [GameInfo] = []
     @Published var isImporting = false
     @Published var importError: String?
+    /// Live import progress, set by the import task (extraction /
+    /// decryption / audio conversion). The overlay in LibraryView
+    /// reads these; empty phase means "just importing".
+    @Published var importPhase = ""
+    @Published var importFile = ""
+    @Published var importDone = 0
+    @Published var importTotal = 0
+
+    func resetImportProgress() {
+        importPhase = ""
+        importFile = ""
+        importDone = 0
+        importTotal = 0
+    }
 
     static var documentsDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -137,6 +151,33 @@ final class GameLibrary: ObservableObject {
     func delete(_ game: GameInfo) {
         try? FileManager.default.removeItem(at: game.folderURL)
         refresh()
+    }
+
+    /// Total on-disk size of a game folder, in bytes (recursive).
+    /// Used by Storage Manager; runs on the caller's thread, so call
+    /// it off the main thread for big games.
+    static func folderSize(for game: GameInfo) -> UInt64 {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: game.folderURL,
+            includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey],
+            options: []
+        ) else { return 0 }
+        var total: UInt64 = 0
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey]),
+                  values.isDirectory != true,
+                  let size = values.fileSize else { continue }
+            total += UInt64(size)
+        }
+        return total
+    }
+
+    /// "1.2 GB", "340 MB", "12 KB" — for Storage Manager rows.
+    static func formattedSize(_ bytes: UInt64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: Int64(bytes))
     }
 
     // MARK: - Layout

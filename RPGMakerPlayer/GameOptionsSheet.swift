@@ -20,6 +20,11 @@ struct GameOptionsSheet: View {
     @State private var errorMessage: String?
     @State private var showDebugLog = false
     @State private var debugLogText = ""
+    @State private var isConvertingAudio = false
+    @State private var convertFile = ""
+    @State private var convertDone = 0
+    @State private var convertTotal = 0
+    @State private var convertResult: String?
 
     /// Plugins matching the search, by name or description
     /// (case-insensitive substring). Empty search shows the full list.
@@ -166,6 +171,37 @@ struct GameOptionsSheet: View {
             } footer: {
                 Text("Restoring puts back the original plugins.js from before your first change, and deletes the backup. Audio: this build decodes the game's .ogg files in the player (built-in Vorbis decoder) — if you still hear nothing, check the debug log for an 'ogg' line.")
             }
+            Section("Audio") {
+                Button {
+                    convertAudio()
+                } label: {
+                    Label("Convert audio to M4A", systemImage: "waveform")
+                }
+                .disabled(isConvertingAudio)
+                if isConvertingAudio {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ProgressView()
+                        if !convertFile.isEmpty {
+                            Text(convertFile)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        if convertTotal > 0 {
+                            Text("\(convertDone) of \(convertTotal)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let convertResult {
+                    Text(convertResult)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("For a game imported before audio conversion existed (or imported with conversion off): decodes every .ogg in the game to a playable .m4a next to it, so the game plays audio natively. The original .ogg files are kept. A big game takes a while — keep the app open. Files that fail to convert are skipped and the game falls back to the built-in decoder for those.")
+            }
             if let errorMessage {
                 Section {
                     Text(errorMessage)
@@ -177,6 +213,37 @@ struct GameOptionsSheet: View {
     }
 
     // MARK: - State
+
+    /// Convert this game's .ogg audio to .m4a in place (same
+    /// conversion a fresh import runs). Progress shows live; failed
+    /// files are listed, never fatal.
+    private func convertAudio() {
+        isConvertingAudio = true
+        convertResult = nil
+        convertFile = ""
+        convertDone = 0
+        convertTotal = 0
+        Task {
+            let failed = await AudioConverter.convertGameAudio(gameRoot: game.rootURL) { _, file, done, total in
+                Task { @MainActor in
+                    convertFile = file
+                    convertDone = done
+                    convertTotal = total
+                }
+            }
+            await MainActor.run {
+                isConvertingAudio = false
+                if convertTotal == 0 {
+                    convertResult = "No .ogg audio found that needed converting — this game may already be converted."
+                } else if failed.isEmpty {
+                    convertResult = "Done — \(convertTotal) audio files converted to M4A."
+                } else {
+                    convertResult = "Done — \(convertTotal - failed.count) of \(convertTotal) converted. \(failed.count) failed and will use the built-in decoder: \(failed.prefix(3).joined(separator: ", "))"
+                }
+                DebugLog.log("audio convert game=\"\(game.title)\" total=\(convertTotal) failed=\(failed.count)")
+            }
+        }
+    }
 
     private func reload() {
         switch PluginManager.load(game: game) {

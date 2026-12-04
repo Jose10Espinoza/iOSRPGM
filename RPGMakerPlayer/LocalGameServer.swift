@@ -68,6 +68,11 @@ final class LocalGameServer {
     /// occurrence only; the totals are flushed in stop().
     private var notFoundCounts: [String: Int] = [:]
 
+    /// Whether the "serving converted .m4a" line has already been
+    /// logged this server session — it fires once per game launch,
+    /// not once per track.
+    private var loggedConvertedAudio = false
+
     // MARK: - Binding
 
     private func tryNextPort(at index: Int) {
@@ -231,6 +236,26 @@ final class LocalGameServer {
                 return
             }
         }
+        // Converted audio: a request for a .ogg file with a
+        // converted .m4a sibling on disk is served the .m4a
+        // instead. This is safe because build 15's shim makes the
+        // engine request .ogg and decodeAudioData decodes whatever
+        // bytes arrive — AAC bytes for a .ogg URL just work, and
+        // play natively with no WASM decode at all. With no
+        // sibling .m4a, the .ogg is served exactly as before and
+        // the runtime shim decodes it.
+        if fileURL.pathExtension.lowercased() == "ogg" {
+            let m4aURL = fileURL.deletingPathExtension().appendingPathExtension("m4a")
+            var isM4aFile: ObjCBool = false
+            if FileManager.default.fileExists(atPath: m4aURL.path, isDirectory: &isM4aFile),
+               !isM4aFile.boolValue {
+                if !loggedConvertedAudio {
+                    loggedConvertedAudio = true
+                    DebugLog.log("serving converted .m4a for \(fileURL.lastPathComponent)")
+                }
+                fileURL = m4aURL
+            }
+        }
         serveFile(fileURL, method: method, headers: headerLines(lines), on: connection)
     }
 
@@ -372,8 +397,10 @@ final class LocalGameServer {
     /// different extension? Checks the extensions a missing audio
     /// file could plausibly live under — .ogg (the game ships only
     /// .ogg), .rpgmvm (still-encrypted MV audio the decrypter should
-    /// have handled), .m4a_ (still-encrypted MZ audio). Log only;
-    /// the server never serves one of these in place of the request.
+    /// have handled), .m4a_ (still-encrypted MZ audio). Log only —
+    /// with one deliberate exception: a .ogg request WITH a
+    /// converted .m4a sibling never 404s, because respond() serves
+    /// the .m4a in its place (see there).
     private func siblingNote(for fileURL: URL) -> String {
         let base = fileURL.deletingPathExtension()
         let fm = FileManager.default

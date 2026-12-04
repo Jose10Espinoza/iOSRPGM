@@ -1,0 +1,154 @@
+import Foundation
+
+/// App-wide settings, stored in UserDefaults and actually applied
+/// (build 16). Rule: never ship a dead toggle — every setting here
+/// is wired to something real (see SettingsView + the views that
+/// read these values). Defaults match the build 15 behaviour, so
+/// updating the app changes nothing until Jose flips a switch.
+///
+/// Play time is also tracked here (per game folder, in seconds) —
+/// the library's "Continue Playing" row reads it.
+final class AppSettings: ObservableObject {
+    static let shared = AppSettings()
+
+    private enum Key {
+        static let layoutGrid = "settings.libraryLayoutGrid"
+        static let darkMode = "settings.darkMode"
+        static let padSize = "settings.padSize"
+        static let padOpacity = "settings.padOpacity"
+        static let autoActivatePad = "settings.autoActivatePad"
+        static let haptics = "settings.haptics"
+        static let touchWithPad = "settings.touchWithPad"
+        static let autoRotate = "settings.autoRotate"
+        static let scaling = "settings.scaling"
+        static let convertOgg = "settings.convertOggAtImport"
+        static let autoBackup = "settings.autoBackupSaves"
+        static let lastPlayed = "playtime.lastPlayedFolder"
+        static func playTime(_ folder: String) -> String { "playtime.seconds.\(folder)" }
+    }
+
+    enum Scaling: String {
+        case fit
+        case fill
+    }
+
+    // MARK: - Appearance
+
+    @Published var libraryLayoutGrid: Bool {
+        didSet { UserDefaults.standard.set(libraryLayoutGrid, forKey: Key.layoutGrid) }
+    }
+    @Published var darkMode: Bool {
+        didSet { UserDefaults.standard.set(darkMode, forKey: Key.darkMode) }
+    }
+
+    // MARK: - Controls
+
+    /// Gamepad scale multiplier, 0.8–1.4.
+    @Published var padSize: Double {
+        didSet { UserDefaults.standard.set(padSize, forKey: Key.padSize) }
+    }
+    /// Gamepad opacity, 0.3–1.0.
+    @Published var padOpacity: Double {
+        didSet { UserDefaults.standard.set(padOpacity, forKey: Key.padOpacity) }
+    }
+    /// Show the on-screen pad automatically when a game opens.
+    @Published var autoActivatePad: Bool {
+        didSet { UserDefaults.standard.set(autoActivatePad, forKey: Key.autoActivatePad) }
+    }
+    /// Vibrate briefly on pad presses.
+    @Published var hapticsEnabled: Bool {
+        didSet { UserDefaults.standard.set(hapticsEnabled, forKey: Key.haptics) }
+    }
+    /// When on (default), taps outside the pad buttons still reach
+    /// the game while the pad is visible. When off, the pad takes
+    /// over the screen and only its buttons work.
+    @Published var touchWithPad: Bool {
+        didSet { UserDefaults.standard.set(touchWithPad, forKey: Key.touchWithPad) }
+    }
+
+    // MARK: - Gameplay
+
+    /// When on (default), games rotate freely. When off, the player
+    /// locks to landscape while a game is open.
+    @Published var autoRotate: Bool {
+        didSet { UserDefaults.standard.set(autoRotate, forKey: Key.autoRotate) }
+    }
+    /// Fit = letterboxed as today; Fill = zoomed to fill the screen
+    /// (crops the edges).
+    @Published var scaling: Scaling {
+        didSet { UserDefaults.standard.set(scaling.rawValue, forKey: Key.scaling) }
+    }
+
+    // MARK: - Import & Backup
+
+    /// Convert .ogg audio to .m4a during import (default on). When
+    /// off, imports skip conversion and unconverted games rely on
+    /// the runtime WASM decoder shim.
+    @Published var convertOggAtImport: Bool {
+        didSet { UserDefaults.standard.set(convertOggAtImport, forKey: Key.convertOgg) }
+    }
+    /// Back up the player save data (localStorage) to
+    /// Documents/Saves/ when a game starts.
+    @Published var autoBackupSaves: Bool {
+        didSet { UserDefaults.standard.set(autoBackupSaves, forKey: Key.autoBackup) }
+    }
+
+    init() {
+        let d = UserDefaults.standard
+        self.libraryLayoutGrid = d.object(forKey: Key.layoutGrid) as? Bool ?? true
+        self.darkMode = d.object(forKey: Key.darkMode) as? Bool ?? true
+        self.padSize = d.object(forKey: Key.padSize) as? Double ?? 1.0
+        self.padOpacity = d.object(forKey: Key.padOpacity) as? Double ?? 1.0
+        self.autoActivatePad = d.object(forKey: Key.autoActivatePad) as? Bool ?? false
+        self.hapticsEnabled = d.object(forKey: Key.haptics) as? Bool ?? true
+        self.touchWithPad = d.object(forKey: Key.touchWithPad) as? Bool ?? true
+        self.autoRotate = d.object(forKey: Key.autoRotate) as? Bool ?? true
+        self.scaling = Scaling(rawValue: d.string(forKey: Key.scaling) ?? "fit") ?? .fit
+        self.convertOggAtImport = d.object(forKey: Key.convertOgg) as? Bool ?? true
+        self.autoBackupSaves = d.object(forKey: Key.autoBackup) as? Bool ?? true
+    }
+
+    func resetToDefaults() {
+        libraryLayoutGrid = true
+        darkMode = true
+        padSize = 1.0
+        padOpacity = 1.0
+        autoActivatePad = false
+        hapticsEnabled = true
+        touchWithPad = true
+        autoRotate = true
+        scaling = .fit
+        convertOggAtImport = true
+        autoBackupSaves = true
+    }
+
+    // MARK: - Play time
+
+    /// Accumulated seconds played for one game folder.
+    static func playTime(for folderName: String) -> TimeInterval {
+        UserDefaults.standard.double(forKey: Key.playTime(folderName))
+    }
+
+    static func addPlayTime(_ seconds: TimeInterval, for folderName: String) {
+        guard seconds > 0 else { return }
+        let d = UserDefaults.standard
+        d.set(playTime(for: folderName) + seconds, forKey: Key.playTime(folderName))
+        d.set(folderName, forKey: Key.lastPlayed)
+    }
+
+    /// Folder name of the most recently played game, if any.
+    static var lastPlayedFolder: String? {
+        UserDefaults.standard.string(forKey: Key.lastPlayed)
+    }
+
+    /// "2m", "1h 5m", "3h 12m" — for the Continue Playing row.
+    static func formattedPlayTime(for folderName: String) -> String {
+        let total = Int(playTime(for: folderName))
+        guard total > 0 else { return "Not played yet" }
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        if hours > 0 { return "Play time: \(hours)h \(minutes)m" }
+        if minutes > 0 { return "Play time: \(minutes)m" }
+        return "Play time: under a minute"
+    }
+}

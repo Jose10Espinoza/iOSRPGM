@@ -37,16 +37,17 @@ enum GameImporter {
     /// now understands www/ (see GameLibrary.gameRoot). If the folder is
     /// already a direct child of Games/ (i.e. the user picked it from
     /// inside the app's own folder), there is nothing to copy.
-    static func importFolder(at sourceURL: URL) throws -> String {
+    static func importFolder(at sourceURL: URL, progress: AudioConverter.ImportProgress? = nil) async throws -> String {
         let fm = FileManager.default
         let gamesDir = GameLibrary.gamesDirectory
         try fm.createDirectory(at: gamesDir, withIntermediateDirectories: true)
 
         guard sourceURL.deletingLastPathComponent().standardizedFileURL != gamesDir.standardizedFileURL else {
             // Already in the library — just make sure it's a game.
-            guard GameLibrary.gameRoot(for: sourceURL) != nil else {
+            guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
                 throw ImportError.noIndexInFolder
             }
+            await convertAudioIfEnabled(in: gameRoot, progress: progress)
             return sourceURL.lastPathComponent
         }
         guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
@@ -56,6 +57,7 @@ enum GameImporter {
         // unencrypted games are a no-op). Manually dropped folders
         // are not decrypted — use Import Folder for an encrypted game.
         AssetDecrypter.decryptAssets(in: gameRoot)
+        await convertAudioIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
@@ -69,7 +71,7 @@ enum GameImporter {
     /// ~9 GB). The caller must hold security-scoped access for the
     /// whole call. Throws ImportError or ZipExtractor.ZipError; the
     /// staging area is always cleaned up.
-    static func importArchive(at zipURL: URL) throws -> String {
+    static func importArchive(at zipURL: URL, progress: AudioConverter.ImportProgress? = nil) async throws -> String {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: staging) }
@@ -82,6 +84,7 @@ enum GameImporter {
         // library (never fails the import; unencrypted games are
         // a no-op). The web view then loads plain files.
         AssetDecrypter.decryptAssets(in: gameRoot)
+        await convertAudioIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: zipURL.deletingPathExtension().lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
@@ -89,6 +92,48 @@ enum GameImporter {
         let destination = uniqueFolder(named: title)
         try fm.moveItem(at: gameRoot, to: destination)
         return destination.lastPathComponent
+    }
+
+    // MARK: - Audio conversion
+
+    /// Convert the game's .ogg audio to .m4a when the setting is
+    /// on (default). Never fails the import: the converter logs
+    /// per-file failures and returns them; the summary line here
+    /// is the only log for the whole pass. Runs on the game root
+    /// in place — in importArchive that's the staging folder
+    /// (moved into the library right after), in importFolder the
+    /// source folder (copied into the library right after, so the
+    /// .m4a files travel with it).
+    private static func convertAudioIfEnabled(in gameRoot: URL, progress: AudioConverter.ImportProgress?) async {
+        guard AppSettings.shared.convertOggAtImport else {
+            DebugLog.log("audio conversion skipped (setting off)")
+            return
+        }
+        let pending = oggFilesPendingConversion(in: gameRoot)
+        let failed = await AudioConverter.convertGameAudio(
+            gameRoot: gameRoot, progress: progress ?? { _, _, _, _ in })
+        let converted = max(0, pending - failed.count)
+        DebugLog.log("audio conversion: \(converted) converted, \(failed.count) failed")
+    }
+
+    /// How many .ogg files under gameRoot/audio still lack a
+    /// sibling .m4a — counted before converting, so the summary
+    /// line can say how many actually converted (the converter
+    /// itself only returns the failures).
+    private static func oggFilesPendingConversion(in gameRoot: URL) -> Int {
+        let fm = FileManager.default
+        let audioDir = gameRoot.appendingPathComponent("audio")
+        guard let enumerator = fm.enumerator(
+            at: audioDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var count = 0
+        for case let url as URL in enumerator {
+            if url.pathExtension.lowercased() == "ogg",
+               !fm.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("m4a").path) {
+                count += 1
+            }
+        }
+        return count
     }
 
     // MARK: - Layout detection

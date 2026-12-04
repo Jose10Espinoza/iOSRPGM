@@ -3,8 +3,16 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// The library: every imported game, tap to play, swipe to delete.
+///
+/// Build 16: dark purple theme, grid of cover-art cards (or the old
+/// list, from Settings), library search, a "Continue Playing" row
+/// with accumulated play time, a prominent Add Game button, and a
+/// ⋯ menu (Settings, Storage Manager, Backup All Saves). The
+/// long-press "Plugins & Settings" per-game menu still works.
 struct LibraryView: View {
     @ObservedObject var library: GameLibrary
+    @EnvironmentObject var settings: AppSettings
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var showZipImporter = false
     @State private var showFolderImporter = false
@@ -13,59 +21,48 @@ struct LibraryView: View {
     @State private var showDebugLog = false
     @State private var debugLogText = ""
     @State private var optionsGame: GameInfo?
+    @State private var searchText = ""
+    @State private var showSettings = false
+    @State private var showStorageManager = false
+    @State private var backupMessage: String?
+
+    /// Deep purple-black, the RPGPlayer-style dark theme. In light
+    /// mode (dark mode off in Settings) the system background is
+    /// used instead.
+    private var themeBackground: Color {
+        colorScheme == .dark ? Color(red: 0.07, green: 0.05, blue: 0.14) : Color(.systemGroupedBackground)
+    }
+    private var accentPurple: Color { Color(red: 0.55, green: 0.36, blue: 1.0) }
+
+    private var filteredGames: [GameInfo] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return library.games }
+        let needle = query.lowercased()
+        return library.games.filter {
+            $0.title.lowercased().contains(needle)
+                || $0.folderName.lowercased().contains(needle)
+        }
+    }
+
+    /// The most recently played game, if it is still in the library.
+    private var continuePlayingGame: GameInfo? {
+        guard let folder = AppSettings.lastPlayedFolder else { return nil }
+        return library.games.first { $0.folderName == folder }
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if library.games.isEmpty {
-                    ContentUnavailableView(
-                        "No games yet",
-                        systemImage: "gamecontroller",
-                        description: Text("Import a ZIP of an RPG Maker MV or MZ game, import a folder you already extracted, or drop a game folder into Games in the Files app.")
-                    )
+                    emptyView
+                } else if settings.libraryLayoutGrid {
+                    gridContent
                 } else {
-                    List {
-                        ForEach(library.games) { game in
-                            Button { selectedGame = game } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(game.title)
-                                            .font(.headline)
-                                            .foregroundStyle(.primary)
-                                        Text(game.folderName)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text(game.engine.displayName)
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(.quaternary, in: Capsule())
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    gamePendingDelete = game
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                            .contextMenu {
-                                Button {
-                                    optionsGame = game
-                                } label: {
-                                    Label("Plugins & Settings", systemImage: "slider.horizontal.3")
-                                }
-                            }
-                        }
-                    }
+                    listContent
                 }
             }
             .navigationTitle("iOSRPGM")
+            .searchable(text: $searchText, prompt: "Search games")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -77,31 +74,24 @@ struct LibraryView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
-                        Button { showZipImporter = true } label: {
-                            Label("Import ZIP…", systemImage: "archivebox")
+                        Button { showSettings = true } label: {
+                            Label("Settings", systemImage: "gear")
                         }
-                        Button { showFolderImporter = true } label: {
-                            Label("Import Folder…", systemImage: "folder")
+                        Button { showStorageManager = true } label: {
+                            Label("Storage Manager", systemImage: "internaldrive")
+                        }
+                        Button { backupAllSaves() } label: {
+                            Label("Backup All Saves", systemImage: "arrow.down.doc")
                         }
                     } label: {
-                        Label("Import Game", systemImage: "plus")
+                        Label("More", systemImage: "ellipsis.circle")
                     }
                     .disabled(library.isImporting)
                 }
             }
             .overlay {
                 if library.isImporting {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("Importing game…")
-                            .font(.subheadline)
-                        Text("A large game can take several minutes — this is normal, don't force-quit.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(24)
-                    .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    importOverlay
                 }
             }
             .fileImporter(
@@ -139,6 +129,17 @@ struct LibraryView: View {
             } message: {
                 Text(library.importError ?? "")
             }
+            .alert(
+                "Backup All Saves",
+                isPresented: Binding(
+                    get: { backupMessage != nil },
+                    set: { if !$0 { backupMessage = nil } }
+                )
+            ) {
+                Button("OK") { backupMessage = nil }
+            } message: {
+                Text(backupMessage ?? "")
+            }
             .confirmationDialog(
                 "Delete this game?",
                 isPresented: Binding(
@@ -165,6 +166,12 @@ struct LibraryView: View {
             .sheet(item: $optionsGame) { game in
                 GameOptionsSheet(game: game)
             }
+            .sheet(isPresented: $showSettings) {
+                SettingsView(settings: settings)
+            }
+            .sheet(isPresented: $showStorageManager) {
+                StorageManagerView(library: library)
+            }
             .sheet(isPresented: $showDebugLog) {
                 NavigationStack {
                     ScrollView {
@@ -186,6 +193,256 @@ struct LibraryView: View {
                 }
             }
             .onAppear { library.refresh() }
+        }
+    }
+
+    // MARK: - Empty state
+
+    private var emptyView: some View {
+        VStack(spacing: 20) {
+            ContentUnavailableView(
+                "No games yet",
+                systemImage: "gamecontroller",
+                description: Text("Import a ZIP of an RPG Maker MV or MZ game, import a folder you already extracted, or drop a game folder into Games in the Files app.")
+            )
+            addGameButton
+                .padding(.horizontal, 32)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(themeBackground)
+    }
+
+    // MARK: - Grid layout
+
+    private var gridContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                addGameButton
+
+                if let game = continuePlayingGame {
+                    continuePlayingRow(game)
+                }
+
+                LazyVGrid(
+                    columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                    spacing: 16
+                ) {
+                    ForEach(filteredGames) { game in
+                        gameCard(game)
+                    }
+                }
+
+                if filteredGames.isEmpty {
+                    Text("No games match \"\(searchText)\".")
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 8)
+                }
+            }
+            .padding(16)
+        }
+        .background(themeBackground)
+    }
+
+    private var addGameButton: some View {
+        Menu {
+            Button { showZipImporter = true } label: {
+                Label("Import ZIP…", systemImage: "archivebox")
+            }
+            Button { showFolderImporter = true } label: {
+                Label("Import Folder…", systemImage: "folder")
+            }
+        } label: {
+            Label("Add Game", systemImage: "plus")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(accentPurple, in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(.white)
+        }
+        .disabled(library.isImporting)
+    }
+
+    private func continuePlayingRow(_ game: GameInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Continue Playing")
+                .font(.headline)
+            Button { selectedGame = game } label: {
+                HStack(spacing: 12) {
+                    CoverImage(game: game)
+                        .frame(width: 96, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(game.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        Text(AppSettings.formattedPlayTime(for: game.folderName))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "play.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(accentPurple)
+                }
+                .padding(10)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+
+    private func gameCard(_ game: GameInfo) -> some View {
+        Button { selectedGame = game } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                CoverImage(game: game)
+                    .frame(maxWidth: .infinity)
+                    .aspectRatio(16 / 10, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                Text(game.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                HStack(spacing: 6) {
+                    Text(game.engine.displayName)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.quaternary, in: Capsule())
+                    Text(AppSettings.formattedPlayTime(for: game.folderName))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .contextMenu {
+            Button {
+                optionsGame = game
+            } label: {
+                Label("Plugins & Settings", systemImage: "slider.horizontal.3")
+            }
+            Button(role: .destructive) {
+                gamePendingDelete = game
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    // MARK: - List layout (Settings → List)
+
+    private var listContent: some View {
+        List {
+            Section {
+                addGameButton
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
+            if let game = continuePlayingGame {
+                Section("Continue Playing") {
+                    Button { selectedGame = game } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(game.title)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text(AppSettings.formattedPlayTime(for: game.folderName))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "play.circle.fill")
+                                .foregroundStyle(accentPurple)
+                        }
+                    }
+                }
+            }
+            Section {
+                ForEach(filteredGames) { game in
+                    Button { selectedGame = game } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(game.title)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text(game.folderName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(game.engine.displayName)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.quaternary, in: Capsule())
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            gamePendingDelete = game
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                    .contextMenu {
+                        Button {
+                            optionsGame = game
+                        } label: {
+                            Label("Plugins & Settings", systemImage: "slider.horizontal.3")
+                        }
+                    }
+                }
+                if filteredGames.isEmpty {
+                    Text("No games match \"\(searchText)\".")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(themeBackground)
+    }
+
+    // MARK: - Import overlay
+
+    private var importOverlay: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text(library.importPhase.isEmpty ? "Importing game…" : library.importPhase)
+                .font(.subheadline)
+            if !library.importFile.isEmpty {
+                Text(library.importFile)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if library.importTotal > 0 {
+                Text("\(library.importDone) of \(library.importTotal)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text("A large game can take several minutes — this is normal, don't force-quit.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: - Backup All Saves
+
+    private func backupAllSaves() {
+        Task {
+            do {
+                let file = try await SaveBackupManager.backupAll()
+                backupMessage = "Backup saved to Files → iOSRPGM → Saves → AllGames → \(file.lastPathComponent)"
+            } catch {
+                backupMessage = error.localizedDescription
+            }
         }
     }
 
@@ -248,6 +505,23 @@ struct LibraryView: View {
         return "index.html at root: \(hasRootIndex ? "yes" : "no"); in www/: \(hasWwwIndex ? "yes" : "no")."
     }
 
+    // MARK: - Import progress plumbing
+
+    /// Forwards the importer's progress to the library (a reference
+    /// type, so the background import task can update it and the
+    /// overlay re-renders). The importer calls this off the main
+    /// thread, so hop to MainActor here.
+    private func importProgress() -> AudioConverter.ImportProgress {
+        { phase, file, done, total in
+            Task { @MainActor in
+                library.importPhase = phase
+                library.importFile = file
+                library.importDone = done
+                library.importTotal = total
+            }
+        }
+    }
+
     // MARK: - ZIP import
 
     /// Import the picked ZIP directly from its security-scoped URL —
@@ -259,6 +533,7 @@ struct LibraryView: View {
     private func importPickedFile(_ url: URL) {
         library.isImporting = true
         library.importError = nil
+        library.resetImportProgress()
         Task.detached(priority: .userInitiated) {
             var fileInfo = ""
             do {
@@ -271,15 +546,17 @@ struct LibraryView: View {
                     )
                 }
                 fileInfo = zipFileInfo(for: url)
-                _ = try GameImporter.importArchive(at: url)
+                _ = try await GameImporter.importArchive(at: url, progress: importProgress())
                 await MainActor.run {
                     library.isImporting = false
+                    library.resetImportProgress()
                     library.refresh()
                 }
             } catch {
                 let message = detailedError(error, sourceURL: url, fileInfo: fileInfo)
                 await MainActor.run {
                     library.isImporting = false
+                    library.resetImportProgress()
                     library.importError = message
                 }
             }
@@ -295,6 +572,7 @@ struct LibraryView: View {
     private func importPickedFolder(_ url: URL) {
         library.isImporting = true
         library.importError = nil
+        library.resetImportProgress()
         Task.detached(priority: .userInitiated) {
             var fileInfo = ""
             do {
@@ -307,16 +585,181 @@ struct LibraryView: View {
                     )
                 }
                 fileInfo = folderInfo(for: url)
-                _ = try GameImporter.importFolder(at: url)
+                _ = try await GameImporter.importFolder(at: url, progress: importProgress())
                 await MainActor.run {
                     library.isImporting = false
+                    library.resetImportProgress()
                     library.refresh()
                 }
             } catch {
                 let message = detailedError(error, sourceURL: url, fileInfo: fileInfo)
                 await MainActor.run {
                     library.isImporting = false
+                    library.resetImportProgress()
                     library.importError = message
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Cover art
+
+/// A game's cover thumbnail: the title image when the game has one
+/// (img/titles1, then img/titles2, then img/pictures — first image
+/// in each), else a plain purple placeholder with the game's
+/// initials. Never crashes on a missing image; loads off the main
+/// thread and caches, so scrolling the grid stays smooth.
+private struct CoverImage: View {
+    let game: GameInfo
+
+    @State private var image: UIImage?
+
+    private static var cache = NSCache<NSString, UIImage>()
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    LinearGradient(
+                        colors: [Color(red: 0.45, green: 0.28, blue: 0.9), Color(red: 0.2, green: 0.12, blue: 0.45)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                    Text(initials)
+                        .font(.title.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+            }
+        }
+        .onAppear { load() }
+    }
+
+    private var initials: String {
+        let words = game.title.split(separator: " ").filter { !$0.isEmpty }
+        let letters = words.prefix(2).compactMap { $0.first }
+        let result = String(letters)
+        return result.isEmpty ? "?" : result.uppercased()
+    }
+
+    private func load() {
+        let key = game.folderName as NSString
+        if let cached = Self.cache.object(forKey: key) {
+            image = cached
+            return
+        }
+        let root = game.rootURL
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let url = coverURL(in: root),
+                  let loaded = UIImage(contentsOfFile: url.path) else { return }
+            Self.cache.setObject(loaded, forKey: key)
+            DispatchQueue.main.async { image = loaded }
+        }
+    }
+
+    /// First image in img/titles1, img/titles2, then img/pictures.
+    private func coverURL(in root: URL) -> URL? {
+        let fm = FileManager.default
+        for dir in ["img/titles1", "img/titles2", "img/pictures"] {
+            let folder = root.appendingPathComponent(dir)
+            guard let files = try? fm.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+            ) else { continue }
+            let images = files
+                .filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            if let first = images.first { return first }
+        }
+        return nil
+    }
+}
+
+// MARK: - Storage Manager
+
+/// Every game with its on-disk size and a Delete option. Sizes are
+/// computed off the main thread on appear (a 9 GB game takes a
+/// moment to walk).
+private struct StorageManagerView: View {
+    @ObservedObject var library: GameLibrary
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var sizes: [String: UInt64] = [:]
+    @State private var gamePendingDelete: GameInfo?
+
+    private var totalSize: UInt64 { sizes.values.reduce(0, +) }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Total", value: GameLibrary.formattedSize(totalSize))
+                    LabeledContent("Games", value: "\(library.games.count)")
+                }
+                Section("Games") {
+                    ForEach(library.games) { game in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(game.title)
+                                    .font(.headline)
+                                Text(game.folderName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let size = sizes[game.folderName] {
+                                Text(GameLibrary.formattedSize(size))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            Button(role: .destructive) {
+                                gamePendingDelete = game
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                } footer: {
+                    Text("Deleting a game removes its folder only — its save data is stored separately by the player and is not deleted with the game.")
+                }
+            }
+            .navigationTitle("Storage Manager")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .confirmationDialog(
+                "Delete this game?",
+                isPresented: Binding(
+                    get: { gamePendingDelete != nil },
+                    set: { if !$0 { gamePendingDelete = nil } }
+                ),
+                presenting: gamePendingDelete
+            ) { game in
+                Button("Delete Game", role: .destructive) {
+                    library.delete(game)
+                    sizes.removeValue(forKey: game.folderName)
+                    gamePendingDelete = nil
+                }
+                Button("Keep It", role: .cancel) { gamePendingDelete = nil }
+            } message: { game in
+                Text("“\(game.title)” will be removed from this iPhone.")
+            }
+            .task {
+                // Sizes one game at a time, off the main thread.
+                for game in library.games {
+                    let size = await Task.detached(priority: .utility) {
+                        GameLibrary.folderSize(for: game)
+                    }.value
+                    sizes[game.folderName] = size
                 }
             }
         }

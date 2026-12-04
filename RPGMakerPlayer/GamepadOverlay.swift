@@ -11,6 +11,11 @@ import SwiftUI
 struct GamepadOverlay: View {
     /// (button, pressed) — the same channel physical controllers use.
     let send: (GameInputButton, Bool) -> Void
+    /// From Settings: pad size multiplier (0.8–1.4), opacity
+    /// (0.3–1.0), haptics on press. Defaults match build 15.
+    var scale: CGFloat = 1.0
+    var opacity: Double = 1.0
+    var hapticsEnabled: Bool = true
 
     var body: some View {
         HStack(alignment: .bottom) {
@@ -19,6 +24,7 @@ struct GamepadOverlay: View {
             actionButtons
         }
         .padding(.horizontal, 20)
+        .opacity(opacity)
     }
 
     // MARK: - D-pad (cross layout)
@@ -54,7 +60,7 @@ struct GamepadOverlay: View {
     private func padButton(
         _ button: GameInputButton, systemImage: String? = nil, label: String? = nil, size: CGFloat = 54
     ) -> some View {
-        PadButton(size: size, systemImage: systemImage, label: label) { pressed in
+        PadButton(size: size * scale, systemImage: systemImage, label: label, hapticsEnabled: hapticsEnabled) { pressed in
             send(button, pressed)
         }
     }
@@ -78,6 +84,7 @@ private struct PadButton: View {
     let size: CGFloat
     let systemImage: String?
     let label: String?
+    let hapticsEnabled: Bool
     let onPressChanged: (Bool) -> Void
 
     /// A press must be visible to the game for at least this long.
@@ -86,6 +93,9 @@ private struct PadButton: View {
     @State private var isPressed = false
     @State private var pressStartedAt: Date?
     @State private var pendingRelease: DispatchWorkItem?
+    /// Counts presses, so the haptic fires once per press (not on
+    /// release) — sensoryFeedback fires on any trigger change.
+    @State private var hapticTrigger = 0
 
     var body: some View {
         ZStack {
@@ -103,6 +113,7 @@ private struct PadButton: View {
         .foregroundStyle(.white)
         .frame(width: size, height: size)
         .opacity(isPressed ? 0.55 : 1)
+        .sensoryFeedback(.impact(weight: .light), trigger: hapticTrigger)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in
@@ -113,6 +124,7 @@ private struct PadButton: View {
                         pendingRelease = nil
                         isPressed = true
                         pressStartedAt = Date()
+                        if hapticsEnabled { hapticTrigger += 1 }
                         onPressChanged(true)
                     }
                 }

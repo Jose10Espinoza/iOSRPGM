@@ -189,6 +189,64 @@ unproven until someone hears it. If audio is still silent, the
 debug log will have an `ogg …` line saying whether the shim
 installed, decoded, or failed.
 
+Build 16 adds import-time conversion on top of that (like
+RPGPlayer does): when a game is imported, every `.ogg` under
+`audio/` is decoded with the same vendored WASM decoder and
+encoded to AAC (`.m4a`) next to the original, so the game plays
+audio natively. The local server serves a converted `.m4a` in
+place of a `.ogg` request (the engine still asks for `.ogg`
+because of the shim, and `decodeAudioData` decodes AAC natively).
+The original `.ogg` files are kept, and the runtime shim stays as
+the fallback for anything unconverted. A game imported before
+build 16 can be converted afterwards: long-press it → Plugins &
+Settings → Settings tab → **Convert audio to M4A**. One bad file
+never fails an import or a conversion — it is logged and skipped.
+Conversion is on by default; turn it off in Settings → Import &
+Backup. The decode step was verified on the VM against a real
+Vorbis file (WAV output byte-identical to ffmpeg's decode within
+1 LSB); the AAC encode step is standard AVFoundation and is
+unproven on a device until a converted game is heard. WebM video
+is NOT converted — out of scope.
+
+### Settings
+
+Tap the **⋯ menu at the top-right of the library → Settings**.
+Every setting is wired to something real — there are no dead
+toggles.
+
+- **Appearance:** Dark mode (the purple dark theme; off follows
+  the system appearance), library layout Grid / List.
+- **Controls:** virtual gamepad size (0.8x–1.4x) and opacity
+  (30–100%), auto-activate gamepad, haptics on pad press, touch
+  the game while the pad is open.
+- **Gameplay:** auto-rotate in games (off locks games to
+  landscape), screen scaling Fit (letterboxed, as before) or Fill
+  (zooms the game's canvas to cover the screen, cropping the
+  edges — the zoom is measured from the game's own canvas size).
+- **Import & Backup:** convert OGG audio at import (on by
+  default), auto backup saves (on by default — a copy of the save
+  data is written to Files → iOSRPGM → Saves every time a game
+  starts).
+- **About:** app name, Build 16, platform, and Reset to Defaults.
+
+### Library — grid, search, Continue Playing, Storage Manager
+
+The library is a grid of game cards with cover art (the game's
+title image from `img/titles1`, `img/titles2`, or `img/pictures`,
+else a placeholder with the game's initials), a search bar, a
+**Continue Playing** row at the top for the most recently played
+game with its accumulated play time, and a prominent purple **Add
+Game** button. The ⋯ menu holds Settings, **Storage Manager**
+(each game with its on-disk size and a Delete option), and
+**Backup All Saves** (writes a copy of all save data to
+Files → iOSRPGM → Saves → AllGames). Long-press a game still
+opens Plugins & Settings, and swipe-to-delete still works.
+
+Saves live in the player's localStorage, shared by every game on
+the one localhost origin — a backup is always a snapshot of all
+games' saves together, filed under the game that was starting (or
+under AllGames for a manual backup).
+
 ### If a game crashes on boot
 
 Do not guess — send the debug log. The app writes a small log to
@@ -270,19 +328,38 @@ the app actually changed.
 
 - `RPGMakerPlayerApp.swift` — app entry point.
 - `ContentView.swift` — hosts the library.
-- `LibraryView.swift` — game list, ZIP and folder import pickers,
+- `LibraryView.swift` — game library: grid of cover-art cards
+  (or list, from Settings), search, Continue Playing row with play
+  time, prominent Add Game button, ⋯ menu (Settings, Storage
+  Manager, Backup All Saves). ZIP and folder import pickers,
   swipe-to-delete. Import failures now show the underlying error
   (domain/code) plus what the file looked like (size, ZIP magic,
   iCloud download state), instead of a bare "couldn't be opened".
+  Import progress (phase / file / x of N) is shown live, including
+  during audio conversion.
+- `AppSettings.swift` — all user settings in UserDefaults, plus
+  per-game play-time tracking (see `SettingsView`).
+- `SettingsView.swift` — the Settings screen (Appearance,
+  Controls, Gameplay, Import & Backup, About). Every control is
+  wired to a real behaviour; there are no dead toggles.
+- `SaveBackupManager.swift` — save-data backups: snapshots
+  localStorage to Documents/Saves/ (per game on launch, or all
+  games on demand from the library ⋯ menu).
+- `AudioConverter.swift` — import-time ogg→m4a conversion (see
+  "Audio" above): decodes with the vendored WASM decoder in a
+  hidden WKWebView, encodes AAC with AVFoundation. Never fails
+  an import; one bad file is logged and skipped.
 - `GameLibrary.swift` — scans `Documents/Games/`; title and
   MV/MZ detection from the game's own files. Creates Documents/
   Games/ on launch and leaves a README.txt in Documents, so the
   app's folder shows up in the Files app even before any import.
   Accepts a game folder with index.html at its root or in www/,
-  and re-scans when the app returns to the foreground.
+  and re-scans when the app returns to the foreground. Also
+  computes on-disk folder sizes for Storage Manager.
 - `GameImporter.swift` — ZIP → game folder. Handles the game at the
   archive root, in a `www/` subfolder, or one folder deep. Calls
-  the decrypter (below) for both ZIP and folder imports.
+  the decrypter (below) for both ZIP and folder imports, then the
+  audio converter when the setting is on.
 - `AssetDecrypter.swift` — decrypts MV/MZ encrypted assets at
   import (`.rpgmvp/.rpgmvo/.rpgmvm`, `.png_/.ogg_/.m4a_` → plain
   `.png/.ogg/.m4a`) using the `encryptionKey` from the game's own
@@ -329,7 +406,9 @@ the app actually changed.
   `allowUniversalAccessFromFileURLs`), which can throw
   NSUnknownKeyException on iOS 27 and crash the whole app the
   moment a game is tapped — before any log line. `loadFileURL`
-  remains only as a fallback if the server fails to start.
+  remains only as a fallback if the server fails to start. Build
+  16: a `.ogg` request with a converted `.m4a` sibling is served
+  the `.m4a` instead, so converted audio plays natively.
 - `GameInput.swift` — the one shared button vocabulary. The
   injected `window.__rpgInput(name, down)` sends a synthetic
   keyboard event *and* writes `Input._currentState`, because neither
