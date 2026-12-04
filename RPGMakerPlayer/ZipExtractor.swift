@@ -161,22 +161,28 @@ enum ZipExtractor {
             scratch.deallocate()
         }
 
+        // Hoist counts before the closures: reading `input.count` /
+        // `output.count` inside `withUnsafeMutableBytes` is an overlapping
+        // access (exclusive-access violation) while the buffers are borrowed.
+        let inputCount = input.count
+        let outputCount = output.count
+
         let produced = try input.withUnsafeBytes { inputPtr in
             try output.withUnsafeMutableBytes { outputPtr in
                 guard let src = inputPtr.baseAddress, let dst = outputPtr.baseAddress else {
                     throw ZipError.corruptArchive("couldn't access the decompression buffers")
                 }
                 stream.src_ptr = src.assumingMemoryBound(to: UInt8.self)
-                stream.src_size = input.count
+                stream.src_size = inputCount
                 stream.dst_ptr = dst.assumingMemoryBound(to: UInt8.self)
-                stream.dst_size = output.count
+                stream.dst_size = outputCount
                 let status = compression_stream_process(
                     &stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
                 )
                 guard status == COMPRESSION_STATUS_END || status == COMPRESSION_STATUS_OK else {
                     throw ZipError.corruptArchive("decompression failed (status \(status))")
                 }
-                return output.count - stream.dst_size
+                return outputCount - stream.dst_size
             }
         }
         return output.prefix(produced)
