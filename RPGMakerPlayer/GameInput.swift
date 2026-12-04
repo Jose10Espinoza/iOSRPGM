@@ -117,17 +117,25 @@ enum GameConsole {
 final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     private var forwarded = 0
     private var capLogged = false
+    /// Identical JS messages already logged once this session, with
+    /// the log line they produced and how many times each repeated.
+    /// A game can throw the same error every frame — without this,
+    /// repeats ate the 50-message cap and drowned the log. Repeats
+    /// are counted, not re-logged; totals are flushed in
+    /// flushRepeatSummary() when the player closes.
+    private var seen: [String: (count: Int, line: String)] = [:]
+
+    /// Log one summary line per repeated JS message, so the counts
+    /// aren't lost. Called when the player closes.
+    func flushRepeatSummary() {
+        for (_, entry) in seen where entry.count > 1 {
+            DebugLog.log("\(entry.line) (x\(entry.count) total — repeats suppressed)")
+        }
+        seen.removeAll()
+    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "rpgConsole" else { return }
-        if forwarded >= GameConsole.maxMessagesPerSession {
-            if !capLogged {
-                capLogged = true
-                DebugLog.log("js log cap reached (\(GameConsole.maxMessagesPerSession)) — further JS messages dropped")
-            }
-            return
-        }
-        forwarded += 1
         guard let body = message.body as? [String: Any] else { return }
         let kind = body["kind"] as? String ?? "error"
         let text = body["message"] as? String ?? ""
@@ -137,7 +145,25 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         if !source.isEmpty {
             location = " (\(source)" + (line > 0 ? ":\(line)" : "") + ")"
         }
-        DebugLog.log("js \(kind): \(text)\(location)")
+        let logLine = "js \(kind): \(text)\(location)"
+        // Dedupe on kind + location + the start of the message, so
+        // repeats don't consume the cap or flood the log.
+        let key = "\(kind)|\(source)|\(line)|\(text.prefix(120))"
+        if var entry = seen[key] {
+            entry.count += 1
+            seen[key] = entry
+            return
+        }
+        seen[key] = (count: 1, line: logLine)
+        if forwarded >= GameConsole.maxMessagesPerSession {
+            if !capLogged {
+                capLogged = true
+                DebugLog.log("js log cap reached (\(GameConsole.maxMessagesPerSession)) — further JS messages dropped")
+            }
+            return
+        }
+        forwarded += 1
+        DebugLog.log(logLine)
     }
 }
 

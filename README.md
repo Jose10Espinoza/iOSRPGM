@@ -147,6 +147,26 @@ Two consequences worth knowing:
 - Saves belong to the game folder's location, so renaming a game in
   Files would orphan its saves. Don't rename game folders by hand.
 
+### Plugins — turn them off per game
+
+Long-press a game in the library and choose **Plugins & Settings**.
+The Plugins tab lists every plugin in that game's `js/plugins.js`
+with an on/off toggle. The Settings tab shows the game info, a
+button to restore `plugins.js` from backup, and a button to view
+the debug log.
+
+- A change takes effect the next time you open the game.
+- The first time you flip a toggle for a game, the original
+  `plugins.js` is saved as `js/plugins.js.bak` (an existing backup
+  is never overwritten). Restoring puts that original back and
+  deletes the backup.
+- Only the one `"status"` value changes — every other plugin, its
+  parameters, and the file's order are left exactly as they were.
+  Turning off a plugin that other plugins depend on can break the
+  game; if it does, restore the backup.
+- If a game has no `plugins.js`, or it can't be read, the sheet
+  says "No plugins found for this game" and changes nothing.
+
 ### If a game crashes on boot
 
 Do not guess — send the debug log. The app writes a small log to
@@ -163,7 +183,11 @@ of the library** to open it, with a Copy button. If the sheet says
 Build 13 also captures what the game itself throws: its JavaScript
 errors and `console.error` / `console.warn` output are forwarded
 into the log as `js error: …` lines (with the script file and line
-number when known), capped at 50 per session. A missing file on
+number when known), capped at 50 per session. Repeated identical
+404s and JS errors are logged once per session, with a single
+"(xN total — repeats suppressed)" summary line when the game
+closes, so a typewriter sound effect 404ing once per character
+no longer drowns the log. A missing file on
 the local server is logged as `http 404` with the raw
 percent-encoded request path and whether the same name exists on
 disk under another extension (`.ogg`, `.rpgmvm`, `.m4a_`); the

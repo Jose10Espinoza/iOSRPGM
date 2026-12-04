@@ -1,0 +1,186 @@
+import SwiftUI
+import UIKit
+
+/// Per-game options, opened by long-pressing a game in the library.
+///
+/// Two tabs: Plugins (the main content — an on/off toggle per plugin
+/// in js/plugins.js) and Settings (game info, restore the plugins.js
+/// backup, view the debug log). Changes take effect the next time the
+/// game is opened — nothing here touches a running game.
+struct GameOptionsSheet: View {
+    let game: GameInfo
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedTab = 0 // 0 = Plugins, 1 = Settings
+    @State private var entries: [PluginEntry] = []
+    @State private var loadFailed = false
+    @State private var backupExists = false
+    @State private var errorMessage: String?
+    @State private var showDebugLog = false
+    @State private var debugLogText = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Section", selection: $selectedTab) {
+                    Text("Plugins").tag(0)
+                    Text("Settings").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding()
+
+                if selectedTab == 0 {
+                    pluginsView
+                } else {
+                    settingsView
+                }
+            }
+            .navigationTitle(game.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+            .onAppear {
+                reload()
+                backupExists = PluginManager.backupExists(game: game)
+            }
+            .sheet(isPresented: $showDebugLog) {
+                NavigationStack {
+                    ScrollView {
+                        Text(debugLogText)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                    }
+                    .navigationTitle("Debug Log")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { showDebugLog = false }
+                        }
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("Copy") { UIPasteboard.general.string = debugLogText }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Plugins tab
+
+    private var pluginsView: some View {
+        Group {
+            if loadFailed {
+                ContentUnavailableView(
+                    "No plugins found for this game",
+                    systemImage: "puzzlepiece",
+                    description: Text("This game has no js/plugins.js, or it couldn't be read. Nothing was changed.")
+                )
+            } else {
+                List {
+                    Section {
+                        ForEach(entries) { entry in
+                            Toggle(isOn: binding(for: entry)) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name)
+                                        .font(.headline)
+                                    if !entry.description.isEmpty {
+                                        Text(entry.description)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(3)
+                                    }
+                                }
+                            }
+                        }
+                    } footer: {
+                        Text("Takes effect next time you open the game. Turning off a plugin that other plugins depend on can break the game — if it does, restore the backup from Settings.")
+                    }
+                    if let errorMessage {
+                        Section {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Settings tab
+
+    private var settingsView: some View {
+        List {
+            Section("Game") {
+                LabeledContent("Engine", value: game.engine.displayName)
+                LabeledContent("Folder", value: game.folderName)
+                LabeledContent("Plugins", value: loadFailed ? "—" : "\(entries.count)")
+                LabeledContent("Plugins backup", value: backupExists ? "Saved" : "None yet")
+            }
+            Section {
+                Button(role: .destructive) {
+                    if PluginManager.restoreBackup(game: game) {
+                        backupExists = false
+                        errorMessage = nil
+                        reload()
+                    } else {
+                        errorMessage = "Couldn't restore the backup."
+                    }
+                } label: {
+                    Label("Restore plugins.js from backup", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!backupExists)
+                Button {
+                    debugLogText = DebugLog.read()
+                    showDebugLog = true
+                } label: {
+                    Label("View Debug Log", systemImage: "doc.text")
+                }
+            } footer: {
+                Text("Restoring puts back the original plugins.js from before your first change, and deletes the backup. Audio in this game is silent on iOS — it ships .ogg files only, and WebKit can't play .ogg.")
+            }
+            if let errorMessage {
+                Section {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+    }
+
+    // MARK: - State
+
+    private func reload() {
+        switch PluginManager.load(game: game) {
+        case .loaded(let loaded):
+            entries = loaded
+            loadFailed = false
+        case .missing, .unparseable:
+            entries = []
+            loadFailed = true
+        }
+    }
+
+    private func binding(for entry: PluginEntry) -> Binding<Bool> {
+        Binding(
+            get: { entry.status },
+            set: { newValue in
+                if PluginManager.setStatus(game: game, entry: entry, enabled: newValue) {
+                    if let i = entries.firstIndex(where: { $0.index == entry.index }) {
+                        entries[i].status = newValue
+                    }
+                    backupExists = PluginManager.backupExists(game: game)
+                    errorMessage = nil
+                } else {
+                    errorMessage = "Couldn't save that change — plugins.js was not modified."
+                }
+            }
+        )
+    }
+}

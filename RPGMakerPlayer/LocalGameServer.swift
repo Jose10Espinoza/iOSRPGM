@@ -49,10 +49,24 @@ final class LocalGameServer {
 
     func stop() {
         queue.async { [weak self] in
-            self?.listener?.cancel()
-            self?.listener = nil
+            guard let self else { return }
+            // One summary line per 404 that repeated, so the count
+            // isn't lost when the per-path lines below are suppressed.
+            for (path, count) in self.notFoundCounts where count > 1 {
+                DebugLog.log("http 404 \"\(path)\" (x\(count) total — repeats suppressed)")
+            }
+            self.notFoundCounts.removeAll()
+            self.listener?.cancel()
+            self.listener = nil
         }
     }
+
+    /// 404s already logged once this server session, and how many
+    /// times each has repeated since. A typewriter SE 404s once per
+    /// character — hundreds of identical lines drowned the log and
+    /// hit the 200-line cap, hiding the real errors. Log the first
+    /// occurrence only; the totals are flushed in stop().
+    private var notFoundCounts: [String: Int] = [:]
 
     // MARK: - Binding
 
@@ -199,7 +213,13 @@ final class LocalGameServer {
             // decrypter should have handled; the raw path next to the
             // decoded one shows whether the request arrived with a
             // different percent-encoding than the file on disk.
-            DebugLog.log("http 404 \"\(relative)\" raw=\"\(rawRequestPath)\" \(siblingNote(for: fileURL))")
+            // Log the first occurrence only — repeats are counted
+            // in notFoundCounts and summarised when the server stops.
+            let count = (notFoundCounts[relative] ?? 0) + 1
+            notFoundCounts[relative] = count
+            if count == 1 {
+                DebugLog.log("http 404 \"\(relative)\" raw=\"\(rawRequestPath)\" \(siblingNote(for: fileURL))")
+            }
             sendSimple(connection, status: "404 Not Found", body: "Not found")
             return
         }

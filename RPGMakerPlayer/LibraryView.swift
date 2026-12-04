@@ -12,6 +12,7 @@ struct LibraryView: View {
     @State private var gamePendingDelete: GameInfo?
     @State private var showDebugLog = false
     @State private var debugLogText = ""
+    @State private var optionsGame: GameInfo?
 
     var body: some View {
         NavigationStack {
@@ -51,6 +52,13 @@ struct LibraryView: View {
                                     gamePendingDelete = game
                                 } label: {
                                     Label("Delete", systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
+                                Button {
+                                    optionsGame = game
+                                } label: {
+                                    Label("Plugins & Settings", systemImage: "slider.horizontal.3")
                                 }
                             }
                         }
@@ -153,6 +161,9 @@ struct LibraryView: View {
             }
             .fullScreenCover(item: $selectedGame) { game in
                 PlayerView(game: game) { selectedGame = nil }
+            }
+            .sheet(item: $optionsGame) { game in
+                GameOptionsSheet(game: game)
             }
             .sheet(isPresented: $showDebugLog) {
                 NavigationStack {

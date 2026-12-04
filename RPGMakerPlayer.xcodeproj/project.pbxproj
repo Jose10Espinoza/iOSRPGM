@@ -41,6 +41,8 @@
 		EE71CC269A48D3EB7AE947D2 /* FileManager+ZIPDeprecated.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4A998068A3FBE727EA68B65 /* FileManager+ZIPDeprecated.swift */; };
 		AC239F2FEF0483105F15A8CE /* URL+ZIP.swift in Sources */ = {isa = PBXBuildFile; fileRef = 170D148C64B39CEE033F890A /* URL+ZIP.swift */; };
 		84185581E45575FB0369434C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1EBC2402BE7BAD856C54430B /* Assets.xcassets */; };
+		B77112B234C8FF6B7CC4446B /* PluginManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */; };
+		281978EA2725364D7E3402CE /* GameOptionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -79,6 +81,8 @@
 		F4A998068A3FBE727EA68B65 /* FileManager+ZIPDeprecated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FileManager+ZIPDeprecated.swift"; sourceTree = "<group>"; };
 		170D148C64B39CEE033F890A /* URL+ZIP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "URL+ZIP.swift"; sourceTree = "<group>"; };
 		1EBC2402BE7BAD856C54430B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginManager.swift; sourceTree = "<group>"; };
+		DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameOptionsSheet.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -109,6 +113,8 @@
 			051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */,
 			8541F4AC20D342D682301D88 /* AssetDecrypter.swift */,
 			BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */,
+			B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */,
+			DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */,
 			7DA096501A41748927740C65 /* ZIPFoundation */,
 				1EBC2402BE7BAD856C54430B /* Assets.xcassets */, 
 			);
@@ -229,6 +235,8 @@
 			FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */,
 			95422BCDC2E648CB8B227914 /* AssetDecrypter.swift in Sources */,
 			4EC862208AD1B8FB54BC0892 /* LocalGameServer.swift in Sources */,
+			B77112B234C8FF6B7CC4446B /* PluginManager.swift in Sources */,
+			281978EA2725364D7E3402CE /* GameOptionsSheet.swift in Sources */,
 			4DFB337CE748218AC2410C7E /* Archive+BackingConfiguration.swift in Sources */,
 			32027EAE886A489FFAB6B877 /* Archive+Deprecated.swift in Sources */,
 			EEBCBD64B7AAB72BD260CE15 /* Archive+Helpers.swift in Sources */,

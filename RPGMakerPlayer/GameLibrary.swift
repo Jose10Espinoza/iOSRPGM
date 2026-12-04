@@ -31,6 +31,13 @@ struct GameInfo: Identifiable, Equatable {
         GameLibrary.gamesDirectory.appendingPathComponent(folderName)
     }
 
+    /// The folder the game actually runs from (root index.html's
+    /// folder, or www/ when that's the layout) — the folder the
+    /// localhost server serves, and where js/plugins.js lives.
+    var rootURL: URL {
+        indexURL.deletingLastPathComponent()
+    }
+
     /// The entry point the web view loads. Root index.html first, then
     /// www/index.html — a folder dropped in by hand via the Files app
     /// often keeps the deploy layout (game/www/index.html), while the

@@ -136,6 +136,7 @@ final class GamePlayer: ObservableObject {
     }
 
     func stopServer() {
+        consoleHandler.flushRepeatSummary()
         DebugLog.log("http server stopping game=\"\(game.title)\"")
         server.stop()
     }
