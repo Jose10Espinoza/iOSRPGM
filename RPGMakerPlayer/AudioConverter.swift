@@ -710,7 +710,7 @@ enum AudioConverter {
         let channels = Int(format.channelCount)
         info.sampleRate = rate
         info.channels = channels
-        DebugLog.log("audio convert: \(name) is not Vorbis — AVFoundation reads it as \(fourCC(file.fileFormat.formatID)), \(rate) Hz, \(channels)ch, \(frames) frames")
+        DebugLog.log("audio convert: \(name) is not Vorbis — AVFoundation reads it as \(fourCC(file.fileFormat.streamDescription.pointee.mFormatID)), \(rate) Hz, \(channels)ch, \(frames) frames")
         var samples = [Int16](repeating: 0, count: frames * channels)
         switch format.commonFormat {
         case .pcmFormatFloat32:
