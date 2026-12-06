@@ -904,7 +904,7 @@ enum AudioConverter {
                 blockLength: byteCount,
                 blockAllocator: kCFAllocatorDefault,
                 customBlockSource: nil, offsetToData: 0, dataLength: byteCount,
-                flags: [], blockBufferOut: &blockBuffer)
+                flags: 0, blockBufferOut: &blockBuffer)
         }
         guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else {
             throw ConverterError.encodeFailed("AVAssetWriter could not create sample data buffer (status \(blockStatus))")
