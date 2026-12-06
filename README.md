@@ -191,22 +191,33 @@ installed, decoded, or failed.
 
 Build 16 adds import-time conversion on top of that (like
 RPGPlayer does): when a game is imported, every `.ogg` under
-`audio/` is decoded with the same vendored WASM decoder and
-encoded to AAC (`.m4a`) next to the original, so the game plays
-audio natively. The local server serves a converted `.m4a` in
-place of a `.ogg` request (the engine still asks for `.ogg`
-because of the shim, and `decodeAudioData` decodes AAC natively).
-The original `.ogg` files are kept, and the runtime shim stays as
-the fallback for anything unconverted. A game imported before
-build 16 can be converted afterwards: long-press it → Plugins &
-Settings → Settings tab → **Convert audio to M4A**. One bad file
-never fails an import or a conversion — it is logged and skipped.
-Conversion is on by default; turn it off in Settings → Import &
-Backup. The decode step was verified on the VM against a real
-Vorbis file (WAV output byte-identical to ffmpeg's decode within
-1 LSB); the AAC encode step is standard AVFoundation and is
-unproven on a device until a converted game is heard. WebM video
+`audio/` is decoded and encoded to AAC (`.m4a`) next to the
+original, so the game plays audio natively. The local server
+serves a converted `.m4a` in place of a `.ogg` request (the engine
+still asks for `.ogg` because of the shim, and `decodeAudioData`
+decodes AAC natively). The original `.ogg` files are kept, and
+the runtime shim stays as the fallback for anything unconverted.
+A game imported before build 16 can be converted afterwards:
+long-press it → Plugins & Settings → Settings tab →
+**Convert audio to M4A**. One bad file never fails an import or
+a conversion — it is logged and skipped. Conversion is on by
+default; turn it off in Settings → Import & Backup. WebM video
 is NOT converted — out of scope.
+
+Build 18 changed HOW the conversion decodes. Builds 16–17 used
+the vendored WASM decoder in a hidden WKWebView, one file at a
+time, with a base64 round-trip through JS for every track — it
+worked, but it was slow. Build 18 vendors libvorbis 1.3.7 +
+libogg 1.3.5 as C sources (`RPGMakerPlayer/Vorbis/`, BSD-style
+license) and decodes natively, streaming int16 PCM straight into
+the AAC encoder — no JS bridge, no base64, no temp WAV file, and
+4 files convert in parallel. On the VM the native decoder ran
+at ~550–1000x realtime against real ffmpeg-encoded Vorbis files
+(PCM matching ffmpeg's own decode within 1 LSB, identical output
+across 4 parallel decodes, corrupt files rejected cleanly).
+Progress shows live files/s and an ETA. The AAC encode step is
+standard AVFoundation and is unproven on a device until a
+converted game is heard.
 
 ### Settings
 
@@ -346,9 +357,10 @@ the app actually changed.
   localStorage to Documents/Saves/ (per game on launch, or all
   games on demand from the library ⋯ menu).
 - `AudioConverter.swift` — import-time ogg→m4a conversion (see
-  "Audio" above): decodes with the vendored WASM decoder in a
-  hidden WKWebView, encodes AAC with AVFoundation. Never fails
-  an import; one bad file is logged and skipped.
+  "Audio" above): decodes natively with vendored libvorbis
+  (`Vorbis/VorbisDecode.c`), streams PCM straight into the AAC
+  encoder, 4 files in parallel. Never fails an import; one bad
+  file is logged and skipped.
 - `GameLibrary.swift` — scans `Documents/Games/`; title and
   MV/MZ detection from the game's own files. Creates Documents/
   Games/ on launch and leaves a README.txt in Documents, so the

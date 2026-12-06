@@ -24,6 +24,7 @@ struct GameOptionsSheet: View {
     @State private var convertFile = ""
     @State private var convertDone = 0
     @State private var convertTotal = 0
+    @State private var convertDetail = ""
     @State private var convertResult: String?
 
     /// Plugins matching the search, by name or description
@@ -192,6 +193,11 @@ struct GameOptionsSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        if !convertDetail.isEmpty {
+                            Text(convertDetail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if let convertResult {
@@ -225,12 +231,14 @@ struct GameOptionsSheet: View {
         convertFile = ""
         convertDone = 0
         convertTotal = 0
+        convertDetail = ""
         Task {
-            let failed = await AudioConverter.convertGameAudio(gameRoot: game.rootURL) { _, file, done, total in
+            let failed = await AudioConverter.convertGameAudio(gameRoot: game.rootURL) { _, file, done, total, detail in
                 Task { @MainActor in
                     convertFile = file
                     convertDone = done
                     convertTotal = total
+                    convertDetail = detail
                 }
             }
             await MainActor.run {

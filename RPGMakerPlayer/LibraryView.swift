@@ -458,6 +458,11 @@ struct LibraryView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            if !library.importDetail.isEmpty {
+                Text(library.importDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Text("A large game can take several minutes — this is normal, don't force-quit.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -555,12 +560,13 @@ struct LibraryView: View {
     /// starts (see importPickedFile/importPickedFolder) — the task
     /// only receives the finished closure, never this method.
     private func importProgress() -> AudioConverter.ImportProgress {
-        { phase, file, done, total in
+        { phase, file, done, total, detail in
             Task { @MainActor in
                 library.importPhase = phase
                 library.importFile = file
                 library.importDone = done
                 library.importTotal = total
+                library.importDetail = detail
             }
         }
     }

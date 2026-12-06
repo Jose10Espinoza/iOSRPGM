@@ -49,6 +49,31 @@
 		AAA6D749F643480CB650D462 /* SaveBackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */; };
 		004881872244475EA753AF4E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E0CC610E8441F5850B6D45 /* SettingsView.swift */; };
 		63CB051DDEFD97854341582B /* ogg-vorbis-decoder.min.js in Resources */ = {isa = PBXBuildFile; fileRef = D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */; };
+		A1AF4946774DAF972D0B9D8F /* VorbisDecode.c in Sources */ = {isa = PBXBuildFile; fileRef = F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */; };
+		EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */ = {isa = PBXBuildFile; fileRef = F0D3829A11AA88FCBBB4FC2D /* bitwise.c */; };
+		4C2A0402DE79B2941B489452 /* framing.c in Sources */ = {isa = PBXBuildFile; fileRef = 7B5ECDD953FB44FEAA9E3270 /* framing.c */; };
+		697C8B27AB8CD61B9CCC6063 /* analysis.c in Sources */ = {isa = PBXBuildFile; fileRef = CA4FF5E7BEEB33DDE7C8A08F /* analysis.c */; };
+		FF9959C15B6A73D65465FF24 /* bitrate.c in Sources */ = {isa = PBXBuildFile; fileRef = F6D87937C010ACECCF0A6614 /* bitrate.c */; };
+		877B19FD9989F1C2636E4DB3 /* block.c in Sources */ = {isa = PBXBuildFile; fileRef = ABF01FA3114E64FED4A5DDFD /* block.c */; };
+		1DB3A7EA64A061C38845008D /* codebook.c in Sources */ = {isa = PBXBuildFile; fileRef = B68B236B1B2150A6F137003E /* codebook.c */; };
+		3976674532D34EB8D3EFCE97 /* envelope.c in Sources */ = {isa = PBXBuildFile; fileRef = 7E735A71304C11E19875F885 /* envelope.c */; };
+		121466714D6985985A8C402E /* floor0.c in Sources */ = {isa = PBXBuildFile; fileRef = 0DAC09938ADB3079D806AE04 /* floor0.c */; };
+		6573DE822CEC4684EC6ED8BA /* floor1.c in Sources */ = {isa = PBXBuildFile; fileRef = 92D94A960A2D47FB44620DD5 /* floor1.c */; };
+		E8BD1E244C1830CF660FBA56 /* info.c in Sources */ = {isa = PBXBuildFile; fileRef = A4278F1A76D7CC13FA837651 /* info.c */; };
+		5C6852123BB870908127BBD5 /* lookup.c in Sources */ = {isa = PBXBuildFile; fileRef = 26CBECC8CA1641F8667D944D /* lookup.c */; };
+		64EB0A30F00DBAF322E4A40C /* lpc.c in Sources */ = {isa = PBXBuildFile; fileRef = A89B9EEAF74D8A271163A608 /* lpc.c */; };
+		15AE6E96AD3D22E67821A374 /* lsp.c in Sources */ = {isa = PBXBuildFile; fileRef = 11BA1701090C7C2F24951ACD /* lsp.c */; };
+		BFBF693794D21C62C53BD471 /* mapping0.c in Sources */ = {isa = PBXBuildFile; fileRef = 0DB739E1B58BD19FFCA1D625 /* mapping0.c */; };
+		67CF8360020C6E6A15807090 /* mdct.c in Sources */ = {isa = PBXBuildFile; fileRef = 4889A9D6FAD593C7EA116CD6 /* mdct.c */; };
+		070080F973EB45D674F85171 /* psy.c in Sources */ = {isa = PBXBuildFile; fileRef = 855B52E8E5EA1992F2E6EF5F /* psy.c */; };
+		38984504A281058BB88DB193 /* registry.c in Sources */ = {isa = PBXBuildFile; fileRef = D48504A1B427439AC3072A40 /* registry.c */; };
+		40E962B7CDADF4A8F93C3C7B /* res0.c in Sources */ = {isa = PBXBuildFile; fileRef = 9A768B777EB0100EEF346DF5 /* res0.c */; };
+		2326DECD7C294F2133E4A534 /* sharedbook.c in Sources */ = {isa = PBXBuildFile; fileRef = B1DD1243ACEAC5BCE975AB4C /* sharedbook.c */; };
+		52BD88A673E3B74601D16FE5 /* smallft.c in Sources */ = {isa = PBXBuildFile; fileRef = D971F65668DE846B26BAE115 /* smallft.c */; };
+		A46A34548D1E0AE150ABD35A /* synthesis.c in Sources */ = {isa = PBXBuildFile; fileRef = 028BB2B950409A13484ED51A /* synthesis.c */; };
+		0AE7C6BE90B24B904055D40C /* vorbisenc.c in Sources */ = {isa = PBXBuildFile; fileRef = F6372CA82A827547EFFA3D6C /* vorbisenc.c */; };
+		CE7E6C63F369AB374F6DD759 /* vorbisfile.c in Sources */ = {isa = PBXBuildFile; fileRef = 7475769BBD99C9B5C3E37015 /* vorbisfile.c */; };
+		495527B87580B0BB55C0880F /* window.c in Sources */ = {isa = PBXBuildFile; fileRef = 780CDEEF402163F26CD9CBFB /* window.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -95,6 +120,80 @@
 		5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveBackupManager.swift; sourceTree = "<group>"; };
 		B8E0CC610E8441F5850B6D45 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ogg-vorbis-decoder.min.js; sourceTree = "<group>"; };
+		443258BCCD22780B08B00D59 /* VorbisDecode.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VorbisDecode.h; sourceTree = "<group>"; };
+		F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = VorbisDecode.c; sourceTree = "<group>"; };
+		930C1432A6BF5DA951F90AFB /* ogg.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/ogg/ogg.h; sourceTree = "<group>"; };
+		AE2169C2A4804FD757F1E8F7 /* os_types.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/ogg/os_types.h; sourceTree = "<group>"; };
+		F0D3829A11AA88FCBBB4FC2D /* bitwise.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = src/bitwise.c; sourceTree = "<group>"; };
+		7B5ECDD953FB44FEAA9E3270 /* framing.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = src/framing.c; sourceTree = "<group>"; };
+		354B6B4F248D01608D376243 /* codec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/vorbis/codec.h; sourceTree = "<group>"; };
+		E39F5C221FB62FD7C907EEA6 /* vorbisenc.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/vorbis/vorbisenc.h; sourceTree = "<group>"; };
+		D42FEDDE0D481DA1DD046F9A /* vorbisfile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/vorbis/vorbisfile.h; sourceTree = "<group>"; };
+		CA4FF5E7BEEB33DDE7C8A08F /* analysis.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/analysis.c; sourceTree = "<group>"; };
+		6934AC0510181DE11D99603D /* backends.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/backends.h; sourceTree = "<group>"; };
+		F6D87937C010ACECCF0A6614 /* bitrate.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/bitrate.c; sourceTree = "<group>"; };
+		6DC37B86DEC8401AB79B33E7 /* bitrate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/bitrate.h; sourceTree = "<group>"; };
+		ABF01FA3114E64FED4A5DDFD /* block.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/block.c; sourceTree = "<group>"; };
+		B68B236B1B2150A6F137003E /* codebook.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/codebook.c; sourceTree = "<group>"; };
+		DE6080FE630EECD613B60C25 /* codebook.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/codebook.h; sourceTree = "<group>"; };
+		481035CE8A6D6B757D5596E1 /* codec_internal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/codec_internal.h; sourceTree = "<group>"; };
+		7E735A71304C11E19875F885 /* envelope.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/envelope.c; sourceTree = "<group>"; };
+		E356D862082B8F56A6A2EF42 /* envelope.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/envelope.h; sourceTree = "<group>"; };
+		0DAC09938ADB3079D806AE04 /* floor0.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/floor0.c; sourceTree = "<group>"; };
+		92D94A960A2D47FB44620DD5 /* floor1.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/floor1.c; sourceTree = "<group>"; };
+		FC9ED0E94E3FCB4C627CFD0D /* highlevel.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/highlevel.h; sourceTree = "<group>"; };
+		A4278F1A76D7CC13FA837651 /* info.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/info.c; sourceTree = "<group>"; };
+		26CBECC8CA1641F8667D944D /* lookup.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/lookup.c; sourceTree = "<group>"; };
+		23D896650C80462EE722225B /* lookup.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/lookup.h; sourceTree = "<group>"; };
+		B1BE337A940CA08A7ACAE5FB /* lookup_data.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/lookup_data.h; sourceTree = "<group>"; };
+		A89B9EEAF74D8A271163A608 /* lpc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/lpc.c; sourceTree = "<group>"; };
+		51FBAA89109B33CB6C1435D0 /* lpc.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/lpc.h; sourceTree = "<group>"; };
+		11BA1701090C7C2F24951ACD /* lsp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/lsp.c; sourceTree = "<group>"; };
+		0CDDCC919CF491D0AA00B471 /* lsp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/lsp.h; sourceTree = "<group>"; };
+		0DB739E1B58BD19FFCA1D625 /* mapping0.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/mapping0.c; sourceTree = "<group>"; };
+		303815678A5FDC96F6DB153A /* masking.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/masking.h; sourceTree = "<group>"; };
+		4889A9D6FAD593C7EA116CD6 /* mdct.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/mdct.c; sourceTree = "<group>"; };
+		DC1083CF7F3DACDC9EA7FF72 /* mdct.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/mdct.h; sourceTree = "<group>"; };
+		7631E4BC95464DD6D7EABFAE /* misc.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/misc.h; sourceTree = "<group>"; };
+		6C6B875E08C196BF356969DE /* os.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/os.h; sourceTree = "<group>"; };
+		855B52E8E5EA1992F2E6EF5F /* psy.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/psy.c; sourceTree = "<group>"; };
+		1CE300874FBF8D46AC59AE6A /* psy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/psy.h; sourceTree = "<group>"; };
+		D48504A1B427439AC3072A40 /* registry.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/registry.c; sourceTree = "<group>"; };
+		3FEABB0982391BF5AEC97ABF /* registry.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/registry.h; sourceTree = "<group>"; };
+		9A768B777EB0100EEF346DF5 /* res0.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/res0.c; sourceTree = "<group>"; };
+		E7BA82170E745934C47AD125 /* scales.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/scales.h; sourceTree = "<group>"; };
+		B1DD1243ACEAC5BCE975AB4C /* sharedbook.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/sharedbook.c; sourceTree = "<group>"; };
+		D971F65668DE846B26BAE115 /* smallft.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/smallft.c; sourceTree = "<group>"; };
+		8DFAE68732BAD74D17D7AF90 /* smallft.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/smallft.h; sourceTree = "<group>"; };
+		028BB2B950409A13484ED51A /* synthesis.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/synthesis.c; sourceTree = "<group>"; };
+		F6372CA82A827547EFFA3D6C /* vorbisenc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/vorbisenc.c; sourceTree = "<group>"; };
+		7475769BBD99C9B5C3E37015 /* vorbisfile.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/vorbisfile.c; sourceTree = "<group>"; };
+		780CDEEF402163F26CD9CBFB /* window.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c; path = lib/window.c; sourceTree = "<group>"; };
+		AA2B8EEA26103DB9BB7178FA /* window.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/window.h; sourceTree = "<group>"; };
+		5D925172D6D676181958B9BC /* res_books_51.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/books/coupled/res_books_51.h; sourceTree = "<group>"; };
+		964B82E9A5EF890244CAE4FB /* res_books_stereo.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/books/coupled/res_books_stereo.h; sourceTree = "<group>"; };
+		D32959BF6F346E8F8789DE71 /* floor_books.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/books/floor/floor_books.h; sourceTree = "<group>"; };
+		97153B46D3A3938960D99300 /* res_books_uncoupled.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/books/uncoupled/res_books_uncoupled.h; sourceTree = "<group>"; };
+		A0E571FAE1A3432980C56396 /* floor_all.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/floor_all.h; sourceTree = "<group>"; };
+		4B8EC0CA4E53EBC0357226E6 /* psych_11.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/psych_11.h; sourceTree = "<group>"; };
+		581A31BE462B59B8D8D5B6CC /* psych_16.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/psych_16.h; sourceTree = "<group>"; };
+		E616DBC231D5F3DD0DC534D1 /* psych_44.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/psych_44.h; sourceTree = "<group>"; };
+		83396EC7B9E04762F379D17A /* psych_8.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/psych_8.h; sourceTree = "<group>"; };
+		B1CD846B8B21093E908BCBBC /* residue_16.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/residue_16.h; sourceTree = "<group>"; };
+		F46F3D0C86C9D38F0A14EF59 /* residue_44.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/residue_44.h; sourceTree = "<group>"; };
+		73DA335F380D21635FBF5A4F /* residue_44p51.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/residue_44p51.h; sourceTree = "<group>"; };
+		DE78351AFB5D68D3C423607E /* residue_44u.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/residue_44u.h; sourceTree = "<group>"; };
+		D6B33A6BA9F92F2D325513DD /* residue_8.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/residue_8.h; sourceTree = "<group>"; };
+		2300568FA2657F730BF731BD /* setup_11.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_11.h; sourceTree = "<group>"; };
+		AC865A4ABF74BCDFCC7899C8 /* setup_16.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_16.h; sourceTree = "<group>"; };
+		FD9CB9098F65AAE65F13F697 /* setup_22.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_22.h; sourceTree = "<group>"; };
+		B83245A6EF286DDB794C7408 /* setup_32.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_32.h; sourceTree = "<group>"; };
+		5F1FAF42D8FB9CE298CB926A /* setup_44.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_44.h; sourceTree = "<group>"; };
+		A463021A37D1A0DBA97EC722 /* setup_44p51.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_44p51.h; sourceTree = "<group>"; };
+		B7F4A83F326714512683FBC2 /* setup_44u.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_44u.h; sourceTree = "<group>"; };
+		BE4814E3432A745EF99BCAEB /* setup_8.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_8.h; sourceTree = "<group>"; };
+		33A22BF3A2A24CDD49931E5A /* setup_X.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_X.h; sourceTree = "<group>"; };
+		7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RPGMakerPlayer-Bridging-Header.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -133,6 +232,8 @@
 			5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */,
 			B8E0CC610E8441F5850B6D45 /* SettingsView.swift */,
 			CA6EEA65F59F261560980B5F /* OggVorbis */,
+			D241F883A65E57F22CFF1050 /* Vorbis */,
+			7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */,
 			7DA096501A41748927740C65 /* ZIPFoundation */,
 				1EBC2402BE7BAD856C54430B /* Assets.xcassets */, 
 			);
@@ -173,6 +274,102 @@
 				D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */,
 			);
 			path = OggVorbis;
+			sourceTree = "<group>";
+		};
+		D241F883A65E57F22CFF1050 /* Vorbis */ = {
+			isa = PBXGroup;
+			children = (
+				8E87BCF4574A3EB565D0B0D1 /* libogg-1.3.5 */,
+				F650ED7D859EB22C1CA10CBA /* libvorbis-1.3.7 */,
+				443258BCCD22780B08B00D59 /* VorbisDecode.h */,
+				F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */,
+			);
+			path = Vorbis;
+			sourceTree = "<group>";
+		};
+		8E87BCF4574A3EB565D0B0D1 /* libogg-1.3.5 */ = {
+			isa = PBXGroup;
+			children = (
+				930C1432A6BF5DA951F90AFB /* ogg.h */,
+				AE2169C2A4804FD757F1E8F7 /* os_types.h */,
+				F0D3829A11AA88FCBBB4FC2D /* bitwise.c */,
+				7B5ECDD953FB44FEAA9E3270 /* framing.c */,
+			);
+			path = libogg-1.3.5;
+			sourceTree = "<group>";
+		};
+		F650ED7D859EB22C1CA10CBA /* libvorbis-1.3.7 */ = {
+			isa = PBXGroup;
+			children = (
+				354B6B4F248D01608D376243 /* codec.h */,
+				E39F5C221FB62FD7C907EEA6 /* vorbisenc.h */,
+				D42FEDDE0D481DA1DD046F9A /* vorbisfile.h */,
+				CA4FF5E7BEEB33DDE7C8A08F /* analysis.c */,
+				6934AC0510181DE11D99603D /* backends.h */,
+				F6D87937C010ACECCF0A6614 /* bitrate.c */,
+				6DC37B86DEC8401AB79B33E7 /* bitrate.h */,
+				ABF01FA3114E64FED4A5DDFD /* block.c */,
+				B68B236B1B2150A6F137003E /* codebook.c */,
+				DE6080FE630EECD613B60C25 /* codebook.h */,
+				481035CE8A6D6B757D5596E1 /* codec_internal.h */,
+				7E735A71304C11E19875F885 /* envelope.c */,
+				E356D862082B8F56A6A2EF42 /* envelope.h */,
+				0DAC09938ADB3079D806AE04 /* floor0.c */,
+				92D94A960A2D47FB44620DD5 /* floor1.c */,
+				FC9ED0E94E3FCB4C627CFD0D /* highlevel.h */,
+				A4278F1A76D7CC13FA837651 /* info.c */,
+				26CBECC8CA1641F8667D944D /* lookup.c */,
+				23D896650C80462EE722225B /* lookup.h */,
+				B1BE337A940CA08A7ACAE5FB /* lookup_data.h */,
+				A89B9EEAF74D8A271163A608 /* lpc.c */,
+				51FBAA89109B33CB6C1435D0 /* lpc.h */,
+				11BA1701090C7C2F24951ACD /* lsp.c */,
+				0CDDCC919CF491D0AA00B471 /* lsp.h */,
+				0DB739E1B58BD19FFCA1D625 /* mapping0.c */,
+				303815678A5FDC96F6DB153A /* masking.h */,
+				4889A9D6FAD593C7EA116CD6 /* mdct.c */,
+				DC1083CF7F3DACDC9EA7FF72 /* mdct.h */,
+				7631E4BC95464DD6D7EABFAE /* misc.h */,
+				6C6B875E08C196BF356969DE /* os.h */,
+				855B52E8E5EA1992F2E6EF5F /* psy.c */,
+				1CE300874FBF8D46AC59AE6A /* psy.h */,
+				D48504A1B427439AC3072A40 /* registry.c */,
+				3FEABB0982391BF5AEC97ABF /* registry.h */,
+				9A768B777EB0100EEF346DF5 /* res0.c */,
+				E7BA82170E745934C47AD125 /* scales.h */,
+				B1DD1243ACEAC5BCE975AB4C /* sharedbook.c */,
+				D971F65668DE846B26BAE115 /* smallft.c */,
+				8DFAE68732BAD74D17D7AF90 /* smallft.h */,
+				028BB2B950409A13484ED51A /* synthesis.c */,
+				F6372CA82A827547EFFA3D6C /* vorbisenc.c */,
+				7475769BBD99C9B5C3E37015 /* vorbisfile.c */,
+				780CDEEF402163F26CD9CBFB /* window.c */,
+				AA2B8EEA26103DB9BB7178FA /* window.h */,
+				5D925172D6D676181958B9BC /* res_books_51.h */,
+				964B82E9A5EF890244CAE4FB /* res_books_stereo.h */,
+				D32959BF6F346E8F8789DE71 /* floor_books.h */,
+				97153B46D3A3938960D99300 /* res_books_uncoupled.h */,
+				A0E571FAE1A3432980C56396 /* floor_all.h */,
+				4B8EC0CA4E53EBC0357226E6 /* psych_11.h */,
+				581A31BE462B59B8D8D5B6CC /* psych_16.h */,
+				E616DBC231D5F3DD0DC534D1 /* psych_44.h */,
+				83396EC7B9E04762F379D17A /* psych_8.h */,
+				B1CD846B8B21093E908BCBBC /* residue_16.h */,
+				F46F3D0C86C9D38F0A14EF59 /* residue_44.h */,
+				73DA335F380D21635FBF5A4F /* residue_44p51.h */,
+				DE78351AFB5D68D3C423607E /* residue_44u.h */,
+				D6B33A6BA9F92F2D325513DD /* residue_8.h */,
+				2300568FA2657F730BF731BD /* setup_11.h */,
+				AC865A4ABF74BCDFCC7899C8 /* setup_16.h */,
+				FD9CB9098F65AAE65F13F697 /* setup_22.h */,
+				B83245A6EF286DDB794C7408 /* setup_32.h */,
+				5F1FAF42D8FB9CE298CB926A /* setup_44.h */,
+				A463021A37D1A0DBA97EC722 /* setup_44p51.h */,
+				B7F4A83F326714512683FBC2 /* setup_44u.h */,
+				BE4814E3432A745EF99BCAEB /* setup_8.h */,
+				33A22BF3A2A24CDD49931E5A /* setup_X.h */,
+			);
+			path = libvorbis-1.3.7;
 			sourceTree = "<group>";
 		};
 		14CBFF450B3700CA15C4370E /* Products */ = {
@@ -290,6 +487,31 @@
 			F0EC3580F01A44D4027F5B0E /* FileManager+ZIP.swift in Sources */,
 			EE71CC269A48D3EB7AE947D2 /* FileManager+ZIPDeprecated.swift in Sources */,
 			AC239F2FEF0483105F15A8CE /* URL+ZIP.swift in Sources */,
+			A1AF4946774DAF972D0B9D8F /* VorbisDecode.c in Sources */,
+			EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */,
+			4C2A0402DE79B2941B489452 /* framing.c in Sources */,
+			697C8B27AB8CD61B9CCC6063 /* analysis.c in Sources */,
+			FF9959C15B6A73D65465FF24 /* bitrate.c in Sources */,
+			877B19FD9989F1C2636E4DB3 /* block.c in Sources */,
+			1DB3A7EA64A061C38845008D /* codebook.c in Sources */,
+			3976674532D34EB8D3EFCE97 /* envelope.c in Sources */,
+			121466714D6985985A8C402E /* floor0.c in Sources */,
+			6573DE822CEC4684EC6ED8BA /* floor1.c in Sources */,
+			E8BD1E244C1830CF660FBA56 /* info.c in Sources */,
+			5C6852123BB870908127BBD5 /* lookup.c in Sources */,
+			64EB0A30F00DBAF322E4A40C /* lpc.c in Sources */,
+			15AE6E96AD3D22E67821A374 /* lsp.c in Sources */,
+			BFBF693794D21C62C53BD471 /* mapping0.c in Sources */,
+			67CF8360020C6E6A15807090 /* mdct.c in Sources */,
+			070080F973EB45D674F85171 /* psy.c in Sources */,
+			38984504A281058BB88DB193 /* registry.c in Sources */,
+			40E962B7CDADF4A8F93C3C7B /* res0.c in Sources */,
+			2326DECD7C294F2133E4A534 /* sharedbook.c in Sources */,
+			52BD88A673E3B74601D16FE5 /* smallft.c in Sources */,
+			A46A34548D1E0AE150ABD35A /* synthesis.c in Sources */,
+			0AE7C6BE90B24B904055D40C /* vorbisenc.c in Sources */,
+			CE7E6C63F369AB374F6DD759 /* vorbisfile.c in Sources */,
+			495527B87580B0BB55C0880F /* window.c in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
@@ -440,6 +662,8 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libvorbis-1.3.7/include", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libvorbis-1.3.7/lib", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libogg-1.3.5/include", "$(SRCROOT)/RPGMakerPlayer");
+				SWIFT_OBJC_BRIDGING_HEADER = "RPGMakerPlayer/RPGMakerPlayer-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = 1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -470,6 +694,8 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libvorbis-1.3.7/include", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libvorbis-1.3.7/lib", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libogg-1.3.5/include", "$(SRCROOT)/RPGMakerPlayer");
+				SWIFT_OBJC_BRIDGING_HEADER = "RPGMakerPlayer/RPGMakerPlayer-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = 1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;

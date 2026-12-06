@@ -65,12 +65,17 @@ final class GameLibrary: ObservableObject {
     @Published var importFile = ""
     @Published var importDone = 0
     @Published var importTotal = 0
+    /// Live rate + ETA for the audio-conversion phase
+    /// ("12.3 files/s · ~4 min left"); empty outside conversion
+    /// or until enough files have finished to estimate it.
+    @Published var importDetail = ""
 
     func resetImportProgress() {
         importPhase = ""
         importFile = ""
         importDone = 0
         importTotal = 0
+        importDetail = ""
     }
 
     static var documentsDirectory: URL {

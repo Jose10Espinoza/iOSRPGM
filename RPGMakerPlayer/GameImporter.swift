@@ -110,7 +110,7 @@ enum GameImporter {
             return
         }
         _ = await AudioConverter.convertGameAudio(
-            gameRoot: gameRoot, progress: progress ?? { _, _, _, _ in })
+            gameRoot: gameRoot, progress: progress ?? { _, _, _, _, _ in })
     }
 
     // MARK: - Layout detection
