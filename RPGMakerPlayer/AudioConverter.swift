@@ -30,9 +30,19 @@ import Foundation
 /// within 1 LSB), and 4-thread parallel decode produced identical
 /// output — see the verification note in VorbisDecode.c.
 /// Conversion runs in 4 parallel lanes (stride-partitioned), each
-/// with its own decoder handle and a per-format AVAudioConverter
-/// cache, so the 2,181-file job finishes in minutes instead of
-/// however long the serial WASM run took.
+/// with its own decoder handle, so the 2,181-file job finishes in
+/// minutes instead of however long the serial WASM run took.
+///
+/// Build 19: output is fixed at 44.1 kHz stereo AAC (the
+/// converter resamples / upmixes the native PCM to it), because
+/// the 182 files that failed in builds 17–18 all failed at
+/// `AVAudioFile(forWriting:)` with error 560226676 ('!dat') —
+/// the AAC encoder rejected output settings built from their
+/// native Vorbis rates. A fresh converter is created per file
+/// (no reset() reuse), tracks shorter than one AAC frame
+/// (1024 samples) are silence-padded, and if AAC creation is
+/// still rejected the file falls back to Apple Lossless in the
+/// same .m4a. Vorbis holes (OV_HOLE) no longer fail a file.
 ///
 /// Nothing here ever fails an import: one bad file is logged and
 /// skipped, and convertGameAudio returns only the names that
@@ -111,12 +121,13 @@ enum AudioConverter {
                             continue
                         }
                         let size = (try? FileManager.default.attributesOfItem(atPath: oggURL.path)[.size] as? NSNumber)?.intValue ?? -1
+                        var info = DecodedInfo()
                         do {
                             let readStart = ContinuousClock.now
                             let oggData = try Data(contentsOf: oggURL)
                             let decodeStart = ContinuousClock.now
                             result.readMs += readStart.duration(to: decodeStart) / .milliseconds(1)
-                            let timing = try convertFile(oggData: oggData, destination: m4aURL, lane: &state)
+                            let timing = try convertFile(oggData: oggData, destination: m4aURL, name: oggURL.lastPathComponent, lane: &state, info: &info)
                             result.decodeMs += timing.decodeMs
                             result.encodeMs += timing.encodeMs
                             result.converted += 1
@@ -136,7 +147,9 @@ enum AudioConverter {
                                 step = "read"
                             }
                             switch step {
-                            case "decode": result.decodeFailures += 1
+                            case "decode":
+                                result.decodeFailures += 1
+                                result.decodeFailedNames.append(oggURL.lastPathComponent)
                             case "encode": result.encodeFailures += 1
                             default: result.readFailures += 1
                             }
@@ -148,7 +161,7 @@ enum AudioConverter {
                             try? FileManager.default.removeItem(at: m4aURL)
                             await reporter.fileFailed(
                                 name: oggURL.lastPathComponent, size: size,
-                                step: step, error: error)
+                                step: step, error: error, info: info.description)
                         }
                     }
                     return result
@@ -164,6 +177,7 @@ enum AudioConverter {
         let converted = laneResults.reduce(0) { $0 + $1.converted }
         let skipped = laneResults.reduce(0) { $0 + $1.skipped }
         let failed = laneResults.flatMap { $0.failed }
+        let decodeFailedNames = laneResults.flatMap { $0.decodeFailedNames }
         let decodeFailures = laneResults.reduce(0) { $0 + $1.decodeFailures }
         let encodeFailures = laneResults.reduce(0) { $0 + $1.encodeFailures }
         let readFailures = laneResults.reduce(0) { $0 + $1.readFailures }
@@ -173,6 +187,9 @@ enum AudioConverter {
         let rate = wallSeconds > 0 ? Double(total) / wallSeconds : 0
         DebugLog.log(
             "audio conversion: \(converted) converted, \(failed.count) failed, \(skipped) skipped in \(formatDuration(wallSeconds)) (\(String(format: "%.1f", rate)) files/s) — decode: \(Int(decodeMs)) ms, encode: \(Int(encodeMs)) ms, read: \(Int(laneResults.reduce(0.0) { $0 + $1.readMs })) ms, decode failures: \(decodeFailures), encode failures: \(encodeFailures), read failures: \(readFailures)")
+        if !decodeFailedNames.isEmpty {
+            DebugLog.log("audio conversion: decode failed files: \(decodeFailedNames.joined(separator: ", "))")
+        }
         return failed
     }
 
@@ -206,36 +223,77 @@ enum AudioConverter {
     /// no whole-track PCM buffer. Throws a ConverterError naming
     /// the failing step (decode/encode); the read already
     /// happened before this is called. Timing is returned so the
-    /// summary can say where the time went.
-    private static func convertFile(oggData: Data, destination: URL, lane: inout LaneState) throws -> FileTiming {
+    /// summary can say where the time went. `info` is filled in
+    /// as the conversion proceeds, so a failure can still report
+    /// the decoded rate/channels/frames.
+    ///
+    /// Build 19 — why the output is fixed at 44.1 kHz stereo:
+    /// the 182 files that failed in builds 17–18 all failed at
+    /// the same place, `AVAudioFile(forWriting: settings:)`,
+    /// with `com.apple.coreaudio.avfaudio error 560226676`
+    /// ('!dat'), under BOTH decoders (WASM in build 17, native
+    /// in build 18) — so the decoder is ruled out and the
+    /// failure is the output settings, which were built from
+    /// each file's native Vorbis sample rate / channel count.
+    /// The AAC encoder rejects those settings for these files
+    /// (their native rates are not ones it accepts for AAC
+    /// output). The output is therefore always 44.1 kHz stereo
+    /// AAC — the canonical combination — and the converter
+    /// resamples / upmixes the native PCM to it (AVAudioConverter
+    /// does rate conversion and mono→stereo mapping natively),
+    /// so the file's native rate no longer matters. Resampling
+    /// preserves pitch and duration; 44.1 kHz is CD quality, so
+    /// nothing audible is lost.
+    private static func convertFile(oggData: Data, destination: URL, name: String, lane: inout LaneState, info: inout DecodedInfo) throws -> FileTiming {
         guard let decoder = NativeOggDecoder(data: oggData) else {
             throw ConverterError.decodeFailed("not a valid Ogg Vorbis stream")
         }
         let channels = decoder.channels
         let sampleRate = decoder.sampleRate
+        info.sampleRate = sampleRate
+        info.channels = channels
         let inFormat = AVAudioFormat(
             commonFormat: .pcmFormatInt16, sampleRate: Double(sampleRate),
             channels: AVAudioChannelCount(channels), interleaved: true)
         guard let inFormat else {
             throw ConverterError.decodeFailed("unsupported audio format (\(sampleRate) Hz, \(channels)ch)")
         }
-        let settings: [String: Any] = [
+        // Fixed output: 44.1 kHz stereo AAC (see the note above).
+        // If even that is rejected, fall back to Apple Lossless
+        // in the same .m4a container — ALAC accepts any rate /
+        // channel count and plays natively on iOS. The decoder
+        // has not been read from yet at this point, so the
+        // fallback can reuse the same handle.
+        let aacSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: channels,
+            AVSampleRateKey: 44_100,
+            AVNumberOfChannelsKey: 2,
             AVEncoderBitRateKey: 128_000,
         ]
         let output: AVAudioFile
         do {
-            output = try AVAudioFile(forWriting: destination, settings: settings)
-        } catch {
-            throw ConverterError.encodeFailed("could not create output file: \(error.localizedDescription)")
+            output = try AVAudioFile(forWriting: destination, settings: aacSettings)
+        } catch let aacError {
+            let alacSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatAppleLossless,
+                AVSampleRateKey: sampleRate,
+                AVNumberOfChannelsKey: channels,
+            ]
+            do {
+                output = try AVAudioFile(forWriting: destination, settings: alacSettings)
+                DebugLog.log("audio convert: \(name) fell back to ALAC (AAC output rejected: \(aacError.localizedDescription))")
+            } catch {
+                throw ConverterError.encodeFailed("could not create output file (AAC: \(aacError.localizedDescription); ALAC: \(error.localizedDescription))")
+            }
         }
-        let converter: AVAudioConverter
-        do {
-            converter = try lane.converter(from: inFormat, to: output.processingFormat)
-        } catch {
-            throw ConverterError.encodeFailed(error.localizedDescription)
+        // A fresh converter per file. The old per-lane cache
+        // reused a converter across files with reset(), and a
+        // reset AAC encoder is exactly the kind of stale state
+        // that produced the lone -50 (paramErr) failure in the
+        // log; creating one per file is cheap next to a decode
+        // and removes the hazard entirely.
+        guard let converter = AVAudioConverter(from: inFormat, to: output.processingFormat) else {
+            throw ConverterError.encodeFailed("could not create audio converter")
         }
 
         // Reusable scratch: one chunk of int16 PCM. Sized for the
@@ -245,6 +303,7 @@ enum AudioConverter {
         }
         var decodeMs = 0.0
         var encodeMs = 0.0
+        var totalFramesFed = 0
         var eof = false
         while !eof {
             let decodeStart = ContinuousClock.now
@@ -259,6 +318,8 @@ enum AudioConverter {
             }
             decodeMs += decodeStart.duration(to: ContinuousClock.now) / .milliseconds(1)
             if framesRead == 0 { eof = true }
+            totalFramesFed += framesRead
+            info.totalFrames = totalFramesFed
 
             let encodeStart = ContinuousClock.now
             do {
@@ -275,6 +336,25 @@ enum AudioConverter {
                     try encodeChunk(inBuffer, isLast: false, converter: converter, output: output)
                 }
                 if eof {
+                    // AAC frames are 1024 samples: a track
+                    // shorter than one frame can make the encoder
+                    // fail the flush, so pad the tail with silence
+                    // up to a full frame first (inaudible at the
+                    // tail of a sub-second effect).
+                    if totalFramesFed < 1024 {
+                        let padFrames = 1024 - totalFramesFed
+                        guard let padBuffer = AVAudioPCMBuffer(
+                            pcmFormat: inFormat, frameCapacity: AVAudioFrameCount(padFrames)) else {
+                            throw ConverterError.encodeFailed("could not allocate padding buffer")
+                        }
+                        padBuffer.frameLength = AVAudioFrameCount(padFrames)
+                        if let channelData = padBuffer.int16ChannelData {
+                            channelData[0].initialize(repeating: 0, count: padFrames * channels)
+                        }
+                        try encodeChunk(padBuffer, isLast: false, converter: converter, output: output)
+                        totalFramesFed += padFrames
+                        info.totalFrames = totalFramesFed
+                    }
                     // Last chunk (or an empty stream): tell the
                     // converter the stream ends here so it flushes
                     // its trailing frames instead of dropping the
@@ -346,11 +426,25 @@ enum AudioConverter {
         return "\(total / 3600) h \(total % 3600 / 60) min"
     }
 
-    /// One lane's totals, collected by the task group.
+    /// What the decoder learned about a file, filled in as the
+/// conversion proceeds so a failure can still report it (the
+/// next log then shows the rate/channels/frames that failed,
+/// instead of only the file size).
+private struct DecodedInfo {
+    var sampleRate = 0
+    var channels = 0
+    var totalFrames = 0
+    var description: String {
+        "\(sampleRate) Hz, \(channels)ch, \(totalFrames) frames"
+    }
+}
+
+/// One lane's totals, collected by the task group.
     private struct LaneResult {
         var converted = 0
         var skipped = 0
         var failed: [String] = []
+        var decodeFailedNames: [String] = []
         var decodeFailures = 0
         var encodeFailures = 0
         var readFailures = 0
@@ -364,28 +458,13 @@ enum AudioConverter {
         var encodeMs: Double
     }
 
-    /// Per-lane reusable state: a scratch PCM buffer and one
-    /// AVAudioConverter per (sample rate, channels) pair. A
-    /// converter is bound to its formats, so it is only reused
-    /// for files with identical formats, and reset() before each
-    /// reuse so no state leaks from the previous file. Each lane
-    /// owns its own state — never shared across tasks.
+    /// Per-lane reusable state: a scratch PCM buffer. (Build 19
+    /// removed the per-format AVAudioConverter cache: a fresh
+    /// converter is created per file in convertFile, so no
+    /// reset() state can leak from one file into the next.)
+    /// Each lane owns its own state — never shared across tasks.
     private struct LaneState {
         var pcmScratch: [Int16] = []
-        private var converters: [String: AVAudioConverter] = [:]
-
-        mutating func converter(from inFormat: AVAudioFormat, to outFormat: AVAudioFormat) throws -> AVAudioConverter {
-            let key = "\(inFormat.sampleRate)x\(inFormat.channelCount)"
-            if let existing = converters[key] {
-                existing.reset()
-                return existing
-            }
-            guard let created = AVAudioConverter(from: inFormat, to: outFormat) else {
-                throw ConverterError.encodeFailed("could not create AAC converter")
-            }
-            converters[key] = created
-            return created
-        }
     }
 }
 
@@ -418,7 +497,7 @@ private actor ConversionReporter {
         progress("Converting audio", name, done, total, detail())
     }
 
-    func fileFailed(name: String, size: Int, step: String, error: Error) {
+    func fileFailed(name: String, size: Int, step: String, error: Error, info: String) {
         done += 1
         switch step {
         case "decode": decodeFailures += 1
@@ -426,9 +505,14 @@ private actor ConversionReporter {
         default: readFailures += 1
         }
         let totalFailures = decodeFailures + encodeFailures + readFailures
-        if failuresLogged < 20 {
-            DebugLog.log("audio convert failed \(name) (\(size) bytes, step: \(step)): \(error.localizedDescription)")
-            failuresLogged += 1
+        // Decode failures are rare and their names matter (the
+        // build 18 log only counted them), so they are always
+        // logged in full; encode/read failures log the first 20.
+        // `info` is the decoded rate/channels/frames, so the log
+        // alone can say what the file was.
+        if step == "decode" || failuresLogged < 20 {
+            DebugLog.log("audio convert failed \(name) (\(size) bytes, step: \(step), \(info)): \(error.localizedDescription)")
+            if step != "decode" { failuresLogged += 1 }
         } else if totalFailures % 50 == 0 {
             DebugLog.log("audio convert: \(totalFailures) failures so far — decode: \(decodeFailures), encode: \(encodeFailures), read: \(readFailures)")
         }

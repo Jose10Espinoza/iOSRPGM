@@ -123,16 +123,24 @@ long iosrpgm_ogg_read(iosrpgm_ogg_decoder *dec, short *out, long maxFrames) {
     long frameSize = dec->channels * 2;
     long wanted = maxFrames * frameSize;
     long got = 0;
+    long holes = 0;
     while (got < wanted) {
         /* word=2 (16-bit), sgned=1, bigendianp=0 (little-endian,
          * matching AVAudioFormat int16 on iOS). ov_read returns
-         * bytes; 0 is end of stream. Any negative value (OV_HOLE,
-         * OV_EBADLINK, OV_EINVAL) fails the file — the caller
-         * logs it and moves on, rather than retrying a broken
-         * stream forever. */
+         * bytes; 0 is end of stream. OV_HOLE is one corrupt
+         * packet in an otherwise good stream: skip it and keep
+         * decoding (a hole used to fail the whole file), giving
+         * up only after many consecutive holes with no progress
+         * so a garbage stream cannot spin forever. OV_EBADLINK /
+         * OV_EINVAL are still fatal. */
         long n = ov_read(&dec->vf, (char *)out + got, (int)(wanted - got),
                          0, 2, 1, &dec->bitstream);
+        if (n == OV_HOLE) {
+            if (++holes > 16) return -1;
+            continue;
+        }
         if (n < 0) return -1;
+        holes = 0;
         if (n == 0) break;
         got += n;
     }
