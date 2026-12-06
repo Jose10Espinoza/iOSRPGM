@@ -204,6 +204,13 @@ a conversion — it is logged and skipped. Conversion is on by
 default; turn it off in Settings → Import & Backup. WebM video
 is NOT converted — out of scope.
 
+Build 20: the converter normalizes every track to 44.1 kHz
+stereo in code before encoding (low-rate tracks — 22050 Hz mono,
+11025 Hz stereo — used to fail because the encoder's own
+resampler rejected them), and files that are not Vorbis at all
+are retried through AVFoundation, which reads MP3/AAC/WAV/CAF
+natively.
+
 Build 18 changed HOW the conversion decodes. Builds 16–17 used
 the vendored WASM decoder in a hidden WKWebView, one file at a
 time, with a base64 round-trip through JS for every track — it

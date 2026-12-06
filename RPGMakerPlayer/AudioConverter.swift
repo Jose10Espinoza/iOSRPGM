@@ -47,6 +47,20 @@ import Foundation
 /// Nothing here ever fails an import: one bad file is logged and
 /// skipped, and convertGameAudio returns only the names that
 /// failed.
+///
+/// Build 20: the 182 files that failed in build 19 all failed in
+/// the CONVERTER with `OSStatus error -1`, and every one of them
+/// was a low-rate stream (22050 Hz mono, one 11025 Hz stereo) —
+/// exactly the files whose native rate differs from the 44.1 kHz
+/// output, so AVAudioConverter had to resample them. The
+/// converter is never asked to resample any more: PcmNormalizer
+/// normalizes decoded PCM to 44.1 kHz stereo int16 in code
+/// first (linear interpolation; verified on the VM against real
+/// decoder output — 22050 mono and 11025 stereo sines keep
+/// their pitch and amplitude, chunked feeding matches
+/// whole-file feeding). Files that are not Vorbis at all are
+/// retried through AVFoundation, which reads MP3/AAC/WAV/CAF
+/// natively.
 enum AudioConverter {
     /// (phase, file, done, total, detail) — detail is the live
     /// rate + ETA ("12.3 files/s · ~4 min left"), empty until
@@ -127,7 +141,7 @@ enum AudioConverter {
                             let oggData = try Data(contentsOf: oggURL)
                             let decodeStart = ContinuousClock.now
                             result.readMs += readStart.duration(to: decodeStart) / .milliseconds(1)
-                            let timing = try convertFile(oggData: oggData, destination: m4aURL, name: oggURL.lastPathComponent, lane: &state, info: &info)
+                            let timing = try convertFile(oggData: oggData, oggURL: oggURL, destination: m4aURL, name: oggURL.lastPathComponent, lane: &state, info: &info)
                             result.decodeMs += timing.decodeMs
                             result.encodeMs += timing.encodeMs
                             result.converted += 1
@@ -244,26 +258,100 @@ enum AudioConverter {
     /// so the file's native rate no longer matters. Resampling
     /// preserves pitch and duration; 44.1 kHz is CD quality, so
     /// nothing audible is lost.
-    private static func convertFile(oggData: Data, destination: URL, name: String, lane: inout LaneState, info: inout DecodedInfo) throws -> FileTiming {
-        guard let decoder = NativeOggDecoder(data: oggData) else {
-            throw ConverterError.decodeFailed("not a valid Ogg Vorbis stream")
+    ///
+    /// Build 20 — why the PCM is normalized in code first: the
+    /// 182 files that failed in build 19 all failed in the
+    /// CONVERTER with `OSStatus error -1`, and every one of them
+    /// was a low-rate stream (22050 Hz mono, one 11025 Hz
+    /// stereo) — i.e. exactly the files whose native rate
+    /// differs from the 44.1 kHz output, so AVAudioConverter had
+    /// to resample them. Files already at 44.1 kHz converted
+    /// fine, so the converter's own resampler is the suspect
+    /// (its block-based input protocol gives it one buffer at a
+    /// time and it cannot pull more when upsampling). The
+    /// converter is therefore never asked to resample any more:
+    /// PcmNormalizer below upsamples / downsamples / upmixes the
+    /// decoded PCM to 44.1 kHz stereo int16 in code (linear
+    /// interpolation; 22050->44100 is an exact 2x, 11025->44100
+    /// an exact 4x), and the converter only ever sees 44.1 kHz
+    /// stereo — the exact path the 1,997 converted files took.
+    /// Encode failures now also say which path (AAC/ALAC) and
+    /// which call (convert/write) failed.
+    private static func convertFile(oggData: Data, oggURL: URL, destination: URL, name: String, lane: inout LaneState, info: inout DecodedInfo) throws -> FileTiming {
+        if let decoder = NativeOggDecoder(data: oggData) {
+            return try convertPCM(
+                rate: decoder.sampleRate, channels: decoder.channels,
+                destination: destination, name: name, lane: &lane, info: &info
+            ) { buffer, maxFrames in
+                try decoder.read(into: buffer, maxFrames: maxFrames)
+            }
         }
-        let channels = decoder.channels
-        let sampleRate = decoder.sampleRate
-        info.sampleRate = sampleRate
+        // Not an Ogg Vorbis stream. Some games ship audio in
+        // another format mislabeled .ogg — AVFoundation reads
+        // MP3/AAC/WAV/CAF natively, so try it before giving up.
+        // (The runtime WASM shim cannot play these either: it
+        // uses the same Vorbis decoder.)
+        let pcm: AVFoundationPCM
+        do {
+            pcm = try readViaAVFoundation(url: oggURL, name: name, info: &info)
+        } catch let error as ConverterError {
+            throw error
+        } catch {
+            throw ConverterError.decodeFailed("not a valid Ogg Vorbis stream; AVFoundation also rejects it: \(error.localizedDescription)")
+        }
+        var offset = 0
+        let totalFrames = pcm.frames
+        return try convertPCM(
+            rate: pcm.rate, channels: pcm.channels,
+            destination: destination, name: name, lane: &lane, info: &info
+        ) { buffer, maxFrames in
+            let n = min(maxFrames, totalFrames - offset)
+            if n > 0 {
+                pcm.samples.withUnsafeBufferPointer { src in
+                    buffer.update(from: src.baseAddress! + offset * pcm.channels, count: n * pcm.channels)
+                }
+                offset += n
+            }
+            return n
+        }
+    }
+
+    /// Encode PCM from `nextChunk` to `destination`. `nextChunk`
+    /// fills the buffer with up to maxFrames of interleaved
+    /// int16 PCM at `rate`/`channels` and returns the frames
+    /// read (0 at end of stream); it throws a ConverterError
+    /// naming the decode step on failure. The PCM is normalized
+    /// to 44.1 kHz stereo in code (see PcmNormalizer) before it
+    /// reaches the encoder, so the converter never resamples.
+    private static func convertPCM(
+        rate: Int, channels: Int, destination: URL, name: String,
+        lane: inout LaneState, info: inout DecodedInfo,
+        nextChunk: (UnsafeMutablePointer<Int16>, Int) throws -> Int
+    ) throws -> FileTiming {
+        info.sampleRate = rate
         info.channels = channels
         let inFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16, sampleRate: Double(sampleRate),
+            commonFormat: .pcmFormatInt16, sampleRate: Double(rate),
             channels: AVAudioChannelCount(channels), interleaved: true)
         guard let inFormat else {
-            throw ConverterError.decodeFailed("unsupported audio format (\(sampleRate) Hz, \(channels)ch)")
+            throw ConverterError.decodeFailed("unsupported audio format (\(rate) Hz, \(channels)ch)")
         }
-        // Fixed output: 44.1 kHz stereo AAC (see the note above).
-        // If even that is rejected, fall back to Apple Lossless
-        // in the same .m4a container — ALAC accepts any rate /
-        // channel count and plays natively on iOS. The decoder
-        // has not been read from yet at this point, so the
-        // fallback can reuse the same handle.
+        // Normalized format: everything the encoder sees is
+        // 44.1 kHz stereo int16 (see the Build 20 note above).
+        // Files already in that format skip the normalizer and
+        // take the direct path below.
+        let normalizedFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16, sampleRate: 44_100,
+            channels: 2, interleaved: true)
+        guard let normalizedFormat else {
+            throw ConverterError.encodeFailed("could not create normalized audio format")
+        }
+        let needsNormalize = !(rate == 44_100 && channels == 2)
+        let encodeFormat = needsNormalize ? normalizedFormat : inFormat
+        // Fixed output: 44.1 kHz stereo AAC. If even that is
+        // rejected, fall back to Apple Lossless in the same .m4a
+        // container — ALAC accepts any rate / channel count and
+        // plays natively on iOS.
         let aacSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: 44_100,
@@ -271,39 +359,47 @@ enum AudioConverter {
             AVEncoderBitRateKey: 128_000,
         ]
         let output: AVAudioFile
+        var path = "AAC"
         do {
             output = try AVAudioFile(forWriting: destination, settings: aacSettings)
         } catch let aacError {
             let alacSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatAppleLossless,
-                AVSampleRateKey: sampleRate,
-                AVNumberOfChannelsKey: channels,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 2,
             ]
             do {
                 output = try AVAudioFile(forWriting: destination, settings: alacSettings)
+                path = "ALAC"
                 DebugLog.log("audio convert: \(name) fell back to ALAC (AAC output rejected: \(aacError.localizedDescription))")
             } catch {
                 throw ConverterError.encodeFailed("could not create output file (AAC: \(aacError.localizedDescription); ALAC: \(error.localizedDescription))")
             }
         }
-        // A fresh converter per file. The old per-lane cache
-        // reused a converter across files with reset(), and a
-        // reset AAC encoder is exactly the kind of stale state
-        // that produced the lone -50 (paramErr) failure in the
-        // log; creating one per file is cheap next to a decode
-        // and removes the hazard entirely.
-        guard let converter = AVAudioConverter(from: inFormat, to: output.processingFormat) else {
-            throw ConverterError.encodeFailed("could not create audio converter")
+        // A fresh converter per file (see the Build 19 note).
+        // Its input is the normalized format, so it never
+        // resamples — it only converts int16 to the file's PCM
+        // processing format at the same rate.
+        guard let converter = AVAudioConverter(from: encodeFormat, to: output.processingFormat) else {
+            throw ConverterError.encodeFailed("\(path): could not create audio converter")
         }
 
-        // Reusable scratch: one chunk of int16 PCM. Sized for the
-        // widest channel count this lane has seen so far.
+        var normalizer = PcmNormalizer(inRate: rate, inChannels: channels)
+        // Reusable scratch: one chunk of int16 PCM. Sized for
+        // the channel count of the file being converted.
         if lane.pcmScratch.count < chunkFrames * channels {
             lane.pcmScratch = [Int16](repeating: 0, count: chunkFrames * channels)
         }
+        // Staged normalized frames waiting to be encoded
+        // (interleaved 44.1 kHz stereo). Only used when
+        // normalizing; a stage holds at most one chunk plus the
+        // few frames the resampler emits from it.
+        var stage: [Int16] = []
+        var stageFrames = 0
         var decodeMs = 0.0
         var encodeMs = 0.0
-        var totalFramesFed = 0
+        var nativeFramesFed = 0
+        var outFramesFed = 0
         var eof = false
         while !eof {
             let decodeStart = ContinuousClock.now
@@ -311,60 +407,116 @@ enum AudioConverter {
             do {
                 framesRead = try lane.pcmScratch.withUnsafeMutableBufferPointer { ptr in
                     guard let base = ptr.baseAddress else { return 0 }
-                    return try decoder.read(into: base, maxFrames: chunkFrames)
+                    return try nextChunk(base, chunkFrames)
                 }
             } catch {
                 throw ConverterError.decodeFailed(error.localizedDescription)
             }
             decodeMs += decodeStart.duration(to: ContinuousClock.now) / .milliseconds(1)
             if framesRead == 0 { eof = true }
-            totalFramesFed += framesRead
-            info.totalFrames = totalFramesFed
+            nativeFramesFed += framesRead
+            info.totalFrames = nativeFramesFed
 
             let encodeStart = ContinuousClock.now
             do {
-                if framesRead > 0 {
-                    guard let inBuffer = AVAudioPCMBuffer(
-                        pcmFormat: inFormat, frameCapacity: AVAudioFrameCount(chunkFrames)) else {
-                        throw ConverterError.encodeFailed("could not allocate input buffer")
+                if needsNormalize {
+                    if framesRead > 0 {
+                        normalizer.feed(
+                            lane.pcmScratch[0..<(framesRead * channels)],
+                            frames: framesRead, isLast: false, into: &stage)
+                        stageFrames = stage.count / 2
                     }
-                    inBuffer.frameLength = AVAudioFrameCount(framesRead)
-                    let channelData = inBuffer.int16ChannelData!
-                    lane.pcmScratch.withUnsafeBufferPointer { src in
-                        channelData[0].update(from: src.baseAddress!, count: framesRead * channels)
+                    if eof {
+                        normalizer.feed([], frames: 0, isLast: true, into: &stage)
+                        stageFrames = stage.count / 2
                     }
-                    try encodeChunk(inBuffer, isLast: false, converter: converter, output: output)
-                }
-                if eof {
-                    // AAC frames are 1024 samples: a track
-                    // shorter than one frame can make the encoder
-                    // fail the flush, so pad the tail with silence
-                    // up to a full frame first (inaudible at the
-                    // tail of a sub-second effect).
-                    if totalFramesFed < 1024 {
-                        let padFrames = 1024 - totalFramesFed
-                        guard let padBuffer = AVAudioPCMBuffer(
-                            pcmFormat: inFormat, frameCapacity: AVAudioFrameCount(padFrames)) else {
-                            throw ConverterError.encodeFailed("could not allocate padding buffer")
+                    // Encode full chunks from the stage.
+                    while stageFrames >= chunkFrames {
+                        try encodeStagedFrames(
+                            stage[0..<(chunkFrames * 2)], format: normalizedFormat,
+                            converter: converter, output: output, path: path)
+                        stage.removeFirst(chunkFrames * 2)
+                        stageFrames -= chunkFrames
+                        outFramesFed += chunkFrames
+                    }
+                    if eof {
+                        if stageFrames > 0 {
+                            try encodeStagedFrames(
+                                stage[0..<(stageFrames * 2)], format: normalizedFormat,
+                                converter: converter, output: output, path: path)
+                            outFramesFed += stageFrames
+                            stage.removeAll()
+                            stageFrames = 0
                         }
-                        padBuffer.frameLength = AVAudioFrameCount(padFrames)
-                        if let channelData = padBuffer.int16ChannelData {
-                            channelData[0].initialize(repeating: 0, count: padFrames * channels)
+                        // AAC frames are 1024 samples: a track
+                        // shorter than one frame can make the
+                        // encoder fail the flush, so pad the tail
+                        // with silence up to a full frame first
+                        // (inaudible at the tail of a sub-second
+                        // effect).
+                        if outFramesFed < 1024 {
+                            let padFrames = 1024 - outFramesFed
+                            guard let padBuffer = AVAudioPCMBuffer(
+                                pcmFormat: normalizedFormat, frameCapacity: AVAudioFrameCount(padFrames)) else {
+                                throw ConverterError.encodeFailed("\(path): could not allocate padding buffer")
+                            }
+                            padBuffer.frameLength = AVAudioFrameCount(padFrames)
+                            if let channelData = padBuffer.int16ChannelData {
+                                channelData[0].initialize(repeating: 0, count: padFrames * 2)
+                            }
+                            try encodeChunk(padBuffer, isLast: false, converter: converter, output: output, path: path)
+                            outFramesFed += padFrames
                         }
-                        try encodeChunk(padBuffer, isLast: false, converter: converter, output: output)
-                        totalFramesFed += padFrames
-                        info.totalFrames = totalFramesFed
+                        // Last chunk (or an empty stream): tell
+                        // the converter the stream ends here so it
+                        // flushes its trailing frames instead of
+                        // dropping the tail of the track.
+                        try encodeChunk(nil, isLast: true, converter: converter, output: output, path: path)
                     }
-                    // Last chunk (or an empty stream): tell the
-                    // converter the stream ends here so it flushes
-                    // its trailing frames instead of dropping the
-                    // tail of the track.
-                    try encodeChunk(nil, isLast: true, converter: converter, output: output)
+                } else {
+                    if framesRead > 0 {
+                        guard let inBuffer = AVAudioPCMBuffer(
+                            pcmFormat: inFormat, frameCapacity: AVAudioFrameCount(chunkFrames)) else {
+                            throw ConverterError.encodeFailed("\(path): could not allocate input buffer")
+                        }
+                        inBuffer.frameLength = AVAudioFrameCount(framesRead)
+                        let channelData = inBuffer.int16ChannelData!
+                        lane.pcmScratch.withUnsafeBufferPointer { src in
+                            channelData[0].update(from: src.baseAddress!, count: framesRead * channels)
+                        }
+                        try encodeChunk(inBuffer, isLast: false, converter: converter, output: output, path: path)
+                        outFramesFed += framesRead
+                    }
+                    if eof {
+                        // AAC frames are 1024 samples: a track
+                        // shorter than one frame can make the encoder
+                        // fail the flush, so pad the tail with silence
+                        // up to a full frame first (inaudible at the
+                        // tail of a sub-second effect).
+                        if outFramesFed < 1024 {
+                            let padFrames = 1024 - outFramesFed
+                            guard let padBuffer = AVAudioPCMBuffer(
+                                pcmFormat: inFormat, frameCapacity: AVAudioFrameCount(padFrames)) else {
+                                throw ConverterError.encodeFailed("\(path): could not allocate padding buffer")
+                            }
+                            padBuffer.frameLength = AVAudioFrameCount(padFrames)
+                            if let channelData = padBuffer.int16ChannelData {
+                                channelData[0].initialize(repeating: 0, count: padFrames * channels)
+                            }
+                            try encodeChunk(padBuffer, isLast: false, converter: converter, output: output, path: path)
+                            outFramesFed += padFrames
+                        }
+                        // Last chunk (or an empty stream): tell the
+                        // converter the stream ends here so it flushes
+                        // its trailing frames instead of dropping the
+                        // tail of the track.
+                        try encodeChunk(nil, isLast: true, converter: converter, output: output, path: path)
+                    }
                 }
             } catch let error as ConverterError {
                 throw error
             } catch {
-                throw ConverterError.encodeFailed(error.localizedDescription)
+                throw ConverterError.encodeFailed("\(path): \(error.localizedDescription)")
             }
             encodeMs += encodeStart.duration(to: ContinuousClock.now) / .milliseconds(1)
         }
@@ -378,7 +530,7 @@ enum AudioConverter {
     /// mean this input buffer is done.
     private static func encodeChunk(
         _ inBuffer: AVAudioPCMBuffer?, isLast: Bool,
-        converter: AVAudioConverter, output: AVAudioFile
+        converter: AVAudioConverter, output: AVAudioFile, path: String
     ) throws {
         let outFormat = converter.outputFormat
         // Output capacity: same frame count scaled by the rate
@@ -407,12 +559,217 @@ enum AudioConverter {
             }
             if status == .error {
                 throw ConverterError.encodeFailed(
-                    error?.localizedDescription ?? "AAC converter error")
+                    "\(path) convert failed: \(error?.localizedDescription ?? "converter error")")
             }
             if outBuffer.frameLength > 0 {
-                try output.write(from: outBuffer)
+                do {
+                    try output.write(from: outBuffer)
+                } catch {
+                    throw ConverterError.encodeFailed(
+                        "\(path) write failed: \(error.localizedDescription)")
+                }
             }
         } while status == .haveData
+    }
+
+    /// Encode `frames` of interleaved 44.1 kHz stereo int16
+    /// (from the normalizer's stage) through the converter.
+    private static func encodeStagedFrames(
+        _ frames: ArraySlice<Int16>, format: AVAudioFormat,
+        converter: AVAudioConverter, output: AVAudioFile, path: String
+    ) throws {
+        let count = frames.count / 2
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else {
+            throw ConverterError.encodeFailed("\(path): could not allocate input buffer")
+        }
+        buffer.frameLength = AVAudioFrameCount(count)
+        frames.withUnsafeBufferPointer { src in
+            buffer.int16ChannelData![0].update(from: src.baseAddress!, count: frames.count)
+        }
+        try encodeChunk(buffer, isLast: false, converter: converter, output: output, path: path)
+    }
+
+    // MARK: - PCM normalization (Build 20)
+
+    /// Normalizes decoded PCM to 44.1 kHz stereo int16 in code,
+    /// so AVAudioConverter never has to resample (see the Build
+    /// 20 note in convertFile). Linear interpolation: for the
+    /// exact integer ratios in the wild (22050->44100 is 2x,
+    /// 11025->44100 is 4x) this is exact; for other ratios it is
+    /// a straight-line approximation between adjacent samples,
+    /// which is fine for game audio. Mono input is duplicated to
+    /// both channels. Streaming: feed decoded chunks in order;
+    /// the tail frame is carried over so interpolation is
+    /// continuous across chunks. Verified on the VM against real
+    /// decoder output (see /tmp/vorbis-test/test_resampler.py):
+    /// 22050 mono and 11025 stereo sines keep their pitch and
+    /// amplitude, and chunked feeding matches whole-file feeding.
+    private struct PcmNormalizer {
+        let inRate: Int
+        let inChannels: Int
+        private var pending: [Int16] = []
+        private var pendingFrames = 0
+        private var srcPos: Double = 0
+
+        init(inRate: Int, inChannels: Int) {
+            self.inRate = inRate
+            self.inChannels = inChannels
+        }
+
+        /// Feed `frames` of interleaved int16 PCM (native rate /
+        /// channels); appends normalized 44.1 kHz stereo frames
+        /// (interleaved) to `out`. Call once more with `frames:
+        /// 0, isLast: true` at end of stream to flush the tail.
+        mutating func feed(_ input: ArraySlice<Int16>, frames: Int, isLast: Bool, into out: inout [Int16]) {
+            if frames > 0 {
+                pending.append(contentsOf: input)
+                pendingFrames += frames
+            }
+            let ratio = Double(inRate) / 44_100.0
+            // Generate while two input frames are available to
+            // interpolate between.
+            while srcPos + 1.0 < Double(pendingFrames) {
+                appendFrame(at: srcPos, into: &out)
+                srcPos += ratio
+            }
+            // Drop fully consumed input frames, keeping the
+            // fractional position.
+            let consumed = Int(srcPos)
+            if consumed > 0 {
+                pending.removeFirst(consumed * inChannels)
+                pendingFrames -= consumed
+                srcPos -= Double(consumed)
+            }
+            if isLast {
+                // Emit the tail up to the last input frame,
+                // holding the final sample (there is no next
+                // frame to interpolate to).
+                while srcPos < Double(pendingFrames) {
+                    appendFrameClamped(at: srcPos, into: &out)
+                    srcPos += ratio
+                }
+                pending.removeAll()
+                pendingFrames = 0
+                srcPos = 0
+            }
+        }
+
+        private func appendFrame(at pos: Double, into out: inout [Int16]) {
+            let i = Int(pos)
+            let frac = Float(pos - Double(i))
+            for ch in 0..<2 {
+                let srcCh = ch < inChannels ? ch : inChannels - 1
+                let a = Int(pending[i * inChannels + srcCh])
+                let b = Int(pending[(i + 1) * inChannels + srcCh])
+                out.append(Int16(clamping: a + Int(Float(b - a) * frac)))
+            }
+        }
+
+        private func appendFrameClamped(at pos: Double, into out: inout [Int16]) {
+            let i = min(Int(pos), pendingFrames - 1)
+            let j = min(i + 1, pendingFrames - 1)
+            let frac = Float(pos - Double(i))
+            for ch in 0..<2 {
+                let srcCh = ch < inChannels ? ch : inChannels - 1
+                let a = Int(pending[i * inChannels + srcCh])
+                let b = Int(pending[j * inChannels + srcCh])
+                out.append(Int16(clamping: a + Int(Float(b - a) * frac)))
+            }
+        }
+    }
+
+    // MARK: - Non-Vorbis fallback (Build 20)
+
+    /// What AVFoundation read from a file that is not Vorbis:
+    /// interleaved int16 PCM plus its native rate/channels.
+    private struct AVFoundationPCM {
+        var samples: [Int16]
+        var frames: Int
+        var rate: Int
+        var channels: Int
+    }
+
+    /// Try to read `url` with AVFoundation (MP3/AAC/WAV/CAF…).
+    /// Throws a ConverterError on any failure. Logs what the
+    /// file actually is when it opens, so the next log says
+    /// what those mislabeled files were.
+    private static func readViaAVFoundation(url: URL, name: String, info: inout DecodedInfo) throws -> AVFoundationPCM {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)) else {
+            throw ConverterError.decodeFailed("AVFoundation could not allocate read buffer")
+        }
+        try file.read(into: buffer)
+        let frames = Int(buffer.frameLength)
+        guard frames > 0 else {
+            throw ConverterError.decodeFailed("AVFoundation file has no audio frames")
+        }
+        let rate = Int(format.sampleRate)
+        let channels = Int(format.channelCount)
+        info.sampleRate = rate
+        info.channels = channels
+        DebugLog.log("audio convert: \(name) is not Vorbis — AVFoundation reads it as \(fourCC(file.fileFormat.formatID)), \(rate) Hz, \(channels)ch, \(frames) frames")
+        var samples = [Int16](repeating: 0, count: frames * channels)
+        switch format.commonFormat {
+        case .pcmFormatFloat32:
+            guard let ch = buffer.floatChannelData else {
+                throw ConverterError.decodeFailed("AVFoundation float buffer has no channel data")
+            }
+            if format.isInterleaved {
+                for i in 0..<(frames * channels) {
+                    samples[i] = Int16(clamping: Int((ch[0][i] * 32767).rounded()))
+                }
+            } else {
+                for f in 0..<frames {
+                    for c in 0..<channels {
+                        samples[f * channels + c] = Int16(clamping: Int((ch[c][f] * 32767).rounded()))
+                    }
+                }
+            }
+        case .pcmFormatInt16:
+            guard let ch = buffer.int16ChannelData else {
+                throw ConverterError.decodeFailed("AVFoundation int16 buffer has no channel data")
+            }
+            if format.isInterleaved {
+                samples = Array(UnsafeBufferPointer(start: ch[0], count: frames * channels))
+            } else {
+                for f in 0..<frames {
+                    for c in 0..<channels {
+                        samples[f * channels + c] = ch[c][f]
+                    }
+                }
+            }
+        case .pcmFormatInt32:
+            guard let ch = buffer.int32ChannelData else {
+                throw ConverterError.decodeFailed("AVFoundation int32 buffer has no channel data")
+            }
+            if format.isInterleaved {
+                for i in 0..<(frames * channels) {
+                    samples[i] = Int16(clamping: Int(ch[0][i] >> 16))
+                }
+            } else {
+                for f in 0..<frames {
+                    for c in 0..<channels {
+                        samples[f * channels + c] = Int16(clamping: Int(ch[c][f] >> 16))
+                    }
+                }
+            }
+        default:
+            throw ConverterError.decodeFailed("AVFoundation PCM format \(format.commonFormat) is not supported")
+        }
+        return AVFoundationPCM(samples: samples, frames: frames, rate: rate, channels: channels)
+    }
+
+    /// "mp3", "aac", "WAVE" — the 4-char code of an
+    /// AudioFormatID, for the log.
+    private static func fourCC(_ id: UInt32) -> String {
+        let bytes: [UInt8] = [
+            UInt8((id >> 24) & 0xFF), UInt8((id >> 16) & 0xFF),
+            UInt8((id >> 8) & 0xFF), UInt8(id & 0xFF),
+        ]
+        return String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? String(format: "%08x", id)
     }
 
     // MARK: - Helpers
