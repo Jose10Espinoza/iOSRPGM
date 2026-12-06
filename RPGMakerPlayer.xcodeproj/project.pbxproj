@@ -194,6 +194,7 @@
 		BE4814E3432A745EF99BCAEB /* setup_8.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_8.h; sourceTree = "<group>"; };
 		33A22BF3A2A24CDD49931E5A /* setup_X.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_X.h; sourceTree = "<group>"; };
 		7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RPGMakerPlayer-Bridging-Header.h; sourceTree = "<group>"; };
+		55A207D1DCDB9599844B5C58 /* crctable.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/crctable.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -294,6 +295,7 @@
 				AE2169C2A4804FD757F1E8F7 /* os_types.h */,
 				F0D3829A11AA88FCBBB4FC2D /* bitwise.c */,
 				7B5ECDD953FB44FEAA9E3270 /* framing.c */,
+			55A207D1DCDB9599844B5C58 /* crctable.h */,
 			);
 			path = libogg-1.3.5;
 			sourceTree = "<group>";
