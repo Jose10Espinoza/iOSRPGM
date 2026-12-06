@@ -62,7 +62,6 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("iOSRPGM")
-            .searchable(text: $searchText, prompt: "Search games")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -218,6 +217,7 @@ struct LibraryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 addGameButton
+                searchField
 
                 if let game = continuePlayingGame {
                     continuePlayingRow(game)
@@ -241,6 +241,28 @@ struct LibraryView: View {
             .padding(16)
         }
         .background(themeBackground)
+    }
+
+    /// Build 17: the search field lives in the scroll content,
+    /// right under Add Game — `.searchable` put it at the bottom
+    /// of the screen on this phone, so it is not used here.
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search games", text: $searchText)
+                .autocorrectionDisabled(true)
+                .textInputAutocapitalization(.never)
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var addGameButton: some View {
@@ -269,7 +291,7 @@ struct LibraryView: View {
             Button { selectedGame = game } label: {
                 HStack(spacing: 12) {
                     CoverImage(game: game)
-                        .frame(width: 96, height: 60)
+                        .frame(width: 96, height: 72)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(game.title)
@@ -288,6 +310,7 @@ struct LibraryView: View {
                 .padding(10)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
             }
+            .buttonStyle(.plain)
         }
     }
 
@@ -296,7 +319,6 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 8) {
                 CoverImage(game: game)
                     .frame(maxWidth: .infinity)
-                    .aspectRatio(16 / 10, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 Text(game.title)
                     .font(.subheadline.weight(.semibold))
@@ -316,6 +338,11 @@ struct LibraryView: View {
                 }
             }
         }
+        // Plain style: the default button style tints the whole
+        // label with the accent color, which turned the game title
+        // blue. With .plain the label renders its own colors
+        // (white title, secondary play time).
+        .buttonStyle(.plain)
         .contextMenu {
             Button {
                 optionsGame = game
@@ -334,6 +361,11 @@ struct LibraryView: View {
 
     private var listContent: some View {
         List {
+            Section {
+                searchField
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
             Section {
                 addGameButton
                     .listRowBackground(Color.clear)
@@ -356,6 +388,7 @@ struct LibraryView: View {
                                 .foregroundStyle(accentPurple)
                         }
                     }
+                    .buttonStyle(.plain)
                 }
             }
             Section {
@@ -381,6 +414,7 @@ struct LibraryView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .buttonStyle(.plain)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
                             gamePendingDelete = game
@@ -625,6 +659,17 @@ struct LibraryView: View {
 /// in each), else a plain purple placeholder with the game's
 /// initials. Never crashes on a missing image; loads off the main
 /// thread and caches, so scrolling the grid stays smooth.
+///
+/// Build 17: the whole image is always shown, never cropped.
+/// The old version used scaledToFill with no fixed frame, so a
+/// full-screen title image blew up to a zoomed-in slice ("NTIN")
+/// and the card grew to fill the screen. Now the image is
+/// scaledToFit inside a fixed 4:3 frame (the game's title images
+/// are 4:3) on a dark backdrop, so it letterboxes instead of
+/// cropping — and the frame's height is always derived from its
+/// width, so a card can never grow unbounded. Large images are
+/// also downsampled on load (max 1024px) so a huge source file
+/// cannot push the layout around.
 private struct CoverImage: View {
     let game: GameInfo
 
@@ -633,23 +678,24 @@ private struct CoverImage: View {
     private static var cache = NSCache<NSString, UIImage>()
 
     var body: some View {
-        Group {
+        ZStack {
+            // Dark backdrop behind the letterboxed image.
+            Color(red: 0.12, green: 0.09, blue: 0.22)
             if let image {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFill()
+                    .scaledToFit()
             } else {
-                ZStack {
-                    LinearGradient(
-                        colors: [Color(red: 0.45, green: 0.28, blue: 0.9), Color(red: 0.2, green: 0.12, blue: 0.45)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    )
-                    Text(initials)
-                        .font(.title.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.9))
-                }
+                LinearGradient(
+                    colors: [Color(red: 0.45, green: 0.28, blue: 0.9), Color(red: 0.2, green: 0.12, blue: 0.45)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+                Text(initials)
+                    .font(.title.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.9))
             }
         }
+        .aspectRatio(4 / 3, contentMode: .fit)
         .onAppear { load() }
     }
 
@@ -670,8 +716,24 @@ private struct CoverImage: View {
         DispatchQueue.global(qos: .userInitiated).async {
             guard let url = coverURL(in: root),
                   let loaded = UIImage(contentsOfFile: url.path) else { return }
-            Self.cache.setObject(loaded, forKey: key)
-            DispatchQueue.main.async { image = loaded }
+            let thumb = downsampled(loaded, maxDimension: 1024)
+            Self.cache.setObject(thumb, forKey: key)
+            DispatchQueue.main.async { image = thumb }
+        }
+    }
+
+    /// Shrink a large image to a thumbnail-sized one so the layout
+    /// only ever sees a bounded image. Small images pass through
+    /// untouched.
+    private func downsampled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxDimension else { return image }
+        let scale = maxDimension / longest
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
         }
     }
 

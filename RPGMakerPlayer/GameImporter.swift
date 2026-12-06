@@ -98,42 +98,19 @@ enum GameImporter {
 
     /// Convert the game's .ogg audio to .m4a when the setting is
     /// on (default). Never fails the import: the converter logs
-    /// per-file failures and returns them; the summary line here
-    /// is the only log for the whole pass. Runs on the game root
-    /// in place — in importArchive that's the staging folder
-    /// (moved into the library right after), in importFolder the
-    /// source folder (copied into the library right after, so the
-    /// .m4a files travel with it).
+    /// per-file failures and its own summary line (with the
+    /// decode/encode/read breakdown) and returns the failures.
+    /// Runs on the game root in place — in importArchive that's
+    /// the staging folder (moved into the library right after), in
+    /// importFolder the source folder (copied into the library
+    /// right after, so the .m4a files travel with it).
     private static func convertAudioIfEnabled(in gameRoot: URL, progress: AudioConverter.ImportProgress?) async {
         guard AppSettings.shared.convertOggAtImport else {
             DebugLog.log("audio conversion skipped (setting off)")
             return
         }
-        let pending = oggFilesPendingConversion(in: gameRoot)
-        let failed = await AudioConverter.convertGameAudio(
+        _ = await AudioConverter.convertGameAudio(
             gameRoot: gameRoot, progress: progress ?? { _, _, _, _ in })
-        let converted = max(0, pending - failed.count)
-        DebugLog.log("audio conversion: \(converted) converted, \(failed.count) failed")
-    }
-
-    /// How many .ogg files under gameRoot/audio still lack a
-    /// sibling .m4a — counted before converting, so the summary
-    /// line can say how many actually converted (the converter
-    /// itself only returns the failures).
-    private static func oggFilesPendingConversion(in gameRoot: URL) -> Int {
-        let fm = FileManager.default
-        let audioDir = gameRoot.appendingPathComponent("audio")
-        guard let enumerator = fm.enumerator(
-            at: audioDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-        ) else { return 0 }
-        var count = 0
-        for case let url as URL in enumerator {
-            if url.pathExtension.lowercased() == "ogg",
-               !fm.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("m4a").path) {
-                count += 1
-            }
-        }
-        return count
     }
 
     // MARK: - Layout detection
