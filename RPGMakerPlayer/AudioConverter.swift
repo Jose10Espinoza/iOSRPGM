@@ -115,7 +115,7 @@ enum AudioConverter {
                             let readStart = ContinuousClock.now
                             let oggData = try Data(contentsOf: oggURL)
                             let decodeStart = ContinuousClock.now
-                            result.readMs += readStart.distance(to: decodeStart) / .milliseconds(1)
+                            result.readMs += readStart.duration(to: decodeStart) / .milliseconds(1)
                             let timing = try convertFile(oggData: oggData, destination: m4aURL, lane: &state)
                             result.decodeMs += timing.decodeMs
                             result.encodeMs += timing.encodeMs
@@ -169,7 +169,7 @@ enum AudioConverter {
         let readFailures = laneResults.reduce(0) { $0 + $1.readFailures }
         let decodeMs = laneResults.reduce(0.0) { $0 + $1.decodeMs }
         let encodeMs = laneResults.reduce(0.0) { $0 + $1.encodeMs }
-        let wallSeconds = startedAt.distance(to: ContinuousClock.now) / .seconds(1)
+        let wallSeconds = startedAt.duration(to: ContinuousClock.now) / .seconds(1)
         let rate = wallSeconds > 0 ? Double(total) / wallSeconds : 0
         DebugLog.log(
             "audio conversion: \(converted) converted, \(failed.count) failed, \(skipped) skipped in \(formatDuration(wallSeconds)) (\(String(format: "%.1f", rate)) files/s) — decode: \(Int(decodeMs)) ms, encode: \(Int(encodeMs)) ms, read: \(Int(laneResults.reduce(0.0) { $0 + $1.readMs })) ms, decode failures: \(decodeFailures), encode failures: \(encodeFailures), read failures: \(readFailures)")
@@ -257,7 +257,7 @@ enum AudioConverter {
             } catch {
                 throw ConverterError.decodeFailed(error.localizedDescription)
             }
-            decodeMs += decodeStart.distance(to: ContinuousClock.now) / .milliseconds(1)
+            decodeMs += decodeStart.duration(to: ContinuousClock.now) / .milliseconds(1)
             if framesRead == 0 { eof = true }
 
             let encodeStart = ContinuousClock.now
@@ -286,7 +286,7 @@ enum AudioConverter {
             } catch {
                 throw ConverterError.encodeFailed(error.localizedDescription)
             }
-            encodeMs += encodeStart.distance(to: ContinuousClock.now) / .milliseconds(1)
+            encodeMs += encodeStart.duration(to: ContinuousClock.now) / .milliseconds(1)
         }
         return FileTiming(decodeMs: decodeMs, encodeMs: encodeMs)
     }
@@ -439,7 +439,7 @@ private actor ConversionReporter {
     /// (the early rate is too noisy to show) or nothing is left.
     private func detail() -> String {
         guard done >= 5, total > 0, done < total else { return "" }
-        let elapsed = startedAt.distance(to: ContinuousClock.now) / .seconds(1)
+        let elapsed = startedAt.duration(to: ContinuousClock.now) / .seconds(1)
         guard elapsed > 0 else { return "" }
         let rate = Double(done) / elapsed
         guard rate > 0 else { return "" }
