@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 
 /// Converts a game's .ogg audio to .m4a at import time.
@@ -61,6 +62,28 @@ import Foundation
 /// whole-file feeding). Files that are not Vorbis at all are
 /// retried through AVFoundation, which reads MP3/AAC/WAV/CAF
 /// natively.
+///
+/// Build 21: build 20 fixed only 4 of the 184 (2001 converted,
+/// 180 failed). The 178 encode failures still fail at the
+/// CONVERTER with `OSStatus error -1` — still all 22050 Hz mono
+/// (one 11025 Hz stereo) — even though the converter is now fed
+/// normalized 44.1 kHz stereo PCM. So the resampler was not the
+/// (only) cause. The converter here only converts int16 PCM to
+/// the file's float32 processing format (the AAC encoding itself
+/// happens inside AVAudioFile.write), so a -1 from it means the
+/// convert CALL is wrong, not the audio. Two contract violations
+/// in the old input block are the suspects: it ignored the
+/// `inNumberFrames` the converter asks for, and the end-of-stream
+/// flush returned nil while claiming .haveData. The block now
+/// honors both. The ALAC fallback also only ran when file
+/// creation failed — never when convert failed — so it now runs
+/// as a retry, and AVAssetWriter (the standard iOS AAC encoder,
+/// no input-block protocol at all) is the last resort for files
+/// both converter paths reject. Each failure now logs the
+/// converter's input/output formats and the input buffer size,
+/// so the next log can say exactly what the converter was given.
+/// The 2 decode failures are settled (not Vorbis AND AVFoundation
+/// rejects them — corrupt or not audio) and are left alone.
 enum AudioConverter {
     /// (phase, file, done, total, detail) — detail is the live
     /// rate + ETA ("12.3 files/s · ~4 min left"), empty until
@@ -141,9 +164,15 @@ enum AudioConverter {
                             let oggData = try Data(contentsOf: oggURL)
                             let decodeStart = ContinuousClock.now
                             result.readMs += readStart.duration(to: decodeStart) / .milliseconds(1)
-                            let timing = try convertFile(oggData: oggData, oggURL: oggURL, destination: m4aURL, name: oggURL.lastPathComponent, lane: &state, info: &info)
+                            let timing = try await convertFile(oggData: oggData, oggURL: oggURL, destination: m4aURL, name: oggURL.lastPathComponent, lane: &state, info: &info)
                             result.decodeMs += timing.decodeMs
                             result.encodeMs += timing.encodeMs
+                            // Which strategy won — for the summary
+                            // line, so we know whether the converter
+                            // or the AVAssetWriter fallback did the
+                            // work (build 21).
+                            if timing.strategy == .alacConverter { result.recoveredViaAlac += 1 }
+                            else if timing.strategy == .assetWriter { result.recoveredViaAssetWriter += 1 }
                             result.converted += 1
                             await reporter.fileDone(name: oggURL.lastPathComponent, skipped: false)
                         } catch {
@@ -197,10 +226,12 @@ enum AudioConverter {
         let readFailures = laneResults.reduce(0) { $0 + $1.readFailures }
         let decodeMs = laneResults.reduce(0.0) { $0 + $1.decodeMs }
         let encodeMs = laneResults.reduce(0.0) { $0 + $1.encodeMs }
+        let recoveredViaAlac = laneResults.reduce(0) { $0 + $1.recoveredViaAlac }
+        let recoveredViaAssetWriter = laneResults.reduce(0) { $0 + $1.recoveredViaAssetWriter }
         let wallSeconds = startedAt.duration(to: ContinuousClock.now) / .seconds(1)
         let rate = wallSeconds > 0 ? Double(total) / wallSeconds : 0
         DebugLog.log(
-            "audio conversion: \(converted) converted, \(failed.count) failed, \(skipped) skipped in \(formatDuration(wallSeconds)) (\(String(format: "%.1f", rate)) files/s) — decode: \(Int(decodeMs)) ms, encode: \(Int(encodeMs)) ms, read: \(Int(laneResults.reduce(0.0) { $0 + $1.readMs })) ms, decode failures: \(decodeFailures), encode failures: \(encodeFailures), read failures: \(readFailures)")
+            "audio conversion: \(converted) converted, \(failed.count) failed, \(skipped) skipped in \(formatDuration(wallSeconds)) (\(String(format: "%.1f", rate)) files/s) — decode: \(Int(decodeMs)) ms, encode: \(Int(encodeMs)) ms, read: \(Int(laneResults.reduce(0.0) { $0 + $1.readMs })) ms, decode failures: \(decodeFailures), encode failures: \(encodeFailures), read failures: \(readFailures), recovered via ALAC: \(recoveredViaAlac), via AVAssetWriter: \(recoveredViaAssetWriter)")
         if !decodeFailedNames.isEmpty {
             DebugLog.log("audio conversion: decode failed files: \(decodeFailedNames.joined(separator: ", "))")
         }
@@ -277,43 +308,99 @@ enum AudioConverter {
     /// stereo — the exact path the 1,997 converted files took.
     /// Encode failures now also say which path (AAC/ALAC) and
     /// which call (convert/write) failed.
-    private static func convertFile(oggData: Data, oggURL: URL, destination: URL, name: String, lane: inout LaneState, info: inout DecodedInfo) throws -> FileTiming {
+    ///
+    /// Decode `oggData` and encode it to `destination`, trying
+    /// three encode strategies in order and returning the first
+    /// that works: AAC via AVAudioConverter, ALAC via
+    /// AVAudioConverter, then AVAssetWriter. Each strategy
+    /// re-decodes from scratch (the decode is cheap and
+    /// deterministic), so a failed attempt leaves nothing
+    /// behind. Throws a ConverterError naming every failed
+    /// strategy if all three fail. `info` is filled in as the
+    /// conversion proceeds, so a failure can still report the
+    /// decoded rate/channels/frames.
+    ///
+    /// Build 21 — why three strategies: the 178 files that
+    /// failed in build 20 all fail at the converter's convert
+    /// call with OSStatus -1 even after normalization, and the
+    /// ALAC fallback never ran for them (it only triggered on
+    /// file-creation failure). So the converter path is tried
+    /// with a contract-correct input block, then retried as
+    /// ALAC, then retried through AVAssetWriter, which has no
+    /// input-block protocol at all.
+    private static func convertFile(oggData: Data, oggURL: URL, destination: URL, name: String, lane: inout LaneState, info: inout DecodedInfo) async throws -> FileTiming {
+        // Open the source once: native rate/channels plus a
+        // factory that makes a FRESH chunk reader per attempt.
+        // A Vorbis decoder handle is single-use (it cannot be
+        // rewound), so each strategy re-opens it from oggData.
+        let source: PCMSource
         if let decoder = NativeOggDecoder(data: oggData) {
-            return try convertPCM(
-                rate: decoder.sampleRate, channels: decoder.channels,
-                destination: destination, name: name, lane: &lane, info: &info
-            ) { buffer, maxFrames in
-                try decoder.read(into: buffer, maxFrames: maxFrames)
-            }
-        }
-        // Not an Ogg Vorbis stream. Some games ship audio in
-        // another format mislabeled .ogg — AVFoundation reads
-        // MP3/AAC/WAV/CAF natively, so try it before giving up.
-        // (The runtime WASM shim cannot play these either: it
-        // uses the same Vorbis decoder.)
-        let pcm: AVFoundationPCM
-        do {
-            pcm = try readViaAVFoundation(url: oggURL, name: name, info: &info)
-        } catch let error as ConverterError {
-            throw error
-        } catch {
-            throw ConverterError.decodeFailed("not a valid Ogg Vorbis stream; AVFoundation also rejects it: \(error.localizedDescription)")
-        }
-        var offset = 0
-        let totalFrames = pcm.frames
-        return try convertPCM(
-            rate: pcm.rate, channels: pcm.channels,
-            destination: destination, name: name, lane: &lane, info: &info
-        ) { buffer, maxFrames in
-            let n = min(maxFrames, totalFrames - offset)
-            if n > 0 {
-                pcm.samples.withUnsafeBufferPointer { src in
-                    buffer.update(from: src.baseAddress! + offset * pcm.channels, count: n * pcm.channels)
+            let rate = decoder.sampleRate
+            let channels = decoder.channels
+            info.sampleRate = rate
+            info.channels = channels
+            source = PCMSource(rate: rate, channels: channels) {
+                guard let fresh = NativeOggDecoder(data: oggData) else {
+                    throw ConverterError.decodeFailed("could not reopen ogg decoder")
                 }
-                offset += n
+                return { buffer, maxFrames in try fresh.read(into: buffer, maxFrames: maxFrames) }
             }
-            return n
+        } else {
+            // Not an Ogg Vorbis stream. Some games ship audio in
+            // another format mislabeled .ogg — AVFoundation reads
+            // MP3/AAC/WAV/CAF natively, so try it before giving up.
+            // (The runtime WASM shim cannot play these either: it
+            // uses the same Vorbis decoder.)
+            let pcm: AVFoundationPCM
+            do {
+                pcm = try readViaAVFoundation(url: oggURL, name: name, info: &info)
+            } catch let error as ConverterError {
+                throw error
+            } catch {
+                throw ConverterError.decodeFailed("not a valid Ogg Vorbis stream; AVFoundation also rejects it: \(error.localizedDescription)")
+            }
+            let samples = pcm.samples
+            let totalFrames = pcm.frames
+            source = PCMSource(rate: pcm.rate, channels: pcm.channels) {
+                var offset = 0
+                return { buffer, maxFrames in
+                    let n = min(maxFrames, totalFrames - offset)
+                    if n > 0 {
+                        samples.withUnsafeBufferPointer { src in
+                            buffer.update(from: src.baseAddress! + offset * pcm.channels, count: n * pcm.channels)
+                        }
+                        offset += n
+                    }
+                    return n
+                }
+            }
         }
+
+        var failures: [String] = []
+        for strategy in [EncodeStrategy.aacConverter, .alacConverter, .assetWriter] {
+            // A failed attempt must not leave a partial .m4a
+            // behind for the next attempt (or the server) to
+            // mistake for a good conversion.
+            try? FileManager.default.removeItem(at: destination)
+            do {
+                switch strategy {
+                case .aacConverter, .alacConverter:
+                    let reader = try source.makeReader()
+                    return try convertPCM(
+                        rate: source.rate, channels: source.channels,
+                        destination: destination, name: name, lane: &lane, info: &info,
+                        strategy: strategy, nextChunk: reader)
+                case .assetWriter:
+                    return try await convertViaAssetWriter(
+                        rate: source.rate, channels: source.channels,
+                        destination: destination, name: name, lane: &lane, info: &info,
+                        makeReader: source.makeReader)
+                }
+            } catch {
+                failures.append("\(strategy.rawValue): \(error.localizedDescription)")
+            }
+        }
+        throw ConverterError.encodeFailed("all encode strategies failed (\(failures.joined(separator: "; ")))")
     }
 
     /// Encode PCM from `nextChunk` to `destination`. `nextChunk`
@@ -323,10 +410,15 @@ enum AudioConverter {
     /// naming the decode step on failure. The PCM is normalized
     /// to 44.1 kHz stereo in code (see PcmNormalizer) before it
     /// reaches the encoder, so the converter never resamples.
+    /// `strategy` picks the output codec (AAC or ALAC, both in
+    /// the same .m4a container); the strategy loop in convertFile
+    /// retries with the next one when this one fails (build 21 —
+    /// the old code only fell back to ALAC when file creation
+    /// failed, never when convert failed).
     private static func convertPCM(
         rate: Int, channels: Int, destination: URL, name: String,
         lane: inout LaneState, info: inout DecodedInfo,
-        nextChunk: (UnsafeMutablePointer<Int16>, Int) throws -> Int
+        strategy: EncodeStrategy, nextChunk: ChunkReader
     ) throws -> FileTiming {
         info.sampleRate = rate
         info.channels = channels
@@ -348,33 +440,35 @@ enum AudioConverter {
         }
         let needsNormalize = !(rate == 44_100 && channels == 2)
         let encodeFormat = needsNormalize ? normalizedFormat : inFormat
-        // Fixed output: 44.1 kHz stereo AAC. If even that is
-        // rejected, fall back to Apple Lossless in the same .m4a
-        // container — ALAC accepts any rate / channel count and
-        // plays natively on iOS.
-        let aacSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 44_100,
-            AVNumberOfChannelsKey: 2,
-            AVEncoderBitRateKey: 128_000,
-        ]
-        let output: AVAudioFile
-        var path = "AAC"
-        do {
-            output = try AVAudioFile(forWriting: destination, settings: aacSettings)
-        } catch let aacError {
-            let alacSettings: [String: Any] = [
+        // Fixed output: 44.1 kHz stereo, in the codec this
+        // strategy names. ALAC accepts any rate / channel count
+        // and plays natively on iOS, so it is the retry when AAC
+        // convert fails (build 21).
+        let path = strategy.rawValue
+        let settings: [String: Any]
+        switch strategy {
+        case .aacConverter:
+            settings = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 2,
+                AVEncoderBitRateKey: 128_000,
+            ]
+        case .alacConverter:
+            settings = [
                 AVFormatIDKey: kAudioFormatAppleLossless,
                 AVSampleRateKey: 44_100,
                 AVNumberOfChannelsKey: 2,
             ]
-            do {
-                output = try AVAudioFile(forWriting: destination, settings: alacSettings)
-                path = "ALAC"
-                DebugLog.log("audio convert: \(name) fell back to ALAC (AAC output rejected: \(aacError.localizedDescription))")
-            } catch {
-                throw ConverterError.encodeFailed("could not create output file (AAC: \(aacError.localizedDescription); ALAC: \(error.localizedDescription))")
-            }
+        case .assetWriter:
+            // convertPCM never runs the asset-writer strategy.
+            throw ConverterError.encodeFailed("internal error: asset-writer strategy in convertPCM")
+        }
+        let output: AVAudioFile
+        do {
+            output = try AVAudioFile(forWriting: destination, settings: settings)
+        } catch {
+            throw ConverterError.encodeFailed("could not create output file (\(path): \(error.localizedDescription))")
         }
         // A fresh converter per file (see the Build 19 note).
         // Its input is the normalized format, so it never
@@ -520,7 +614,7 @@ enum AudioConverter {
             }
             encodeMs += encodeStart.duration(to: ContinuousClock.now) / .milliseconds(1)
         }
-        return FileTiming(decodeMs: decodeMs, encodeMs: encodeMs)
+        return FileTiming(decodeMs: decodeMs, encodeMs: encodeMs, strategy: strategy)
     }
 
     /// Feed one input buffer (or nil for the end-of-stream flush)
@@ -528,38 +622,80 @@ enum AudioConverter {
     /// .m4a. Loops while the converter reports .haveData — it has
     /// more output from this input. .inputRanDry / .endOfStream
     /// mean this input buffer is done.
+    ///
+    /// Build 21 — the input block honors the converter's
+    /// contract, which the old block violated twice: it ignored
+    /// the `inNumberFrames` the converter asks for (the block
+    /// must never hand it more frames than that — the converter
+    /// consumes the buffer in slices and is re-invoked for the
+    /// rest), and the end-of-stream flush returned nil while
+    /// claiming .haveData (returning nil must mean .noDataNow or
+    /// .endOfStream). The converter answers some of these with
+    /// OSStatus -1, which is exactly the error the 178 files
+    /// hit in build 20. On failure the message now also carries
+    /// the converter's input/output formats and the input buffer
+    /// size, so the next log can say what the converter was
+    /// actually given.
     private static func encodeChunk(
         _ inBuffer: AVAudioPCMBuffer?, isLast: Bool,
         converter: AVAudioConverter, output: AVAudioFile, path: String
     ) throws {
         let outFormat = converter.outputFormat
+        let inFormat = converter.inputFormat
         // Output capacity: same frame count scaled by the rate
         // ratio, plus headroom for the encoder's internal
         // buffering (AAC frames are 1024 samples). The nil-input
         // flush needs only the headroom.
         let inFrames = inBuffer.map { Double($0.frameLength) } ?? 0
         let outCapacity = AVAudioFrameCount(
-            ceil(inFrames * outFormat.sampleRate / converter.inputFormat.sampleRate)
+            ceil(inFrames * outFormat.sampleRate / inFormat.sampleRate)
         ) + 2048
-        var supplied = false
+        // Frames of inBuffer already handed to the converter,
+        // across every block invocation in this call.
+        var handedOut: AVAudioFrameCount = 0
         var status: AVAudioConverterOutputStatus = .endOfStream
         repeat {
             guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: outCapacity) else {
                 throw ConverterError.encodeFailed("could not allocate output buffer")
             }
             var error: NSError?
-            status = converter.convert(to: outBuffer, error: &error) { _, outStatus in
-                if supplied {
+            status = converter.convert(to: outBuffer, error: &error) { inNumberFrames, outStatus in
+                guard let inBuffer else {
+                    // Flush call: there is no input buffer —
+                    // end the stream here. Never claim .haveData
+                    // while returning nil.
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+                let remaining = inBuffer.frameLength - handedOut
+                guard remaining > 0 else {
                     outStatus.pointee = isLast ? .endOfStream : .noDataNow
                     return nil
                 }
-                supplied = true
+                let take = min(remaining, inNumberFrames)
+                guard take > 0 else {
+                    // The converter asked for nothing right now.
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                // Hand it at most what it asked for: a fresh
+                // buffer holding the next `take` frames.
+                guard let slice = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: take) else {
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                slice.frameLength = take
+                copyPCM(from: inBuffer, offset: handedOut, count: take, into: slice)
+                handedOut += take
                 outStatus.pointee = .haveData
-                return inBuffer
+                return slice
             }
             if status == .error {
                 throw ConverterError.encodeFailed(
-                    "\(path) convert failed: \(error?.localizedDescription ?? "converter error")")
+                    "\(path) convert failed: \(error?.localizedDescription ?? "converter error")"
+                    + " (in \(describeFormat(inFormat)), out \(describeFormat(outFormat)),"
+                    + " input \(inBuffer.map { "\($0.frameLength)/\($0.frameCapacity) frames" } ?? "nil"),"
+                    + " handed out \(handedOut) frames)")
             }
             if outBuffer.frameLength > 0 {
                 do {
@@ -570,6 +706,34 @@ enum AudioConverter {
                 }
             }
         } while status == .haveData
+    }
+
+    /// Copy `count` frames of interleaved int16 PCM from `src`
+    /// (starting at frame `offset`) into `dst` (from frame 0).
+    /// Both buffers are interleaved int16 — the only format this
+    /// converter ever feeds the encoder (build 21, for the
+    /// input-block slicing in encodeChunk).
+    private static func copyPCM(from src: AVAudioPCMBuffer, offset: AVAudioFrameCount, count: AVAudioFrameCount, into dst: AVAudioPCMBuffer) {
+        guard let srcData = src.int16ChannelData, let dstData = dst.int16ChannelData else { return }
+        let channels = Int(src.format.channelCount)
+        dstData[0].update(
+            from: srcData[0].advanced(by: Int(offset) * channels),
+            count: Int(count) * channels)
+    }
+
+    /// "44100 Hz, 2ch, int16 interleaved" — for failure lines, so
+    /// the next log can say what the converter was actually
+    /// configured with (build 21).
+    private static func describeFormat(_ format: AVAudioFormat) -> String {
+        let common: String
+        switch format.commonFormat {
+        case .pcmFormatFloat32: common = "float32"
+        case .pcmFormatFloat64: common = "float64"
+        case .pcmFormatInt16: common = "int16"
+        case .pcmFormatInt32: common = "int32"
+        default: common = "\(format.commonFormat)"
+        }
+        return "\(Int(format.sampleRate)) Hz, \(format.channelCount)ch, \(common)\(format.isInterleaved ? " interleaved" : " non-interleaved")"
     }
 
     /// Encode `frames` of interleaved 44.1 kHz stereo int16
@@ -588,6 +752,190 @@ enum AudioConverter {
             buffer.int16ChannelData![0].update(from: src.baseAddress!, count: frames.count)
         }
         try encodeChunk(buffer, isLast: false, converter: converter, output: output, path: path)
+    }
+
+    // MARK: - AVAssetWriter fallback (Build 21)
+
+    /// Encode normalized PCM to `destination` with AVAssetWriter
+    /// — the last resort for files both AVAudioConverter paths
+    /// reject. AVAssetWriter is the standard iOS AAC encoder
+    /// (what recording apps use): it takes CMSampleBuffers of
+    /// PCM and handles AAC framing, priming, and the .m4a
+    /// container itself, so there is no converter input-block
+    /// protocol to get wrong. Streams decoded chunks through the
+    /// normalizer into 1-second sample buffers, so a long track
+    /// never sits in memory whole. Throws a ConverterError
+    /// naming the failing step.
+    private static func convertViaAssetWriter(
+        rate: Int, channels: Int, destination: URL, name: String,
+        lane: inout LaneState, info: inout DecodedInfo,
+        makeReader: () throws -> ChunkReader
+    ) async throws -> FileTiming {
+        let writer: AVAssetWriter
+        do {
+            writer = try AVAssetWriter(outputURL: destination, fileType: .m4a)
+        } catch {
+            throw ConverterError.encodeFailed("AVAssetWriter could not create output file: \(error.localizedDescription)")
+        }
+        let aacSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 44_100,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 128_000,
+        ]
+        let input = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
+        input.expectsMediaDataInRealTime = false
+        guard writer.canAdd(input) else {
+            throw ConverterError.encodeFailed("AVAssetWriter cannot add audio input")
+        }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw ConverterError.encodeFailed("AVAssetWriter could not start writing: \(writer.error?.localizedDescription ?? "unknown error")")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        // PCM format description for the sample buffers: 44.1 kHz
+        // stereo int16 interleaved (the normalized format).
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 44_100, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
+            mChannelsPerFrame: 2, mBitsPerChannel: 16, mReserved: 0)
+        var formatDesc: CMFormatDescription?
+        guard CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0, layout: nil,
+            magicCookieSize: 0, magicCookie: nil, extensions: nil,
+            formatDescriptionOut: &formatDesc) == noErr, let formatDesc else {
+            throw ConverterError.encodeFailed("AVAssetWriter could not create PCM format description")
+        }
+
+        let startedAt = ContinuousClock.now
+        let reader: ChunkReader
+        do {
+            reader = try makeReader()
+        } catch {
+            throw ConverterError.decodeFailed(error.localizedDescription)
+        }
+        let needsNormalize = !(rate == 44_100 && channels == 2)
+        var normalizer = PcmNormalizer(inRate: rate, inChannels: channels)
+        if lane.pcmScratch.count < chunkFrames * channels {
+            lane.pcmScratch = [Int16](repeating: 0, count: chunkFrames * channels)
+        }
+        // Normalized frames waiting to be appended (interleaved
+        // 44.1 kHz stereo). Drained in 1-second buffers so memory
+        // stays bounded on long tracks.
+        var pending: [Int16] = []
+        var pts = CMTime.zero
+        var totalFrames = 0
+        var decodeMs = 0.0
+        var eof = false
+        while !eof {
+            let decodeStart = ContinuousClock.now
+            let framesRead: Int
+            do {
+                framesRead = try lane.pcmScratch.withUnsafeMutableBufferPointer { ptr in
+                    guard let base = ptr.baseAddress else { return 0 }
+                    return try reader(base, chunkFrames)
+                }
+            } catch {
+                throw ConverterError.decodeFailed(error.localizedDescription)
+            }
+            decodeMs += decodeStart.duration(to: ContinuousClock.now) / .milliseconds(1)
+            if framesRead == 0 { eof = true }
+            totalFrames += framesRead
+            info.totalFrames = totalFrames
+            if needsNormalize {
+                if framesRead > 0 {
+                    normalizer.feed(
+                        lane.pcmScratch[0..<(framesRead * channels)],
+                        frames: framesRead, isLast: false, into: &pending)
+                }
+                if eof {
+                    normalizer.feed([], frames: 0, isLast: true, into: &pending)
+                }
+            } else if framesRead > 0 {
+                pending.append(contentsOf: lane.pcmScratch[0..<(framesRead * channels)])
+            }
+            while pending.count >= 44_100 * 2 {
+                let slice = Array(pending[0..<(44_100 * 2)])
+                try await appendSamples(slice, frames: 44_100, pts: pts, writer: writer, input: input, formatDesc: formatDesc)
+                pending.removeFirst(44_100 * 2)
+                pts = CMTimeAdd(pts, CMTime(value: 44_100, timescale: 44_100))
+            }
+            if eof, !pending.isEmpty {
+                let frames = pending.count / 2
+                try await appendSamples(pending, frames: frames, pts: pts, writer: writer, input: input, formatDesc: formatDesc)
+                pending.removeAll()
+            }
+        }
+        let encodeMs = startedAt.duration(to: ContinuousClock.now) / .milliseconds(1) - decodeMs
+
+        input.markAsFinished()
+        let completed: Bool = await withCheckedContinuation { continuation in
+            writer.finishWriting {
+                continuation.resume(returning: writer.status == .completed)
+            }
+        }
+        guard completed else {
+            throw ConverterError.encodeFailed("AVAssetWriter finish failed: \(writer.error?.localizedDescription ?? "unknown error")")
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 0 else {
+            throw ConverterError.encodeFailed("AVAssetWriter produced an empty file")
+        }
+        return FileTiming(decodeMs: decodeMs, encodeMs: encodeMs, strategy: .assetWriter)
+    }
+
+    /// Build one CMSampleBuffer from `frames` of interleaved
+    /// 44.1 kHz stereo int16 PCM starting at `pts` and append it
+    /// to the writer input, waiting briefly if the input is not
+    /// ready. Throws a ConverterError on any failure.
+    private static func appendSamples(
+        _ samples: [Int16], frames: Int, pts: CMTime,
+        writer: AVAssetWriter, input: AVAssetWriterInput, formatDesc: CMFormatDescription
+    ) async throws {
+        guard frames > 0 else { return }
+        var blockBuffer: CMBlockBuffer?
+        let byteCount = frames * 2 * 2  // frames * channels * bytesPerSample
+        let blockStatus = samples.withUnsafeBytes { ptr in
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: UnsafeMutableRawPointer(mutating: ptr.baseAddress!),
+                blockLength: byteCount,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil, offsetToData: 0, dataLength: byteCount,
+                flags: [], blockBufferOut: &blockBuffer)
+        }
+        guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else {
+            throw ConverterError.encodeFailed("AVAssetWriter could not create sample data buffer (status \(blockStatus))")
+        }
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: CMTimeValue(frames), timescale: 44_100),
+            presentationTimeStamp: pts,
+            decodeTimeStamp: .invalid)
+        var sampleBuffer: CMSampleBuffer?
+        let sbStatus = CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
+            makeDataReadyCallback: nil, refcon: nil, formatDescription: formatDesc,
+            sampleCount: CMItemCount(frames), sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &sampleBuffer)
+        guard sbStatus == noErr, let sampleBuffer else {
+            throw ConverterError.encodeFailed("AVAssetWriter could not create sample buffer (status \(sbStatus))")
+        }
+        // The writer input is not real-time, so it is almost
+        // always ready; wait briefly rather than dropping a
+        // buffer.
+        var waited = 0
+        while !input.isReadyForMoreMediaData, waited < 1000 {
+            try await Task.sleep(nanoseconds: 1_000_000)
+            waited += 1
+        }
+        guard input.isReadyForMoreMediaData else {
+            throw ConverterError.encodeFailed("AVAssetWriter input never became ready")
+        }
+        guard input.append(sampleBuffer) else {
+            throw ConverterError.encodeFailed("AVAssetWriter append failed: \(writer.error?.localizedDescription ?? "unknown error")")
+        }
     }
 
     // MARK: - PCM normalization (Build 20)
@@ -808,11 +1156,41 @@ private struct DecodedInfo {
         var readMs = 0.0
         var decodeMs = 0.0
         var encodeMs = 0.0
+        // Build 21: files the converter rejected but a later
+        // strategy saved (ALAC converter / AVAssetWriter).
+        var recoveredViaAlac = 0
+        var recoveredViaAssetWriter = 0
     }
 
     private struct FileTiming {
         var decodeMs: Double
         var encodeMs: Double
+        var strategy: EncodeStrategy
+    }
+
+    /// Which encoder produced a file — for the summary line, so
+    /// we know whether the converter or the AVAssetWriter
+    /// fallback did the work (build 21).
+    enum EncodeStrategy: String {
+        case aacConverter = "AAC"
+        case alacConverter = "ALAC"
+        case assetWriter = "AVAssetWriter"
+    }
+
+    /// A chunk reader: fills `buffer` with up to `maxFrames` of
+    /// interleaved int16 PCM and returns the frames read (0 at
+    /// end of stream); throws a ConverterError on failure.
+    typealias ChunkReader = (UnsafeMutablePointer<Int16>, Int) throws -> Int
+
+    /// A decoded-audio source: native rate/channels plus a
+    /// factory that makes a FRESH chunk reader per encode
+    /// attempt. A Vorbis decoder handle is single-use — it
+    /// cannot be rewound — so each retry re-opens it from the
+    /// .ogg data (build 21).
+    private struct PCMSource {
+        let rate: Int
+        let channels: Int
+        let makeReader: () throws -> ChunkReader
     }
 
     /// Per-lane reusable state: a scratch PCM buffer. (Build 19
