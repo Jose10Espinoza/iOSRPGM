@@ -8,8 +8,8 @@ import Foundation
 /// Why a library now: the custom inflate was written twice
 /// (in-memory, then streaming) and failed on real data both times.
 /// The last failure was COMPRESSION_STATUS_ERROR from our
-/// synthetic-zlib-header + COMPRESSION_STREAM_FINALIZE trick on the
-/// SAO β10 archive (9,325,370,630 bytes). ZIPFoundation is the
+/// synthetic-zlib-header + COMPRESSION_STREAM_FINALIZE trick on a
+/// large real-world archive (9,325,370,630 bytes). ZIPFoundation is the
 /// standard Swift ZIP library, built on Apple's libcompression, and
 /// handles Zip64, streaming extraction and CRC checking.
 ///

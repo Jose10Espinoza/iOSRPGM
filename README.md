@@ -35,7 +35,7 @@ lists it in the library, with an MV or MZ badge (detected from the
 game's own files: `js/rmmz_core.js` = MZ, `js/rpg_core.js` = MV).
 
 Large archives work: the extractor streams the ZIP (including
-Zip64 archives over 4 GB — SAO β10 is ~9.3 GB) instead of loading
+Zip64 archives over 4 GB (tested with a ~9.3 GB archive) instead of loading
 it into memory, and it reads the file in place rather than copying
 it first. A ~9 GB game takes several minutes to unpack — the
 spinner is normal, don't force-quit the app while it's importing.
@@ -378,7 +378,7 @@ the app actually changed.
   `.DS_Store` / symlinks, and rejects path traversal. No RAR/7z
   in v1. History: two custom inflates were written first
   (in-memory, then streaming) and both failed on real data — the
-  last one returned COMPRESSION_STATUS_ERROR on the SAO β10
+  last one returned COMPRESSION_STATUS_ERROR on a large real-world
   archive — so the custom code was deleted, not patched a third
   time.
 - `PlayerView.swift` — the full-screen `WKWebView` player. The
@@ -479,10 +479,9 @@ rpgmaker-player-ios/
 └── README.md
 ```
 
-## First test (SAO)
+## First test
 
-The game this was built for first: SAO – The Trap of Breath /
-Concealed Magic β10. Import its ZIP, tap it, and check in order:
+To test with a game: import its ZIP, tap it, and check in order:
 
 1. The title screen appears (proves `index.html` + data files load).
 2. A new game starts and the opening map renders.
