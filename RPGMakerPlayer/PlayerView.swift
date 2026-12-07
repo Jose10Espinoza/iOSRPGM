@@ -604,6 +604,12 @@ struct PlayerView: View {
     @State private var showDebugLog = false
     @State private var showTrainer = false
     @State private var showKeybinds = false
+    /// The visual pad layout (build 28): positions + looks, per game.
+    @State private var padLayout: PadLayout
+    /// Visual edit mode (ball → Edit Controls).
+    @State private var editingPad = false
+    /// The button whose Edit Button sheet is open, if any.
+    @State private var editingButtonId: UUID?
     /// When this session started, for the play-time counter.
     @State private var sessionStartedAt: Date?
 
@@ -615,6 +621,8 @@ struct PlayerView: View {
         // setup — so a crash in that setup left no log at all.
         DebugLog.log("opening game \"\(game.title)\" folder=\"\(game.folderName)\" profile=\"\(SaveStore.activeProfile(for: game))\"")
         _player = StateObject(wrappedValue: GamePlayer(game: game, profile: SaveStore.activeProfile(for: game)))
+        let bindings = KeyBindingsStore.bindings(for: game.folderName)
+        _padLayout = State(initialValue: PadLayoutStore.layout(for: game.folderName, bindings: bindings))
     }
 
     var body: some View {
@@ -674,22 +682,40 @@ struct PlayerView: View {
                 onViewLogs: { showDebugLog = true },
                 onTrainer: { showTrainer = true },
                 onKeybinds: { showKeybinds = true },
+                onEditControls: { editingPad = true; showPad = true },
                 onReload: { player.reload() },
                 onExit: { showExitConfirm = true }
             )
 
+            // The on-screen pad, positioned from the per-game
+            // layout (build 28). In edit mode it is replaced by
+            // the edit overlay, which shows the same buttons
+            // draggable instead of pressable.
+            if showPad && !editingPad {
+                GamepadOverlay(
+                    send: { player.sendAction($0, pressed: $1) },
+                    layout: padLayout,
+                    bindings: player.keyBindings,
+                    scale: settings.padSize,
+                    opacity: settings.padOpacity,
+                    hapticsEnabled: settings.hapticsEnabled
+                )
+            }
+            if editingPad {
+                PadEditOverlay(
+                    layout: $padLayout,
+                    bindings: player.keyBindings,
+                    scale: settings.padSize,
+                    onEditButton: { editingButtonId = $0 },
+                    onAdd: { addPadButton() },
+                    onReset: { resetPadLayout() },
+                    onDone: { editingPad = false; savePadLayout() },
+                    onChanged: { savePadLayout() }
+                )
+            }
+
             VStack {
                 Spacer()
-                if showPad {
-                    GamepadOverlay(
-                        send: { player.sendAction($0, pressed: $1) },
-                        customKeys: player.keyBindings.customKeys.filter { $0.showOnPad },
-                        scale: settings.padSize,
-                        opacity: settings.padOpacity,
-                        hapticsEnabled: settings.hapticsEnabled
-                    )
-                    .padding(.bottom, 8)
-                }
                 if keyboardOn {
                     // A UITextField used only as a key sink: it
                     // becomes first responder so the iOS keyboard
@@ -755,6 +781,26 @@ struct PlayerView: View {
                 KeybindsView(game: game, controllerManager: controllers) {
                     player.refreshKeyBindings()
                     controllers.bindings = player.keyBindings
+                    syncPadLayout()
+                    savePadLayout()
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { editingButtonId != nil },
+            set: { if !$0 { editingButtonId = nil } }
+        )) {
+            // The Edit Button sheet (build 28): appearance + key
+            // mapping for one pad button, over the running game.
+            // Every change saves the layout and refreshes the
+            // bindings live, so a remapped button works the moment
+            // the sheet closes.
+            if let buttonId = editingButtonId {
+                PadButtonEditorView(game: game, buttonId: buttonId, layout: $padLayout) {
+                    player.refreshKeyBindings()
+                    controllers.bindings = player.keyBindings
+                    syncPadLayout()
+                    savePadLayout()
                 }
             }
         }
@@ -803,6 +849,53 @@ struct PlayerView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             AppDelegate.orientationLock = .all
         }
+    }
+
+    // MARK: - Visual pad layout (build 28)
+
+    /// Save the pad layout to the per-game store.
+    private func savePadLayout() {
+        PadLayoutStore.save(padLayout, for: game.folderName)
+    }
+
+    /// Restore the default layout (positions + looks). Key
+    /// mappings are untouched — only the layout resets.
+    private func resetPadLayout() {
+        padLayout = PadLayout.defaults(for: player.keyBindings)
+        savePadLayout()
+    }
+
+    /// Bring the layout in line with the current bindings (a
+    /// custom key added / hidden / deleted in the list editor
+    /// gains or loses its pad button). Called when the player
+    /// opens (via init) and whenever the keybinds change.
+    private func syncPadLayout() {
+        padLayout = PadLayoutStore.synced(padLayout, with: player.keyBindings)
+    }
+
+    /// Add a button (ball → Edit Controls → +): a new custom key
+    /// — the next unbound letter — as a button at a free spot, and
+    /// open its Edit Button sheet so Jose can map it right away,
+    /// like RPGPlayer. The key is added to the game's custom keys
+    /// (shown on the pad), so the list editor sees it too.
+    private func addPadButton() {
+        var bindings = KeyBindingsStore.bindings(for: game.folderName)
+        let code = (65...90).first { c in
+            !bindings.customKeys.contains(where: { $0.keyCode == c })
+        } ?? 83
+        if !bindings.customKeys.contains(where: { $0.keyCode == code }) {
+            bindings.addCustomKey(code)
+            KeyBindingsStore.save(bindings, for: game.folderName)
+        }
+        player.refreshKeyBindings()
+        let spot = PadLayoutStore.freeSpot(in: padLayout, preferred: CGPoint(x: 0.88, y: 0.62))
+        let entry = PadButtonLayout(
+            id: UUID(), actionId: "key_\(code)", x: spot.x, y: spot.y,
+            style: PadButtonStyle(size: 48)
+        )
+        padLayout.buttons.append(entry)
+        savePadLayout()
+        editingButtonId = entry.id
     }
 }
 

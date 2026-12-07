@@ -114,17 +114,35 @@ screen walks, talks, and picks menu items.
 
 The only UI over the game is a small floating ball (top-left,
 draggable to any screen edge). Tap it for the menu: Gamepad,
-Keyboard, Trainer, Settings, View Logs, Reload, Exit. There is no
-top bar any more — everything it did lives in the ball menu.
+Keyboard, Trainer, Keybinds, Edit Controls, Settings, View Logs,
+Reload, Exit. There is no top bar any more — everything it did
+lives in the ball menu.
 
 ### Controls
 
 - **Touch:** works directly, as in the PC version.
 - **On-screen gamepad:** tap the floating ball in-game and choose
-  **Gamepad**. D-pad (move) + **A** (confirm) + **B** (cancel) +
-  menu button. Buttons are press-and-hold: holding a direction
-  keeps walking, lifting off stops. Turn it off the same way when
-  you want the full screen back.
+  **Gamepad**. D-pad (move) + **Enter** (confirm) + **X** (cancel) +
+  menu button, plus a button for each custom key you show on the
+  pad. Buttons are press-and-hold: holding a direction keeps
+  walking, lifting off stops. Turn it off the same way when you
+  want the full screen back. Buttons show the key they send.
+- **Keybinds (list editor):** Settings → Controls → Keybinds, or
+  ball menu → **Keybinds** mid-game. Every action (directions,
+  confirm, cancel, menu, dash, page up/down, plus custom letter
+  keys like A/W/P/T) can be bound to a keyboard key and/or a
+  controller button — tap an action, then press the key or button.
+  Applies live mid-game, or next launch from Settings.
+- **Visual controller editor:** ball menu → **Edit Controls**.
+  Every control gets a dashed outline and drags to any position;
+  tap one to edit it — colour, shape (circle/square), 3D effect,
+  size, and which key it sends (letters A–Z, numbers 0–9, Enter,
+  Escape, Shift, Space, Tab, Scroll Up/Down). The green **+**
+  adds a button, the orange **Reset** restores the default layout,
+  **Done** exits. Positions and looks are saved per game. The
+  visual editor and the list editor share the same keybinds, so a
+  button mapped to "S" here appears as custom key S there, and
+  deleting a custom key there removes its pad buttons here.
 - **On-screen keyboard:** ball menu → **Keyboard** brings up the
   iOS keyboard; what you type is sent to the game as key presses
   (for name entry and other text prompts). The bar above the
@@ -601,7 +619,18 @@ the app actually changed.
   `LocalGameServer` — all so the next debug log can say what the
   game itself is throwing and which audio files it really ships.
 - `GamepadOverlay.swift` — the on-screen pad (press-and-hold
-  buttons, never tap-only, so directions can't stick).
+  buttons, never tap-only, so directions can't stick). Build 28
+  renders it from a per-game `PadLayout` (positions + looks)
+  instead of the fixed HStack.
+- `PadLayout.swift` — the visual pad layout model + per-game
+  store (positions as screen fractions, per-button colour /
+  shape / 3D / size), the default layout, the free-spot finder,
+  and the sync with the keybinds.
+- `PadEditorView.swift` — the visual controller editor (build
+  28): the edit-mode overlay (drag buttons, dashed outlines,
+  Done / Reset / + toolbar), the Edit Button sheet (appearance
+  + key mapping + delete), and the key picker (letters, numbers,
+  special keys, Scroll Up/Down).
 - `GameControllerManager.swift` — GameController framework wiring
   for Xbox / PS5 / MFi controllers, same input channel as the pad.
 
@@ -654,7 +683,9 @@ rpgmaker-player-ios/
 │   ├── PluginManager.swift           # js/plugins.js on/off toggles
 │   ├── GameOptionsSheet.swift        # per-game Plugins & Settings sheet
 │   ├── PluginCompatibility.swift     # import-time compat scan + load-crash auto-off
-│   ├── GamepadOverlay.swift          # on-screen D-pad + A/B/Menu
+│   ├── GamepadOverlay.swift          # on-screen pad, renders from PadLayout
+│   ├── PadLayout.swift               # visual pad layout model + per-game store
+│   ├── PadEditorView.swift           # visual controller editor + key picker
 │   ├── GameControllerManager.swift   # Xbox / PS5 / MFi controller support
 │   ├── SaveStore.swift               # saves as files + profiles + sync
 │   ├── ManageSavesView.swift         # Manage Saves screen

@@ -59,6 +59,8 @@
 		B2C3D4E5F60718293A4B5C6D /* KeyBindings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* KeyBindings.swift */; };
 		D4E5F60718293A4B5C6D7E8F /* KeybindsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3D4E5F60718293A4B5C6D7E /* KeybindsView.swift */; };
 		F60718293A4B5C6D7E8F90A1 /* PluginCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F60718293A4B5C6D7E8F90 /* PluginCompatibility.swift */; };
+		8846B239A80712734FF1EDCF /* PadLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34BECF49AACAD7BD7C43F7D0 /* PadLayout.swift */; };
+		557D9C8C7E92C01C52F2F542 /* PadEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBAFE2D72E69F3DBBD3083D7 /* PadEditorView.swift */; };
 		63CB051DDEFD97854341582B /* ogg-vorbis-decoder.min.js in Resources */ = {isa = PBXBuildFile; fileRef = D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */; };
 		A1AF4946774DAF972D0B9D8F /* VorbisDecode.c in Sources */ = {isa = PBXBuildFile; fileRef = F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */; };
 		EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */ = {isa = PBXBuildFile; fileRef = F0D3829A11AA88FCBBB4FC2D /* bitwise.c */; };
@@ -141,6 +143,8 @@
 		A1B2C3D4E5F60718293A4B5C /* KeyBindings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyBindings.swift; sourceTree = "<group>"; };
 		C3D4E5F60718293A4B5C6D7E /* KeybindsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeybindsView.swift; sourceTree = "<group>"; };
 		E5F60718293A4B5C6D7E8F90 /* PluginCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginCompatibility.swift; sourceTree = "<group>"; };
+		34BECF49AACAD7BD7C43F7D0 /* PadLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadLayout.swift; sourceTree = "<group>"; };
+		EBAFE2D72E69F3DBBD3083D7 /* PadEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadEditorView.swift; sourceTree = "<group>"; };
 		D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ogg-vorbis-decoder.min.js; sourceTree = "<group>"; };
 		443258BCCD22780B08B00D59 /* VorbisDecode.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VorbisDecode.h; sourceTree = "<group>"; };
 		F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = VorbisDecode.c; sourceTree = "<group>"; };
@@ -265,6 +269,8 @@
 			A1B2C3D4E5F60718293A4B5C /* KeyBindings.swift */,
 			C3D4E5F60718293A4B5C6D7E /* KeybindsView.swift */,
 			E5F60718293A4B5C6D7E8F90 /* PluginCompatibility.swift */,
+			34BECF49AACAD7BD7C43F7D0 /* PadLayout.swift */,
+			EBAFE2D72E69F3DBBD3083D7 /* PadEditorView.swift */,
 			CA6EEA65F59F261560980B5F /* OggVorbis */,
 			D241F883A65E57F22CFF1050 /* Vorbis */,
 			7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */,
@@ -512,6 +518,8 @@
 			B2C3D4E5F60718293A4B5C6D /* KeyBindings.swift in Sources */,
 			D4E5F60718293A4B5C6D7E8F /* KeybindsView.swift in Sources */,
 			F60718293A4B5C6D7E8F90A1 /* PluginCompatibility.swift in Sources */,
+			8846B239A80712734FF1EDCF /* PadLayout.swift in Sources */,
+			557D9C8C7E92C01C52F2F542 /* PadEditorView.swift in Sources */,
 			4DFB337CE748218AC2410C7E /* Archive+BackingConfiguration.swift in Sources */,
 			32027EAE886A489FFAB6B877 /* Archive+Deprecated.swift in Sources */,
 			EEBCBD64B7AAB72BD260CE15 /* Archive+Helpers.swift in Sources */,
