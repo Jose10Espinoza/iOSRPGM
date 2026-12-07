@@ -18,6 +18,7 @@ struct FloatingBallMenu: View {
     var onSettings: () -> Void
     var onViewLogs: () -> Void
     var onTrainer: () -> Void
+    var onKeybinds: () -> Void
     var onReload: () -> Void
     var onExit: () -> Void
 
@@ -95,9 +96,9 @@ struct FloatingBallMenu: View {
         let menuX = onLeft
             ? offset.width + ballSize + 10
             : offset.width - 10 - 56
-        // 7 rows of 44pt + spacing + padding, plus the controller
+        // 8 rows of 44pt + spacing + padding, plus the controller
         // name line when a controller is connected.
-        let menuHeight: CGFloat = controllerName == nil ? 348 : 372
+        let menuHeight: CGFloat = controllerName == nil ? 396 : 420
         let menuY = min(offset.height, max(8, geo.size.height - menuHeight - 8))
         return VStack(spacing: 4) {
             menuButton("Gamepad", systemImage: showPad ? "gamecontroller.fill" : "gamecontroller") {
@@ -108,6 +109,9 @@ struct FloatingBallMenu: View {
             }
             menuButton("Trainer", systemImage: "wand.and.stars") {
                 onTrainer()
+            }
+            menuButton("Keybinds", systemImage: "key.fill") {
+                onKeybinds()
             }
             menuButton("Settings", systemImage: "gear") {
                 onSettings()

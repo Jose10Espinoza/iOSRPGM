@@ -180,7 +180,7 @@ struct LibraryView: View {
                 GameOptionsSheet(game: game)
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView(settings: settings)
+                SettingsView(settings: settings, games: library.games)
             }
             .sheet(isPresented: $showStorageManager) {
                 StorageManagerView(library: library)

@@ -181,7 +181,7 @@ struct GameDetailView: View {
                 GameOptionsSheet(game: game)
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView(settings: AppSettings.shared)
+                SettingsView(settings: AppSettings.shared, games: [game], currentGame: game)
             }
             .fullScreenCover(isPresented: $showPlayer) {
                 PlayerView(game: game) { showPlayer = false }

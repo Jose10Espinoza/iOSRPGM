@@ -215,6 +215,11 @@ enum GameInput {
           var ev = new KeyboardEvent(type, { bubbles: true, cancelable: true });
           try { Object.defineProperty(ev, 'keyCode', { value: code }); } catch (e) {}
           try { Object.defineProperty(ev, 'which', { value: code }); } catch (e) {}
+          // Native game keys (pad / controller): the key remap
+          // below must ignore these — they already carry the
+          // action's own keyCode, and remapping them would turn a
+          // Cancel press into whatever the Cancel key is bound to.
+          try { Object.defineProperty(ev, '__rpgNative', { value: true }); } catch (e) {}
           window.dispatchEvent(ev);
           document.dispatchEvent(ev);
         } catch (e) {}
@@ -238,6 +243,52 @@ enum GameInput {
           document.dispatchEvent(ev);
         } catch (e) {}
       };
+      // Keybind remap (build 26): the user can bind an action to a
+      // different keyboard key than the one the game listens for
+      // (e.g. OK on Z instead of Enter, phone on F instead of T).
+      // A hardware keyboard's events reach the page directly — the
+      // app cannot intercept them in Swift — so the page itself
+      // translates: a capture-phase listener on window AND document
+      // (registered here, at document start, before any game
+      // script attaches its own listeners) rewrites the pressed
+      // key's code to the action's native code and suppresses the
+      // original, so the game only ever sees the key it expects.
+      // The on-screen keyboard's __rpgKey events flow through the
+      // same listener, so both keyboards share one translation.
+      // Events the app itself dispatched (__rpgInput) carry
+      // __rpgNative and are skipped; remapped events carry
+      // __rpgRemapped so they are never translated twice (a swap
+      // like T<->F would otherwise loop); __rpgRemapHandled stops
+      // the same event object being processed twice, once per
+      // dispatch target (window, then document).
+      window.__rpgKeyRemap = {};
+      window.__rpgSetKeyRemap = function (map) {
+        window.__rpgKeyRemap = map || {};
+      };
+      (function () {
+        function remap(ev) {
+          try {
+            if (ev.__rpgNative || ev.__rpgRemapped || ev.__rpgRemapHandled) return;
+            try { Object.defineProperty(ev, '__rpgRemapHandled', { value: true }); } catch (e) {}
+            var code = ev.keyCode || ev.which;
+            var mapped = window.__rpgKeyRemap[code];
+            if (!mapped || mapped === code) return;
+            ev.stopImmediatePropagation();
+            ev.preventDefault();
+            var type = ev.type;
+            var nev = new KeyboardEvent(type, { bubbles: true, cancelable: true });
+            try { Object.defineProperty(nev, 'keyCode', { value: mapped }); } catch (e) {}
+            try { Object.defineProperty(nev, 'which', { value: mapped }); } catch (e) {}
+            try { Object.defineProperty(nev, '__rpgRemapped', { value: true }); } catch (e) {}
+            window.dispatchEvent(nev);
+            document.dispatchEvent(nev);
+          } catch (e) {}
+        }
+        window.addEventListener('keydown', remap, true);
+        window.addEventListener('keyup', remap, true);
+        document.addEventListener('keydown', remap, true);
+        document.addEventListener('keyup', remap, true);
+      })();
     })();
     """
 
@@ -246,5 +297,29 @@ enum GameInput {
     /// fire-and-forget tap, or a held direction would stick forever.
     static func javaScript(for button: GameInputButton, pressed down: Bool) -> String {
         "__rpgInput('\(button.rawValue)', \(down ? "true" : "false"))"
+    }
+
+    /// The same, for a bound action: standard buttons go through
+    /// `__rpgInput`, custom letter keys through `__rpgKey` with
+    /// their native keyCode.
+    static func javaScript(for action: GameAction, pressed down: Bool) -> String {
+        switch action {
+        case .button(let button):
+            return javaScript(for: button, pressed: down)
+        case .key(let code):
+            return "__rpgKey(\(code), \(down ? "true" : "false"))"
+        }
+    }
+
+    /// JS that installs the keybind remap table for the current
+    /// bindings: `{"70": 84}` means "F triggers the phone key T".
+    /// An empty table clears the remap. Safe to call before the
+    /// bridge script ran (the `&&` guards it).
+    static func remapScript(for bindings: KeyBindings) -> String {
+        let pairs = bindings.remapMap
+            .map { "\"\($0.key)\": \($0.value)" }
+            .sorted()
+            .joined(separator: ", ")
+        return "window.__rpgSetKeyRemap && window.__rpgSetKeyRemap({\(pairs)})"
     }
 }

@@ -8,6 +8,12 @@ import SwiftUI
 /// no Face ID lock, no iCloud sync, no translation, no RTP manager.
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
+    /// Games in the library, for the Keybinds picker (bindings
+    /// are per game). Empty when the caller doesn't have a list.
+    var games: [GameInfo] = []
+    /// The game that's open, when Settings is shown mid-game — its
+    /// keybinds open directly, with no picker.
+    var currentGame: GameInfo? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var showResetConfirm = false
@@ -71,10 +77,29 @@ struct SettingsView: View {
             Toggle("Auto-activate gamepad", isOn: $settings.autoActivatePad)
             Toggle("Haptics on pad press", isOn: $settings.hapticsEnabled)
             Toggle("Touch game while pad is open", isOn: $settings.touchWithPad)
+            if let currentGame {
+                NavigationLink {
+                    KeybindsView(game: currentGame)
+                } label: {
+                    Label("Keybinds", systemImage: "key.fill")
+                }
+            } else if games.count == 1, let game = games.first {
+                NavigationLink {
+                    KeybindsView(game: game)
+                } label: {
+                    Label("Keybinds", systemImage: "key.fill")
+                }
+            } else if !games.isEmpty {
+                NavigationLink {
+                    KeybindsGamePickerView(games: games)
+                } label: {
+                    Label("Keybinds", systemImage: "key.fill")
+                }
+            }
         } header: {
             Text("Controls")
         } footer: {
-            Text("Gamepad size and opacity apply the next time you open a game. Turning off \"Touch game while pad is open\" makes the pad take over the screen — only its buttons work until you close it.")
+            Text("Gamepad size and opacity apply the next time you open a game. Turning off \"Touch game while pad is open\" makes the pad take over the screen — only its buttons work until you close it. Keybinds are per game: bind any action to a keyboard key or a controller button. The keybind editor is also in the ball menu while playing.")
         }
     }
 
@@ -114,7 +139,7 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section("About") {
             LabeledContent("App", value: "iOSRPGM")
-            LabeledContent("Version", value: "Build 16")
+            LabeledContent("Version", value: "Build 26")
             LabeledContent("Platform", value: "iPhone")
             Button(role: .destructive) {
                 showResetConfirm = true

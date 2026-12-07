@@ -60,6 +60,10 @@ final class GamePlayer: ObservableObject {
     let webView: WKWebView
     @Published var isLoading = true
     @Published var loadError: String?
+    /// The current game's keybinds (build 26), loaded at player
+    /// creation. @Published so the on-screen pad re-renders its
+    /// custom-key buttons when the editor changes them mid-game.
+    @Published var keyBindings: KeyBindings
     /// Fill-scaling zoom factor (1 when Fit, or when the canvas
     /// hasn't been measured yet). Measured from the game's own
     /// canvas rect vs the window — see GameWebView.Coordinator.
@@ -102,6 +106,7 @@ final class GamePlayer: ObservableObject {
     init(game: GameInfo, profile: String) {
         self.game = game
         self.profile = profile
+        self.keyBindings = KeyBindingsStore.bindings(for: game.folderName)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         let webpagePreferences = WKWebpagePreferences()
@@ -266,9 +271,27 @@ final class GamePlayer: ObservableObject {
         }
     }
 
-    /// One press/release of a virtual or physical button.
-    func send(_ button: GameInputButton, pressed down: Bool) {
-        webView.evaluateJavaScript(GameInput.javaScript(for: button, pressed: down), completionHandler: nil)
+    /// One press/release of a bound action: standard buttons go
+    /// through `__rpgInput`, custom letter keys through `__rpgKey`
+    /// with their native keyCode. The pad and the physical
+    /// controller both send through here.
+    func sendAction(_ action: GameAction, pressed down: Bool) {
+        webView.evaluateJavaScript(GameInput.javaScript(for: action, pressed: down), completionHandler: nil)
+    }
+
+    /// Push the current keybinds' remap table into the page, so a
+    /// keyboard key bound to a different action triggers that
+    /// action. Called when the game page finishes loading and
+    /// whenever the editor saves (via refreshKeyBindings).
+    func applyKeyBindings() {
+        webView.evaluateJavaScript(GameInput.remapScript(for: keyBindings), completionHandler: nil)
+    }
+
+    /// Reload the bindings from the store (the editor saves there)
+    /// and apply them to the page and the pad.
+    func refreshKeyBindings() {
+        keyBindings = KeyBindingsStore.bindings(for: game.folderName)
+        applyKeyBindings()
     }
 
     func reload() {
@@ -399,6 +422,11 @@ struct GameWebView: UIViewRepresentable {
             Task { @MainActor in
                 self.player.isLoading = false
                 self.player.didLoadGame = true
+                // Install the keybind remap table now that the game
+                // page exists (the bridge script defined the
+                // listener at document start; the table itself is
+                // applied here and on every editor save).
+                self.player.applyKeyBindings()
             }
             measureFillScale(in: webView)
             // Auto backup saves (Settings): zip the profile's
@@ -537,6 +565,7 @@ struct PlayerView: View {
     @State private var showSettings = false
     @State private var showDebugLog = false
     @State private var showTrainer = false
+    @State private var showKeybinds = false
     /// When this session started, for the play-time counter.
     @State private var sessionStartedAt: Date?
 
@@ -606,6 +635,7 @@ struct PlayerView: View {
                 onSettings: { showSettings = true },
                 onViewLogs: { showDebugLog = true },
                 onTrainer: { showTrainer = true },
+                onKeybinds: { showKeybinds = true },
                 onReload: { player.reload() },
                 onExit: { showExitConfirm = true }
             )
@@ -614,7 +644,8 @@ struct PlayerView: View {
                 Spacer()
                 if showPad {
                     GamepadOverlay(
-                        send: { player.send($0, pressed: $1) },
+                        send: { player.sendAction($0, pressed: $1) },
+                        customKeys: player.keyBindings.customKeys.filter { $0.showOnPad },
                         scale: settings.padSize,
                         opacity: settings.padOpacity,
                         hapticsEnabled: settings.hapticsEnabled
@@ -676,8 +707,22 @@ struct PlayerView: View {
                 await player.evalJS(script)
             }
         }
+        .sheet(isPresented: $showKeybinds) {
+            // The editor is a sheet over the running game — it
+            // never reloads or restarts it. Every save refreshes
+            // the page's remap table and the controller mapping
+            // live, so a new bind works the moment the sheet
+            // closes.
+            NavigationStack {
+                KeybindsView(game: game, controllerManager: controllers) {
+                    player.refreshKeyBindings()
+                    controllers.bindings = player.keyBindings
+                }
+            }
+        }
         .onAppear {
-            controllers.onInput = { button, pressed in player.send(button, pressed: pressed) }
+            controllers.onAction = { action, pressed in player.sendAction(action, pressed: pressed) }
+            controllers.bindings = player.keyBindings
             controllers.start()
             UIApplication.shared.isIdleTimerDisabled = true
             sessionStartedAt = Date()
