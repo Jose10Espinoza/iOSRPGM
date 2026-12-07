@@ -197,6 +197,20 @@ enum GameInput {
           }
         } catch (e) {}
       };
+      // Raw keystrokes from the on-screen keyboard (PlayerOverlay):
+      // a letter/digit/space/backspace/return the game listens for
+      // directly (e.g. name entry). No Input._currentState write —
+      // letters are not game buttons, only keydown/keyup events.
+      window.__rpgKey = function (code, down) {
+        try {
+          var type = down ? 'keydown' : 'keyup';
+          var ev = new KeyboardEvent(type, { bubbles: true, cancelable: true });
+          try { Object.defineProperty(ev, 'keyCode', { value: code }); } catch (e) {}
+          try { Object.defineProperty(ev, 'which', { value: code }); } catch (e) {}
+          window.dispatchEvent(ev);
+          document.dispatchEvent(ev);
+        } catch (e) {}
+      };
     })();
     """
 

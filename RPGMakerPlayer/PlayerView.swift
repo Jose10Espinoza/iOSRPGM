@@ -52,6 +52,11 @@ enum DebugLog {
 /// would silently wipe every game's saves.
 final class GamePlayer: ObservableObject {
     let game: GameInfo
+    /// The save profile active when this session launched
+    /// (SaveStore). The profile is fixed for the session: the
+    /// preload step writes its files into localStorage before the
+    /// game loads, and leaving exports localStorage back to it.
+    let profile: String
     let webView: WKWebView
     @Published var isLoading = true
     @Published var loadError: String?
@@ -59,6 +64,11 @@ final class GamePlayer: ObservableObject {
     /// hasn't been measured yet). Measured from the game's own
     /// canvas rect vs the window — see GameWebView.Coordinator.
     @Published var fillScale: CGFloat = 1
+    /// True once the save-sync preload page has run. The preload is
+    /// a blank document from the game origin whose only job is to
+    /// give the sync a localStorage to read/write before the game
+    /// page loads.
+    var preloadDone = false
 
     /// Localhost server serving this game's folder. Kept alive for
     /// the whole player session — stopping it would kill the page.
@@ -71,9 +81,14 @@ final class GamePlayer: ObservableObject {
     /// from, once the server is up. Nil while starting / if the
     /// server failed (then loadFileURL is the fallback).
     private var baseURL: URL?
+    /// The preload URL (a blank document from the same origin),
+    /// loaded before the game so the save sync has a localStorage
+    /// to work with. Nil while starting / if the server failed.
+    private var preloadURL: URL?
 
-    init(game: GameInfo) {
+    init(game: GameInfo, profile: String) {
         self.game = game
+        self.profile = profile
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         let webpagePreferences = WKWebpagePreferences()
@@ -155,8 +170,9 @@ final class GamePlayer: ObservableObject {
             }
             let url = URL(string: "http://127.0.0.1:\(port)/index.html")!
             self.baseURL = url
-            DebugLog.log("loading game over http url=\"\(url.absoluteString)\"")
-            self.webView.load(URLRequest(url: url))
+            self.preloadURL = URL(string: "http://127.0.0.1:\(port)/__iosrpgm_preload")!
+            DebugLog.log("loading preload (save sync) then game over http url=\"\(url.absoluteString)\"")
+            self.webView.load(URLRequest(url: self.preloadURL!))
         }
     }
 
@@ -207,14 +223,90 @@ final class GamePlayer: ObservableObject {
     func reload() {
         loadError = nil
         isLoading = true
+        preloadDone = false
         DebugLog.log("reload tapped game=\"\(game.title)\"")
-        if let baseURL {
+        if let preloadURL {
+            // Re-run the save sync first (it may have changed while
+            // the player was open — e.g. a profile import), then the
+            // game page.
+            DebugLog.log("loading preload (save sync) then game")
+            webView.load(URLRequest(url: preloadURL))
+        } else if let baseURL {
             DebugLog.log("loading game over http url=\"\(baseURL.absoluteString)\"")
             webView.load(URLRequest(url: baseURL))
         } else {
             DebugLog.log("loadFileURL started index=\"\(game.indexURL.path)\"")
             webView.loadFileURL(game.indexURL, allowingReadAccessTo: game.folderURL)
         }
+    }
+
+    // MARK: - JavaScript evaluation
+
+    /// Evaluate JS in the game's web view and return the raw
+    /// result (nil when it fails). Used by the Trainer. All calls
+    /// are wrapped in try/catch by the caller.
+    func evalJS(_ script: String) async -> Any? {
+        await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript(script) { result, error in
+                if let error {
+                    DebugLog.log("evalJS error: \(error)")
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    /// Send a key press to the game (from the on-screen keyboard):
+    /// keydown, then keyup 100 ms later, matching the gamepad's
+    /// minimum press — RPG Maker polls Input state once per frame,
+    /// so a tap shorter than one frame is never seen. The bridge's
+    /// __rpgKey dispatches the events (see GameInput.swift).
+    func sendKey(_ code: Int) {
+        guard code > 0 else { return }
+        webView.evaluateJavaScript("window.__rpgKey && window.__rpgKey(\(code), true)") { _, _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+            self?.webView.evaluateJavaScript("window.__rpgKey && window.__rpgKey(\(code), false)") { _, _ in }
+        }
+    }
+
+    // MARK: - Save sync (preload / export)
+
+    /// The preload page has finished: import the active profile's
+    /// files into localStorage, then load the game. If the profile
+    /// has no files, the existing localStorage (if any) is kept and
+    /// migrated into the profile — that's how saves made before
+    /// build 23 survive the switch to files (see SaveStore).
+    /// The sync never blocks playing: on any failure the game
+    /// still loads, and the failure is in the debug log.
+    func preloadDidFinish() {
+        guard !preloadDone else { return }
+        preloadDone = true
+        DebugLog.log("preload finished, syncing saves for profile \"\(profile)\"")
+        Task {
+            await SaveStore.syncBeforeLaunch(game: game, profile: profile, from: webView)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if let baseURL {
+                    DebugLog.log("save sync done, loading \(baseURL)")
+                    webView.load(URLRequest(url: baseURL))
+                } else {
+                    // No server: load the game page by file URL.
+                    DebugLog.log("save sync done, loading by file URL")
+                    webView.loadFileURL(game.indexURL, allowingReadAccessTo: game.folderURL)
+                }
+            }
+        }
+    }
+
+    /// Export the game's localStorage save keys back to the active
+    /// profile's files. Runs when the player exits to the library
+    /// (PlayerView.onDisappear). Atomic per file (write to temp,
+    /// then move), so the sync can never lose a save.
+    func exportSaves() async {
+        let count = await SaveStore.exportCurrent(game: game, profile: profile, from: webView)
+        DebugLog.log("save export on exit: \(count) key(s) to profile \"\(profile)\" for \"\(game.folderName)\"")
     }
 }
 
@@ -238,16 +330,25 @@ struct GameWebView: UIViewRepresentable {
         init(player: GamePlayer) { self.player = player }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // The preload page (a blank document from the game
+            // origin, /__iosrpgm_preload): run the save sync, then
+            // load the game. The game page's didFinish runs the
+            // normal work below. A reload resets preloadDone, so
+            // the sync re-runs then too.
+            if webView.url?.path == "/__iosrpgm_preload" {
+                DebugLog.log("didFinish preload")
+                player.preloadDidFinish()
+                return
+            }
             DebugLog.log("didFinish navigation")
             Task { @MainActor in self.player.isLoading = false }
             measureFillScale(in: webView)
-            // Auto backup saves (Settings): snapshot localStorage
-            // now, before this session's play overwrites anything.
-            // A failure only logs — it never blocks the game.
+            // Auto backup saves (Settings): zip the profile's
+            // save files now, before this session's play overwrites
+            // anything. A failure only logs — it never blocks the
+            // game.
             if AppSettings.shared.autoBackupSaves {
-                Task {
-                    await SaveBackupManager.backupForGame(self.player.game, from: webView)
-                }
+                SaveBackupManager.backupForGame(self.player.game)
             }
         }
 
@@ -343,8 +444,12 @@ struct GameWebView: UIViewRepresentable {
     }
 }
 
-/// Full-screen player: the game fills the screen, with a minimal top
-/// bar (back / reload / gamepad toggle) and the optional on-screen pad.
+/// Full-screen player: the game fills the screen. The ONLY UI over
+/// the game is the floating ball menu (FloatingBallMenu) — the old
+/// top bar (back / reload / gamepad toggle / controller name) is
+/// gone; everything it did lives in the ball menu now (Reload,
+/// Gamepad, View Logs, Exit). The optional on-screen pad and the
+/// optional on-screen keyboard sit below it.
 struct PlayerView: View {
     let game: GameInfo
     let onExit: () -> Void
@@ -353,7 +458,12 @@ struct PlayerView: View {
     @StateObject private var controllers = GameControllerManager()
     @ObservedObject private var settings = AppSettings.shared
     @State private var showPad = false
+    @State private var keyboardOn = false
+    @State private var keyboardEcho = ""
     @State private var showExitConfirm = false
+    @State private var showSettings = false
+    @State private var showDebugLog = false
+    @State private var showTrainer = false
     /// When this session started, for the play-time counter.
     @State private var sessionStartedAt: Date?
 
@@ -363,8 +473,8 @@ struct PlayerView: View {
         // Log BEFORE GamePlayer is created: in build 11 the first
         // log line was inside GamePlayer.init, after the WKWebView
         // setup — so a crash in that setup left no log at all.
-        DebugLog.log("opening game \"\(game.title)\" folder=\"\(game.folderName)\"")
-        _player = StateObject(wrappedValue: GamePlayer(game: game))
+        DebugLog.log("opening game \"\(game.title)\" folder=\"\(game.folderName)\" profile=\"\(SaveStore.activeProfile(for: game))\"")
+        _player = StateObject(wrappedValue: GamePlayer(game: game, profile: SaveStore.activeProfile(for: game)))
     }
 
     var body: some View {
@@ -379,8 +489,9 @@ struct PlayerView: View {
 
             // "Touch game while pad is open" off: the pad takes over
             // the screen — taps anywhere except the pad buttons and
-            // the top bar are swallowed instead of reaching the game.
-            // Sits above the web view but below the top bar + pad.
+            // the floating ball are swallowed instead of reaching
+            // the game. Sits above the web view but below the ball
+            // and the pad.
             if showPad && !settings.touchWithPad {
                 Color.clear
                     .contentShape(Rectangle())
@@ -411,8 +522,22 @@ struct PlayerView: View {
                 .padding()
             }
 
+            // The floating ball is the only in-game UI. Drag it to
+            // any edge; tap it for the menu. It sits above the
+            // touch-swallowing layer so it stays tappable while the
+            // pad is open.
+            FloatingBallMenu(
+                showPad: $showPad,
+                keyboardOn: $keyboardOn,
+                controllerName: controllers.controllerName,
+                onSettings: { showSettings = true },
+                onViewLogs: { showDebugLog = true },
+                onTrainer: { showTrainer = true },
+                onReload: { player.reload() },
+                onExit: { showExitConfirm = true }
+            )
+
             VStack {
-                topBar
                 Spacer()
                 if showPad {
                     GamepadOverlay(
@@ -423,6 +548,38 @@ struct PlayerView: View {
                     )
                     .padding(.bottom, 8)
                 }
+                if keyboardOn {
+                    // A UITextField used only as a key sink: it
+                    // becomes first responder so the iOS keyboard
+                    // appears, and every character typed is sent to
+                    // the game as a key press (see PlayerOverlay).
+                    // It is 1pt tall and invisible — the keyboard
+                    // itself is the UI. The bar above it echoes the
+                    // last few characters typed, so Jose can see
+                    // what reached the game.
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text(keyboardEcho.isEmpty ? "Keyboard — type to send keys to the game" : keyboardEcho)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("Hide") { keyboardOn = false }
+                                .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial)
+                        GameKeyboardBridge(
+                            active: keyboardOn,
+                            onKey: { player.sendKey($0) },
+                            onText: { text in
+                                keyboardEcho = (keyboardEcho + text).suffix(24).description
+                            }
+                        )
+                        .frame(height: 1)
+                    }
+                }
             }
         }
         .statusBarHidden()
@@ -431,8 +588,20 @@ struct PlayerView: View {
             Button("Stay", role: .cancel) {}
         } message: {
             // Saves happen when the game itself saves (save points /
-            // save menu), not on exit — leaving is always safe.
-            Text("Your saves are kept. Leaving just closes the game.")
+            // save menu), not on exit — leaving is always safe, and
+            // leaving now exports localStorage to the profile files.
+            Text("Your saves are kept — leaving exports them to your save profile.")
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(settings: settings)
+        }
+        .sheet(isPresented: $showDebugLog) {
+            DebugLogView()
+        }
+        .sheet(isPresented: $showTrainer) {
+            TrainerView(game: game) { script in
+                await player.evalJS(script)
+            }
         }
         .onAppear {
             controllers.onInput = { button, pressed in player.send(button, pressed: pressed) }
@@ -449,6 +618,14 @@ struct PlayerView: View {
                 sessionStartedAt = nil
             }
             DebugLog.log("player disappeared game=\"\(game.title)\"")
+            // Export the session's saves to the profile files
+            // before the web view is torn down — after this the
+            // localStorage is gone, so this is the last chance.
+            // Runs synchronously-ish (the task completes on a
+            // background queue while the view dismisses).
+            Task {
+                await player.exportSaves()
+            }
             player.stopServer()
             controllers.releaseAll()
             controllers.stop()
@@ -456,38 +633,33 @@ struct PlayerView: View {
             AppDelegate.orientationLock = .all
         }
     }
+}
 
-    private var topBar: some View {
-        HStack {
-            Button { showExitConfirm = true } label: {
-                Image(systemName: "chevron.left")
+/// The debug log viewer (same content as the library's Debug Log
+/// button). The ball menu opens this in-game via "View Logs".
+struct DebugLogView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var logText = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(logText)
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
             }
-            Text(game.title)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-            Spacer()
-            if let name = controllers.controllerName {
-                Label(name, systemImage: "gamecontroller.fill")
-                    .font(.caption)
+            .navigationTitle("Debug Log")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Copy") { UIPasteboard.general.string = logText }
+                }
             }
-            Button { player.reload() } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            Button { showPad.toggle() } label: {
-                Image(systemName: showPad ? "gamecontroller.fill" : "gamecontroller")
-            }
-            // The toggle icon alone is a ~24pt tap target over the
-            // web view — Jose had to long-hold it to open the pad.
-            // Give it a full 44x44 hit area.
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+            .onAppear { logText = DebugLog.read() }
         }
-        .font(.title3)
-        .foregroundStyle(.white)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
     }
 }

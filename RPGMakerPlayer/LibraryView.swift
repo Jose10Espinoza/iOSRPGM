@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// The library: every imported game, tap to play, swipe to delete.
+/// The library: every imported game, tap a card for its detail
+/// page (cover, save profile, Play), swipe to delete.
 ///
 /// Build 16: dark purple theme, grid of cover-art cards (or the old
 /// list, from Settings), library search, a "Continue Playing" row
@@ -17,6 +18,12 @@ struct LibraryView: View {
     @State private var showZipImporter = false
     @State private var showFolderImporter = false
     @State private var selectedGame: GameInfo?
+    /// The game whose detail page is open (tap a card). Play from
+    /// there launches the player via selectedGame.
+    @State private var detailGame: GameInfo?
+    /// The game whose Manage Saves sheet is open (long-press menu
+    /// or the detail page).
+    @State private var savesGame: GameInfo?
     @State private var gamePendingDelete: GameInfo?
     @State private var showDebugLog = false
     @State private var debugLogText = ""
@@ -153,11 +160,25 @@ struct LibraryView: View {
                 }
                 Button("Keep It", role: .cancel) { gamePendingDelete = nil }
             } message: { game in
-                // Saves live in the web view's storage, not in the game
-                // folder, so deleting the folder does not delete saves —
-                // but a re-imported copy of the same game would pick
-                // those old saves back up.
-                Text("“\(game.title)” will be removed from this iPhone. Its save data is stored separately by the player and is not deleted with the game.")
+                // Saves now live as files under Documents/Saves/
+                // <game>/, not in the game folder and not in the web
+                // view's storage, so deleting the folder does not
+                // delete saves — but a re-imported copy of the same
+                // game would pick those old saves back up.
+                Text("“\(game.title)” will be removed from this iPhone. Its save files are kept in Files → iOSRPGM → Saves, so re-importing the game later brings them back.")
+            }
+            .sheet(item: $detailGame) { game in
+                GameDetailView(game: game) {
+                    // Dismiss the detail sheet first, then launch
+                    // the player on the next runloop — presenting
+                    // the full-screen player from inside the sheet
+                    // in the same transaction is unreliable.
+                    detailGame = nil
+                    DispatchQueue.main.async { selectedGame = game }
+                }
+            }
+            .sheet(item: $savesGame) { game in
+                ManageSavesView(game: game)
             }
             .fullScreenCover(item: $selectedGame) { game in
                 PlayerView(game: game) { selectedGame = nil }
@@ -288,7 +309,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Continue Playing")
                 .font(.headline)
-            Button { selectedGame = game } label: {
+            Button { detailGame = game } label: {
                 HStack(spacing: 12) {
                     CoverImage(game: game)
                         .frame(width: 96, height: 72)
@@ -315,7 +336,7 @@ struct LibraryView: View {
     }
 
     private func gameCard(_ game: GameInfo) -> some View {
-        Button { selectedGame = game } label: {
+        Button { detailGame = game } label: {
             VStack(alignment: .leading, spacing: 8) {
                 CoverImage(game: game)
                     .frame(maxWidth: .infinity)
@@ -345,6 +366,11 @@ struct LibraryView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button {
+                savesGame = game
+            } label: {
+                Label("Manage Saves", systemImage: "square.and.arrow.down")
+            }
+            Button {
                 optionsGame = game
             } label: {
                 Label("Plugins & Settings", systemImage: "slider.horizontal.3")
@@ -373,7 +399,7 @@ struct LibraryView: View {
             }
             if let game = continuePlayingGame {
                 Section("Continue Playing") {
-                    Button { selectedGame = game } label: {
+                    Button { detailGame = game } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(game.title)
@@ -393,7 +419,7 @@ struct LibraryView: View {
             }
             Section {
                 ForEach(filteredGames) { game in
-                    Button { selectedGame = game } label: {
+                    Button { detailGame = game } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(game.title)
@@ -423,6 +449,11 @@ struct LibraryView: View {
                         }
                     }
                     .contextMenu {
+                        Button {
+                            savesGame = game
+                        } label: {
+                            Label("Manage Saves", systemImage: "square.and.arrow.down")
+                        }
                         Button {
                             optionsGame = game
                         } label: {
@@ -478,7 +509,7 @@ struct LibraryView: View {
         Task {
             do {
                 let file = try await SaveBackupManager.backupAll()
-                backupMessage = "Backup saved to Files → iOSRPGM → Saves → AllGames → \(file.lastPathComponent)"
+                backupMessage = "Backup saved to Files → iOSRPGM → \(file.lastPathComponent)"
             } catch {
                 backupMessage = error.localizedDescription
             }

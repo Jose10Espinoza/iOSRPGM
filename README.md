@@ -105,18 +105,30 @@ the rest of the import continues.
 
 ### 3. Play
 
-Tap a game. It opens full-screen. Native touch works as-is — MV/MZ
-games already accept touch input, so tapping the screen walks,
-talks, and picks menu items.
+Tap a game and its detail page opens: big cover art, the engine
+badge, a Save Profile card (which profile's saves the game will
+load, how many, and when the newest was saved), and a big **Play**
+button. Tap Play and it opens full-screen. Native touch works
+as-is — MV/MZ games already accept touch input, so tapping the
+screen walks, talks, and picks menu items.
+
+The only UI over the game is a small floating ball (top-left,
+draggable to any screen edge). Tap it for the menu: Gamepad,
+Keyboard, Trainer, Settings, View Logs, Reload, Exit. There is no
+top bar any more — everything it did lives in the ball menu.
 
 ### Controls
 
 - **Touch:** works directly, as in the PC version.
-- **On-screen gamepad:** tap the controller icon in the top bar.
-  D-pad (move) + **A** (confirm) + **B** (cancel) + menu button.
-  Buttons are press-and-hold: holding a direction keeps walking,
-  lifting off stops. Turn it off the same way when you want the
-  full screen back.
+- **On-screen gamepad:** tap the floating ball in-game and choose
+  **Gamepad**. D-pad (move) + **A** (confirm) + **B** (cancel) +
+  menu button. Buttons are press-and-hold: holding a direction
+  keeps walking, lifting off stops. Turn it off the same way when
+  you want the full screen back.
+- **On-screen keyboard:** ball menu → **Keyboard** brings up the
+  iOS keyboard; what you type is sent to the game as key presses
+  (for name entry and other text prompts). The bar above the
+  keyboard echoes the last characters sent.
 - **Physical controller:** pair an Xbox / PS5 / MFi controller in
   iOS Settings → Bluetooth, then just play. Mapping:
 
@@ -129,23 +141,67 @@ talks, and picks menu items.
   | Menu / Start | Menu (Esc) |
   | L1 / R1 | Page up / page down |
 
-  The controller's name shows in the top bar while one is connected.
+  The controller's name shows in the ball menu while one is
+  connected.
+
+### Trainer
+
+Ball menu → **Trainer** is a cheat panel with five tabs, all
+driven by the game's own data (it only works once you're past
+the title screen — before that it says the game isn't loaded
+yet):
+
+- **Gold** — current gold, Quick Add +1K/+10K/+100K, Set Gold.
+- **Battle** — Full Heal, Instant Win, Instant Defeat, 1 HP
+  Mode. The battle actions are only enabled while a battle is
+  actually running.
+- **Special** — movement speed 1x/2x/3x/4x (4x caps at the
+  engine's maximum speed), Map X/Y + Teleport, Save Pos / Load
+  Pos (remembers where you are and teleports you back).
+- **Items** — the party's items, weapons and armor with
+  quantities; add +1 or +10 of any of them.
+- **Vars** — the game's variables (first 300 that are set), tap
+  one to change its value.
+
+There is deliberately no God Mode or No Encounters toggle:
+vanilla MV/MZ have no flag for either, so those would be dead
+toggles.
 
 ### Saves
 
 Saves work the way they do on PC: use the game's own save points /
-save menu. They are stored in the web view's persistent storage and
-**survive quitting the game, quitting the app, and updating the app**.
-Nothing in this app ever clears that storage — that is deliberate,
-and the one thing to never "fix" later.
+save menu. They are stored as **real files** — one JSON file per
+save slot — under Files → iOSRPGM → Saves → `<game>` →
+`profiles` → `Profile 1` (plus the game's own extra keys, like
+`drill_global`). The game itself still reads them through the
+player's localStorage while it runs; the app syncs the files in
+when a game launches and writes them back out when you leave,
+so the files are the source of truth and localStorage is only a
+cache of the active profile. Nothing in this app ever clears
+that storage — that is deliberate, and the one thing to never
+\"fix\" later.
 
 Two consequences worth knowing:
 
 - Deleting a game from the library removes its folder, but **not**
-  its saves (they live in the player's storage, not the game folder).
-  Re-importing the same game later picks those old saves back up.
+  its save files. Re-importing the same game later picks those
+  old saves back up.
 - Saves belong to the game folder's location, so renaming a game in
   Files would orphan its saves. Don't rename game folders by hand.
+
+**Save Profiles:** each game has profiles (default "Profile 1").
+A new profile starts empty — the game loads with no saves until
+you save in it. Switch profiles from the detail page or from
+Manage Saves; switching never deletes anything.
+
+**Manage Saves** (detail page → Manage Saves, or long-press a
+game → Manage Saves) lists the save files in the active profile
+with date and size, newest first. From there you can Backup
+(the profile's saves as a zip, in Files → Saves → `<game>` →
+`backups`), Import (a `.json` save file or a `.zip` of saves from
+Files), Share (send selected saves), or Delete selected saves.
+Backup All Saves in the library ⋯ menu zips every game's saves
+into one file in Files → iOSRPGM.
 
 ### Plugins — turn them off per game
 
@@ -254,9 +310,10 @@ images" below), a search bar, a **Continue Playing** row at the
 top for the most recently played game with its accumulated play
 time, and a prominent purple **Add Game** button. The ⋯ menu holds Settings, **Storage Manager**
 (each game with its on-disk size and a Delete option), and
-**Backup All Saves** (writes a copy of all save data to
-Files → iOSRPGM → Saves → AllGames). Long-press a game still
-opens Plugins & Settings, and swipe-to-delete still works.
+**Backup All Saves** (writes one zip of every game's save
+files to Files → iOSRPGM). Long-press a game still opens
+Plugins & Settings (and now also Manage Saves), and
+swipe-to-delete still works.
 
 ### Cover images — auto-detected icon, or a custom pick
 
@@ -283,11 +340,6 @@ its filename and size, then "Set as Cover"), or **Default** (forget
 the custom pick and go back to the icon, or the title image when
 there is no icon). The library card and the Continue Playing row
 both update immediately, and the pick survives app restarts.
-
-Saves live in the player's localStorage, shared by every game on
-the one localhost origin — a backup is always a snapshot of all
-games' saves together, filed under the game that was starting (or
-under AllGames for a manual backup).
 
 ### If a game crashes on boot
 
@@ -332,8 +384,10 @@ log's last lines say how far it got.
 
 ### Leaving a game
 
-Tap **‹** in the top bar. Leaving is always safe — the game only
-writes saves when you save in-game, never on exit.
+Tap the floating ball in-game and choose **Exit**. Leaving is
+always safe — the game only writes saves when you save in-game,
+and leaving exports the session's saves to the active profile's
+files, so nothing is lost.
 
 ## No Mac? Build it free on GitHub
 
@@ -384,9 +438,30 @@ the app actually changed.
 - `SettingsView.swift` — the Settings screen (Appearance,
   Controls, Gameplay, Import & Backup, About). Every control is
   wired to a real behaviour; there are no dead toggles.
-- `SaveBackupManager.swift` — save-data backups: snapshots
-  localStorage to Documents/Saves/ (per game on launch, or all
-  games on demand from the library ⋯ menu).
+- `SaveBackupManager.swift` — save-data backups: zips the save
+  files (see SaveStore) to Documents/Saves/\<game\>/backups/
+  (per game, when a game starts) or Documents/Saves-All-\<stamp\>.zip
+  (all games, on demand from the library ⋯ menu).
+- `SaveStore.swift` — saves as real files (build 23): per-game
+  profiles under Documents/Saves/\<game\>/profiles/\<profile\>/,
+  one `<key>.json` per save slot; sync into/out of the web view's
+  localStorage via a blank preload page from the same origin, with
+  migration of pre-build-23 saves and a guard so one game's saves
+  can never be migrated into another game's profile. Also the
+  backup/import zips and the Trainer's saved position.
+- `ManageSavesView.swift` — the Manage Saves screen (build 23):
+  save files with date/size, profile picker, Backup / Import /
+  Share / Delete, Select mode.
+- `GameDetailView.swift` — the game detail page (build 23): cover,
+  engine badge, Save Profile card, New Profile, Play, Manage
+  Saves / Plugins & Settings.
+- `TrainerView.swift` — the Trainer cheat panel (build 23): Gold,
+  Battle, Special, Items, Vars tabs, all via evaluateJavaScript
+  against the game's own globals, guarded to no-op politely when
+  the game isn't loaded.
+- `PlayerOverlay.swift` — the in-game floating ball menu (build
+  23): draggable ball + vertical pill of actions, and the
+  on-screen keyboard bridge (`window.__rpgKey`).
 - `AudioConverter.swift` — import-time ogg→m4a conversion (see
   "Audio" above): decodes natively with vendored libvorbis
   (`Vorbis/VorbisDecode.c`), streams PCM straight into the AAC
@@ -455,7 +530,10 @@ the app actually changed.
 - `GameInput.swift` — the one shared button vocabulary. The
   injected `window.__rpgInput(name, down)` sends a synthetic
   keyboard event *and* writes `Input._currentState`, because neither
-  channel alone is reliable for every MV/MZ build. Build 13 adds
+  channel alone is reliable for every MV/MZ build. Build 23 adds
+  `window.__rpgKey(code, down)` in the same script: raw keystrokes
+  from the on-screen keyboard (letters/digits/space/backspace/
+  return), keydown + keyup 100 ms apart.
   `GameConsole` in the same file: a document-start script that
   forwards the game's JS errors (and `console.error`/`console.warn`)
   to Swift via a `rpgConsole` message handler, logged as `js …`
@@ -516,6 +594,11 @@ rpgmaker-player-ios/
 │   ├── GameInput.swift               # shared button -> JS input bridge
 │   ├── GamepadOverlay.swift          # on-screen D-pad + A/B/Menu
 │   ├── GameControllerManager.swift   # Xbox / PS5 / MFi controller support
+│   ├── SaveStore.swift               # saves as files + profiles + sync
+│   ├── ManageSavesView.swift         # Manage Saves screen
+│   ├── GameDetailView.swift          # game detail page
+│   ├── TrainerView.swift             # Trainer cheat panel
+│   ├── PlayerOverlay.swift           # floating ball menu + keyboard bridge
 │   └── Assets.xcassets/              # app icon + accent color
 ├── .github/workflows/build-ipa.yml    # manual unsigned-IPA build
 ├── .gitignore
@@ -524,7 +607,7 @@ rpgmaker-player-ios/
 
 ## First test
 
-To test with a game: import its ZIP, tap it, and check in order:
+To test with a game: import its ZIP, tap it (detail page), tap Play, and check in order:
 
 1. The title screen appears (proves `index.html` + data files load).
 2. A new game starts and the opening map renders.
