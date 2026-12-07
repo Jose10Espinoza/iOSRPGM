@@ -56,6 +56,8 @@
 		687AA3D1DE41A72D4D1016D3 /* GameDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06D448D89AE9426B54FD8F2B /* GameDetailView.swift */; };
 		E10888BDB4F2CAABF61C892C /* TrainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56A48F39AA4D5862A0E8626E /* TrainerView.swift */; };
 		7C587A42D0A8394584CCBE0A /* PlayerOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CA5396A31DC0A2CF52EAA74 /* PlayerOverlay.swift */; };
+		B2C3D4E5F60718293A4B5C6D /* KeyBindings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* KeyBindings.swift */; };
+		D4E5F60718293A4B5C6D7E8F /* KeybindsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3D4E5F60718293A4B5C6D7E /* KeybindsView.swift */; };
 		63CB051DDEFD97854341582B /* ogg-vorbis-decoder.min.js in Resources */ = {isa = PBXBuildFile; fileRef = D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */; };
 		A1AF4946774DAF972D0B9D8F /* VorbisDecode.c in Sources */ = {isa = PBXBuildFile; fileRef = F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */; };
 		EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */ = {isa = PBXBuildFile; fileRef = F0D3829A11AA88FCBBB4FC2D /* bitwise.c */; };
@@ -135,6 +137,8 @@
 		06D448D89AE9426B54FD8F2B /* GameDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDetailView.swift; sourceTree = "<group>"; };
 		56A48F39AA4D5862A0E8626E /* TrainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainerView.swift; sourceTree = "<group>"; };
 		9CA5396A31DC0A2CF52EAA74 /* PlayerOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerOverlay.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5C /* KeyBindings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyBindings.swift; sourceTree = "<group>"; };
+		C3D4E5F60718293A4B5C6D7E /* KeybindsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeybindsView.swift; sourceTree = "<group>"; };
 		D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ogg-vorbis-decoder.min.js; sourceTree = "<group>"; };
 		443258BCCD22780B08B00D59 /* VorbisDecode.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VorbisDecode.h; sourceTree = "<group>"; };
 		F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = VorbisDecode.c; sourceTree = "<group>"; };
@@ -256,6 +260,8 @@
 			06D448D89AE9426B54FD8F2B /* GameDetailView.swift */,
 			56A48F39AA4D5862A0E8626E /* TrainerView.swift */,
 			9CA5396A31DC0A2CF52EAA74 /* PlayerOverlay.swift */,
+			A1B2C3D4E5F60718293A4B5C /* KeyBindings.swift */,
+			C3D4E5F60718293A4B5C6D7E /* KeybindsView.swift */,
 			CA6EEA65F59F261560980B5F /* OggVorbis */,
 			D241F883A65E57F22CFF1050 /* Vorbis */,
 			7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */,
@@ -500,6 +506,8 @@
 			687AA3D1DE41A72D4D1016D3 /* GameDetailView.swift in Sources */,
 			E10888BDB4F2CAABF61C892C /* TrainerView.swift in Sources */,
 			7C587A42D0A8394584CCBE0A /* PlayerOverlay.swift in Sources */,
+			B2C3D4E5F60718293A4B5C6D /* KeyBindings.swift in Sources */,
+			D4E5F60718293A4B5C6D7E8F /* KeybindsView.swift in Sources */,
 			4DFB337CE748218AC2410C7E /* Archive+BackingConfiguration.swift in Sources */,
 			32027EAE886A489FFAB6B877 /* Archive+Deprecated.swift in Sources */,
 			EEBCBD64B7AAB72BD260CE15 /* Archive+Helpers.swift in Sources */,
