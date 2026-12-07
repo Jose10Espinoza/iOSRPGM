@@ -603,7 +603,7 @@ struct LibraryView: View {
     /// Called on the main actor BEFORE the detached import task
     /// starts (see importPickedFile/importPickedFolder) — the task
     /// only receives the finished closure, never this method.
-    private func importProgress() -> AudioConverter.ImportProgress {
+    private func importProgress() -> MediaConverter.ImportProgress {
         { phase, file, done, total, detail in
             Task { @MainActor in
                 library.importPhase = phase

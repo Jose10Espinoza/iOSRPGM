@@ -285,9 +285,9 @@ final class GamePlayer: ObservableObject {
     /// actually ships, with each file's real container/codec
     /// probed from its header — so a title movie that doesn't
     /// play can be diagnosed from the log instead of guessed
-    /// from the extension. See VideoConverter.
+    /// from the extension. See MediaConverter.
     private func logMoviesInventory(root: URL) {
-        for line in VideoConverter.inventoryLines(gameRoot: root) {
+        for line in MediaConverter.inventoryLines(gameRoot: root) {
             DebugLog.log(line)
         }
     }

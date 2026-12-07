@@ -312,7 +312,7 @@ decodes AAC natively). The original `.ogg` files are kept, and
 the runtime shim stays as the fallback for anything unconverted.
 A game imported before build 16 can be converted afterwards:
 long-press it → Plugins & Settings → Settings tab →
-**Convert audio to M4A**. One bad file never fails an import or
+**Convert media**. One bad file never fails an import or
 a conversion — it is logged and skipped. Conversion is on by
 default; turn it off in Settings → Import & Backup.
 
@@ -325,10 +325,10 @@ inline-video library failed with an unhandled promise rejection
 every session). The local server serves a converted `.mp4` in
 place of a `.webm` request. A game imported before build 25 can
 be converted afterwards: long-press it → Plugins & Settings →
-Settings tab → **Convert videos to MP4**. One bad file never
-fails an import or a conversion — it is logged and skipped.
+Settings tab → **Convert media**. One bad file never fails an
+import or a conversion — it is logged and skipped.
 Conversion is on by default; turn it off in Settings → Import &
-Backup ("Convert WebM video at import"). Honest limit:
+Backup ("Convert media at import"). Honest limit:
 AVFoundation cannot READ a WebM/VP8/VP9 file at all on iOS, so a
 `.webm` it can't read is logged with its real container/codec
 (probed from the file header — the player-creation log has a
@@ -336,6 +336,21 @@ AVFoundation cannot READ a WebM/VP8/VP9 file at all on iOS, so a
 it on a PC with `ffmpeg -i in.webm -c:v libx264 -pix_fmt yuv420p
 -c:a aac out.mp4` and drop the `.mp4` next to the `.webm`, and the
 game will play that instead.
+
+Build 29 removes that limit and unifies the two converters:
+the audio converter and the video converter are now one
+`MediaConverter` — one pass at import, one progress indicator,
+one settings toggle ("Convert media at import"), one summary
+log line. VP8 movies now decode on the phone: vendored libvpx
+1.15.0 (VP8 decoder only, pure C) + libnestegg (WebM demuxer)
+decode the `.webm` to I420 frames, which are encoded to H.264
+and muxed to `.mp4` with AVAssetWriter; a Vorbis audio track in
+the `.webm` is decoded with the vendored libvorbis and muxed in
+as AAC, so the `.mp4` keeps its sound. VP9 still needs the PC
+ffmpeg step above — libvpx's VP9 decoder was not vendored (the
+real file is VP8). The old `AudioConverter.swift` /
+`VideoConverter.swift` are deleted; see `VP8/README.md` for the
+vendored decoder's provenance and verification.
 
 Build 20: the converter normalizes every track to 44.1 kHz
 stereo in code before encoding (low-rate tracks — 22050 Hz mono,
@@ -539,11 +554,18 @@ the app actually changed.
 - `PlayerOverlay.swift` — the in-game floating ball menu (build
   23): draggable ball + vertical pill of actions, and the
   on-screen keyboard bridge (`window.__rpgKey`).
-- `AudioConverter.swift` — import-time ogg→m4a conversion (see
-  "Audio" above): decodes natively with vendored libvorbis
-  (`Vorbis/VorbisDecode.c`), streams PCM straight into the AAC
-  encoder, 4 files in parallel. Never fails an import; one bad
-  file is logged and skipped.
+- `MediaConverter.swift` — the one import-time media converter
+  (build 29; replaces `AudioConverter.swift` and
+  `VideoConverter.swift`, both deleted): ogg→m4a audio and
+  webm→mp4 video in a single pass with one progress stream and
+  one summary log line. Audio decodes natively with vendored
+  libvorbis (`Vorbis/VorbisDecode.c`), streams PCM straight into
+  the AAC encoder, 4 files in parallel; video decodes VP8
+  on-device with vendored libvpx + libnestegg
+  (`VP8/WebmVpxDecode.c` — see `VP8/README.md`), encodes H.264
+  and muxes `.mp4` with AVAssetWriter, Vorbis audio track in the
+  `.webm` included as AAC. Never fails an import; one bad file
+  is logged and skipped.
 - `GameLibrary.swift` — scans `Documents/Games/`; title and
   MV/MZ detection from the game's own files. Creates Documents/
   Games/ on launch and leaves a README.txt in Documents, so the

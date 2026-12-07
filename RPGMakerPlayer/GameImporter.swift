@@ -46,7 +46,7 @@ enum GameImporter {
     /// now understands www/ (see GameLibrary.gameRoot). If the folder is
     /// already a direct child of Games/ (i.e. the user picked it from
     /// inside the app's own folder), there is nothing to copy.
-    static func importFolder(at sourceURL: URL, progress: AudioConverter.ImportProgress? = nil) async throws -> ImportResult {
+    static func importFolder(at sourceURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
         let fm = FileManager.default
         let gamesDir = GameLibrary.gamesDirectory
         try fm.createDirectory(at: gamesDir, withIntermediateDirectories: true)
@@ -56,8 +56,7 @@ enum GameImporter {
             guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
                 throw ImportError.noIndexInFolder
             }
-            await convertAudioIfEnabled(in: gameRoot, progress: progress)
-        await convertVideoIfEnabled(in: gameRoot, progress: progress)
+            await convertMediaIfEnabled(in: gameRoot, progress: progress)
             let game = GameInfo(
                 folderName: sourceURL.lastPathComponent,
                 title: displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent),
@@ -73,8 +72,7 @@ enum GameImporter {
         // unencrypted games are a no-op). Manually dropped folders
         // are not decrypted — use Import Folder for an encrypted game.
         AssetDecrypter.decryptAssets(in: gameRoot)
-        await convertAudioIfEnabled(in: gameRoot, progress: progress)
-        await convertVideoIfEnabled(in: gameRoot, progress: progress)
+        await convertMediaIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
@@ -94,7 +92,7 @@ enum GameImporter {
     /// ~9 GB). The caller must hold security-scoped access for the
     /// whole call. Throws ImportError or ZipExtractor.ZipError; the
     /// staging area is always cleaned up.
-    static func importArchive(at zipURL: URL, progress: AudioConverter.ImportProgress? = nil) async throws -> ImportResult {
+    static func importArchive(at zipURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: staging) }
@@ -107,8 +105,7 @@ enum GameImporter {
         // library (never fails the import; unencrypted games are
         // a no-op). The web view then loads plain files.
         AssetDecrypter.decryptAssets(in: gameRoot)
-        await convertAudioIfEnabled(in: gameRoot, progress: progress)
-        await convertVideoIfEnabled(in: gameRoot, progress: progress)
+        await convertMediaIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: zipURL.deletingPathExtension().lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
@@ -133,7 +130,7 @@ enum GameImporter {
     /// the scan itself never throws, and it runs on the import's
     /// background task, so a 278-plugin game doesn't block the UI.
     private static func checkCompatibility(
-        game: GameInfo, progress: AudioConverter.ImportProgress?
+        game: GameInfo, progress: MediaConverter.ImportProgress?
     ) async -> PluginCompatReport {
         progress?("Checking plugin compatibility…", "", 0, 0, "")
         return PluginCompatibilityChecker.scanAndApply(game: game)
@@ -141,37 +138,23 @@ enum GameImporter {
 
     // MARK: - Audio conversion
 
-    /// Convert the game's .ogg audio to .m4a when the setting is
-    /// on (default). Never fails the import: the converter logs
-    /// per-file failures and its own summary line (with the
-    /// decode/encode/read breakdown) and returns the failures.
-    /// Runs on the game root in place — in importArchive that's
-    /// the staging folder (moved into the library right after), in
-    /// importFolder the source folder (copied into the library
-    /// right after, so the .m4a files travel with it).
-    private static func convertAudioIfEnabled(in gameRoot: URL, progress: AudioConverter.ImportProgress?) async {
-        guard AppSettings.shared.convertOggAtImport else {
-            DebugLog.log("audio conversion skipped (setting off)")
+    /// Convert the game's media when the setting is on (default):
+    /// the one converter (build 29) turns .ogg audio into .m4a
+    /// and .webm movies into .mp4 in a single pass, with one
+    /// progress stream and one summary line. Never fails the
+    /// import: the converter logs per-file failures and its own
+    /// summary line (with the decode/encode/read breakdown) and
+    /// returns the failures. Runs on the game root in place — in
+    /// importArchive that's the staging folder (moved into the
+    /// library right after), in importFolder the source folder
+    /// (copied into the library right after, so the converted
+    /// files travel with it).
+    private static func convertMediaIfEnabled(in gameRoot: URL, progress: MediaConverter.ImportProgress?) async {
+        guard AppSettings.shared.convertMediaAtImport else {
+            DebugLog.log("media conversion skipped (setting off)")
             return
         }
-        _ = await AudioConverter.convertGameAudio(
-            gameRoot: gameRoot, progress: progress ?? { _, _, _, _, _ in })
-    }
-
-    /// Convert the game's .webm movies to .mp4 when the setting
-    /// is on (default) — same shape as the audio step above, and
-    /// runs right after it so the import overlay shows one
-    /// conversion after the other. Never fails the import: the
-    /// converter logs per-file failures and its own summary line.
-    /// A .webm AVFoundation can't read (VP8/VP9) is logged with
-    /// its real codec and left as-is — see VideoConverter for
-    /// the ffmpeg fallback.
-    private static func convertVideoIfEnabled(in gameRoot: URL, progress: AudioConverter.ImportProgress?) async {
-        guard AppSettings.shared.convertWebmAtImport else {
-            DebugLog.log("video conversion skipped (setting off)")
-            return
-        }
-        _ = await VideoConverter.convertGameVideos(
+        _ = await MediaConverter.convertGameMedia(
             gameRoot: gameRoot, progress: progress ?? { _, _, _, _, _ in })
     }
 

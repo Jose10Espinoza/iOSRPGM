@@ -21,6 +21,9 @@ final class AppSettings: ObservableObject {
         static let touchWithPad = "settings.touchWithPad"
         static let autoRotate = "settings.autoRotate"
         static let scaling = "settings.scaling"
+        static let convertMedia = "settings.convertMediaAtImport"
+        // Old split keys (builds 16–28), kept only so the first
+        // launch after build 29 can migrate them — see init.
         static let convertOgg = "settings.convertOggAtImport"
         static let convertWebm = "settings.convertWebmAtImport"
         static let autoBackup = "settings.autoBackupSaves"
@@ -82,20 +85,15 @@ final class AppSettings: ObservableObject {
 
     // MARK: - Import & Backup
 
-    /// Convert .ogg audio to .m4a during import (default on). When
-    /// off, imports skip conversion and unconverted games rely on
-    /// the runtime WASM decoder shim.
-    @Published var convertOggAtImport: Bool {
-        didSet { UserDefaults.standard.set(convertOggAtImport, forKey: Key.convertOgg) }
-    }
-    /// Convert .webm movies to .mp4 during import (default on).
-    /// When off, imports skip conversion and the game relies on
-    /// WebKit playing the .webm — which it can't for VP8/VP9, so
-    /// the title movie just won't play. Files AVFoundation can't
-    /// read are logged with their real codec and left as-is (see
-    /// VideoConverter for the ffmpeg fallback).
-    @Published var convertWebmAtImport: Bool {
-        didSet { UserDefaults.standard.set(convertWebmAtImport, forKey: Key.convertWebm) }
+    /// Convert media at import (default on): the one converter
+    /// (build 29) turns .ogg audio into .m4a and .webm movies
+    /// into .mp4 in a single import pass, both decoded on the
+    /// phone. When off, imports skip conversion and unconverted
+    /// games rely on the runtime WASM decoder shim for audio —
+    /// and their title movies simply won't play, since WebKit
+    /// cannot decode VP8/VP9 at all.
+    @Published var convertMediaAtImport: Bool {
+        didSet { UserDefaults.standard.set(convertMediaAtImport, forKey: Key.convertMedia) }
     }
     /// Back up the player save data (localStorage) to
     /// Documents/Saves/ when a game starts.
@@ -114,8 +112,19 @@ final class AppSettings: ObservableObject {
         self.touchWithPad = d.object(forKey: Key.touchWithPad) as? Bool ?? true
         self.autoRotate = d.object(forKey: Key.autoRotate) as? Bool ?? true
         self.scaling = Scaling(rawValue: d.string(forKey: Key.scaling) ?? "fit") ?? .fit
-        self.convertOggAtImport = d.object(forKey: Key.convertOgg) as? Bool ?? true
-        self.convertWebmAtImport = d.object(forKey: Key.convertWebm) as? Bool ?? true
+        // Build 29 migration: the old split settings become the
+        // one media toggle. If the user had turned either off,
+        // stay off (conservative — never re-enable something they
+        // disabled); otherwise default on.
+        let mediaDefault: Bool = {
+            if d.object(forKey: Key.convertMedia) != nil {
+                return d.object(forKey: Key.convertMedia) as? Bool ?? true
+            }
+            let ogg = d.object(forKey: Key.convertOgg) as? Bool ?? true
+            let webm = d.object(forKey: Key.convertWebm) as? Bool ?? true
+            return ogg && webm
+        }()
+        self.convertMediaAtImport = mediaDefault
         self.autoBackupSaves = d.object(forKey: Key.autoBackup) as? Bool ?? true
     }
 
@@ -129,8 +138,7 @@ final class AppSettings: ObservableObject {
         touchWithPad = true
         autoRotate = true
         scaling = .fit
-        convertOggAtImport = true
-        convertWebmAtImport = true
+        convertMediaAtImport = true
         autoBackupSaves = true
     }
 

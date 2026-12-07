@@ -124,13 +124,12 @@ struct SettingsView: View {
 
     private var importBackupSection: some View {
         Section {
-            Toggle("Convert OGG audio at import", isOn: $settings.convertOggAtImport)
-            Toggle("Convert WebM video at import", isOn: $settings.convertWebmAtImport)
+            Toggle("Convert media at import", isOn: $settings.convertMediaAtImport)
             Toggle("Auto backup saves", isOn: $settings.autoBackupSaves)
         } header: {
             Text("Import & Backup")
         } footer: {
-            Text("Converting OGG audio at import makes each game's audio playable files on disk, so it plays natively. When it's off, imports skip conversion and the game relies on the built-in decoder while playing. Auto backup saves a copy of your save data to Files (Documents/Saves) every time a game starts.")
+            Text("Converting media at import makes each game's audio and movies playable files on disk — .ogg audio becomes .m4a and .webm movies become .mp4, both converted on the phone in one pass — so they play natively. When it's off, imports skip conversion and the game relies on the built-in decoder for audio while playing, and its title movies won't play at all. Auto backup saves a copy of your save data to Files (Documents/Saves) every time a game starts.")
         }
     }
 
@@ -139,7 +138,7 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section("About") {
             LabeledContent("App", value: "iOSRPGM")
-            LabeledContent("Version", value: "Build 28")
+            LabeledContent("Version", value: "Build 29")
             LabeledContent("Platform", value: "iPhone")
             Button(role: .destructive) {
                 showResetConfirm = true
