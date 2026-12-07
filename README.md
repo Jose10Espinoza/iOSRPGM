@@ -249,16 +249,40 @@ toggles.
 
 ### Library — grid, search, Continue Playing, Storage Manager
 
-The library is a grid of game cards with cover art (the game's
-title image from `img/titles1`, `img/titles2`, or `img/pictures`,
-else a placeholder with the game's initials), a search bar, a
-**Continue Playing** row at the top for the most recently played
-game with its accumulated play time, and a prominent purple **Add
-Game** button. The ⋯ menu holds Settings, **Storage Manager**
+The library is a grid of game cards with cover art (see "Cover
+images" below), a search bar, a **Continue Playing** row at the
+top for the most recently played game with its accumulated play
+time, and a prominent purple **Add Game** button. The ⋯ menu holds Settings, **Storage Manager**
 (each game with its on-disk size and a Delete option), and
 **Backup All Saves** (writes a copy of all save data to
 Files → iOSRPGM → Saves → AllGames). Long-press a game still
 opens Plugins & Settings, and swipe-to-delete still works.
+
+### Cover images — auto-detected icon, or a custom pick
+
+A game's cover is resolved in this order, first match wins:
+
+1. **Custom** — an image you picked for that game (see below),
+   stored as a copy in Files → iOSRPGM → Covers, so it survives
+   re-importing the game and is deleted with the game.
+2. **Icon** — the game's own icon, auto-detected with no picking
+   needed: `icon/icon.png`, `icon.png`, `www/icon/icon.png`,
+   `www/icon.png`, then any `.png` inside an `icon` folder. This
+   is how a game's chibi pixel-art icon becomes its cover.
+3. **Default** — the game's title image from `img/titles1`,
+   `img/titles2`, or `img/pictures`, else a placeholder with the
+   game's initials.
+
+Long-press a game → Plugins & Settings → Settings tab → **Cover
+Image** to see the current cover and where it came from (Custom /
+Icon / Default), and to change it: **From Files** (any PNG/JPG on
+the device), **From Gallery** (one photo, no library permission
+needed), **From Game Folder** (an in-app browser of the game's own
+folder — tap a folder to go in, tap an image to preview it with
+its filename and size, then "Set as Cover"), or **Default** (forget
+the custom pick and go back to the icon, or the title image when
+there is no icon). The library card and the Continue Playing row
+both update immediately, and the pick survives app restarts.
 
 Saves live in the player's localStorage, shared by every game on
 the one localhost origin — a backup is always a snapshot of all

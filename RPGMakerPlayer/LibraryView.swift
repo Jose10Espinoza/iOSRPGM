@@ -660,11 +660,13 @@ struct LibraryView: View {
 
 // MARK: - Cover art
 
-/// A game's cover thumbnail: the title image when the game has one
-/// (img/titles1, then img/titles2, then img/pictures — first image
-/// in each), else a plain purple placeholder with the game's
-/// initials. Never crashes on a missing image; loads off the main
-/// thread and caches, so scrolling the grid stays smooth.
+/// A game's cover thumbnail, resolved by GameCover: a custom pick
+/// first, then the game's own auto-detected icon, then the title
+/// image (img/titles1, then img/titles2, then img/pictures), else a
+/// plain purple placeholder with the game's initials. Never crashes
+/// on a missing image; loads off the main thread and caches, so
+/// scrolling the grid stays smooth. Reloads when the game's cover
+/// changes (GameCover.didChangeNotification).
 ///
 /// Build 17: the whole image is always shown, never cropped.
 /// The old version used scaledToFill with no fixed frame, so a
@@ -676,12 +678,18 @@ struct LibraryView: View {
 /// width, so a card can never grow unbounded. Large images are
 /// also downsampled on load (max 1024px) so a huge source file
 /// cannot push the layout around.
-private struct CoverImage: View {
+struct CoverImage: View {
     let game: GameInfo
 
     @State private var image: UIImage?
 
     private static var cache = NSCache<NSString, UIImage>()
+
+    /// Drop one game's cached thumbnail (called when its cover
+    /// changes). The view reloads via the notification below.
+    static func invalidateCache(for folderName: String) {
+        cache.removeObject(forKey: folderName as NSString)
+    }
 
     var body: some View {
         ZStack {
@@ -703,6 +711,12 @@ private struct CoverImage: View {
         }
         .aspectRatio(4 / 3, contentMode: .fit)
         .onAppear { load() }
+        .onReceive(NotificationCenter.default.publisher(for: GameCover.didChangeNotification)) { note in
+            guard let folder = note.object as? String, folder == game.folderName else { return }
+            Self.cache.removeObject(forKey: game.folderName as NSString)
+            image = nil
+            load()
+        }
     }
 
     private var initials: String {
@@ -718,9 +732,9 @@ private struct CoverImage: View {
             image = cached
             return
         }
-        let root = game.rootURL
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let url = coverURL(in: root),
+            // Custom pick → auto-detected icon → title image.
+            guard let url = GameCover.resolvedCoverURL(for: game),
                   let loaded = UIImage(contentsOfFile: url.path) else { return }
             let thumb = downsampled(loaded, maxDimension: 1024)
             Self.cache.setObject(thumb, forKey: key)
@@ -743,21 +757,6 @@ private struct CoverImage: View {
         }
     }
 
-    /// First image in img/titles1, img/titles2, then img/pictures.
-    private func coverURL(in root: URL) -> URL? {
-        let fm = FileManager.default
-        for dir in ["img/titles1", "img/titles2", "img/pictures"] {
-            let folder = root.appendingPathComponent(dir)
-            guard let files = try? fm.contentsOfDirectory(
-                at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-            ) else { continue }
-            let images = files
-                .filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            if let first = images.first { return first }
-        }
-        return nil
-    }
 }
 
 // MARK: - Storage Manager

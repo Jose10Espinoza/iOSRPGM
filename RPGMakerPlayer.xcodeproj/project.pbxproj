@@ -48,6 +48,7 @@
 		E8EAA7DAACFE415A91D43A9D /* AudioConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E189BF80B934055B791D9C9 /* AudioConverter.swift */; };
 		AAA6D749F643480CB650D462 /* SaveBackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */; };
 		004881872244475EA753AF4E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E0CC610E8441F5850B6D45 /* SettingsView.swift */; };
+		888BFBAEC6D8455C997FECF4 /* GameCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCDB145364DB4A6E8BD86F35 /* GameCover.swift */; };
 		63CB051DDEFD97854341582B /* ogg-vorbis-decoder.min.js in Resources */ = {isa = PBXBuildFile; fileRef = D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */; };
 		A1AF4946774DAF972D0B9D8F /* VorbisDecode.c in Sources */ = {isa = PBXBuildFile; fileRef = F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */; };
 		EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */ = {isa = PBXBuildFile; fileRef = F0D3829A11AA88FCBBB4FC2D /* bitwise.c */; };
@@ -119,6 +120,7 @@
 		2E189BF80B934055B791D9C9 /* AudioConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioConverter.swift; sourceTree = "<group>"; };
 		5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveBackupManager.swift; sourceTree = "<group>"; };
 		B8E0CC610E8441F5850B6D45 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		CCDB145364DB4A6E8BD86F35 /* GameCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameCover.swift; sourceTree = "<group>"; };
 		D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ogg-vorbis-decoder.min.js; sourceTree = "<group>"; };
 		443258BCCD22780B08B00D59 /* VorbisDecode.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VorbisDecode.h; sourceTree = "<group>"; };
 		F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = VorbisDecode.c; sourceTree = "<group>"; };
@@ -232,6 +234,7 @@
 			2E189BF80B934055B791D9C9 /* AudioConverter.swift */,
 			5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */,
 			B8E0CC610E8441F5850B6D45 /* SettingsView.swift */,
+			CCDB145364DB4A6E8BD86F35 /* GameCover.swift */,
 			CA6EEA65F59F261560980B5F /* OggVorbis */,
 			D241F883A65E57F22CFF1050 /* Vorbis */,
 			7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */,
@@ -468,6 +471,7 @@
 			E8EAA7DAACFE415A91D43A9D /* AudioConverter.swift in Sources */,
 			AAA6D749F643480CB650D462 /* SaveBackupManager.swift in Sources */,
 			004881872244475EA753AF4E /* SettingsView.swift in Sources */,
+			888BFBAEC6D8455C997FECF4 /* GameCover.swift in Sources */,
 			4DFB337CE748218AC2410C7E /* Archive+BackingConfiguration.swift in Sources */,
 			32027EAE886A489FFAB6B877 /* Archive+Deprecated.swift in Sources */,
 			EEBCBD64B7AAB72BD260CE15 /* Archive+Helpers.swift in Sources */,

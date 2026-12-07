@@ -1,5 +1,7 @@
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Per-game options, opened by long-pressing a game in the library.
 ///
@@ -26,6 +28,11 @@ struct GameOptionsSheet: View {
     @State private var convertTotal = 0
     @State private var convertDetail = ""
     @State private var convertResult: String?
+    @State private var coverSource: GameCover.Source = .title
+    @State private var showFileCoverPicker = false
+    @State private var showPhotoCoverPicker = false
+    @State private var showFolderCoverBrowser = false
+    @State private var coverMessage: String?
 
     /// Plugins matching the search, by name or description
     /// (case-insensitive substring). Empty search shows the full list.
@@ -65,6 +72,27 @@ struct GameOptionsSheet: View {
             .onAppear {
                 reload()
                 backupExists = PluginManager.backupExists(game: game)
+                coverSource = GameCover.source(for: game)
+            }
+            .fileImporter(
+                isPresented: $showFileCoverPicker,
+                allowedContentTypes: [UTType.png, UTType.jpeg],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first { setCoverFromFile(url) }
+                case .failure(let error):
+                    coverMessage = "Couldn't open that file: \(error.localizedDescription)"
+                }
+            }
+            .sheet(isPresented: $showPhotoCoverPicker) {
+                PhotoCoverPicker { image in
+                    setCoverFromImage(image)
+                }
+            }
+            .sheet(isPresented: $showFolderCoverBrowser) {
+                GameFolderCoverBrowser(game: game)
             }
             .sheet(isPresented: $showDebugLog) {
                 NavigationStack {
@@ -173,6 +201,46 @@ struct GameOptionsSheet: View {
                 Text("Restoring puts back the original plugins.js from before your first change, and deletes the backup. Audio: this build decodes the game's .ogg files in the player (built-in Vorbis decoder) — if you still hear nothing, check the debug log for an 'ogg' line.")
             }
             Section {
+                HStack(spacing: 12) {
+                    CoverImage(game: game)
+                        .frame(width: 96, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Cover: \(coverSource.label)")
+                            .font(.subheadline.weight(.semibold))
+                        Text(coverSource.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Button { showFileCoverPicker = true } label: {
+                    Label("From Files", systemImage: "folder")
+                }
+                Button { showPhotoCoverPicker = true } label: {
+                    Label("From Gallery", systemImage: "photo")
+                }
+                Button { showFolderCoverBrowser = true } label: {
+                    Label("From Game Folder", systemImage: "folder.badge.plus")
+                }
+                Button {
+                    GameCover.removeCustomCover(for: game)
+                    coverSource = GameCover.source(for: game)
+                    coverMessage = "Cover reset to the default."
+                } label: {
+                    Label("Default", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(coverSource != .custom)
+                if let coverMessage {
+                    Text(coverMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Cover Image")
+            } footer: {
+                Text("Choose a cover from device files, your photo library, or this game's own folder without leaving the app. Without a custom pick, the game's own icon is used when it has one, otherwise its title image.")
+            }
+            Section {
                 Button {
                     convertAudio()
                 } label: {
@@ -217,6 +285,37 @@ struct GameOptionsSheet: View {
                         .foregroundStyle(.red)
                 }
             }
+        }
+    }
+
+    // MARK: - Cover image
+
+    /// From Files: copy the picked image into Covers/ as this
+    /// game's custom cover. The picker URL is security-scoped, so
+    /// access it while copying.
+    private func setCoverFromFile(_ url: URL) {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard accessing else {
+            coverMessage = "Couldn't access that file."
+            return
+        }
+        if GameCover.setCustomCover(from: url, for: game) {
+            coverSource = .custom
+            coverMessage = "Cover set from \(url.lastPathComponent)."
+        } else {
+            coverMessage = "That file couldn't be used as a cover — it may not be a readable image."
+        }
+    }
+
+    /// From Gallery: store the picked photo as this game's custom
+    /// cover.
+    private func setCoverFromImage(_ image: UIImage) {
+        if GameCover.setCustomCover(image: image, for: game) {
+            coverSource = .custom
+            coverMessage = "Cover set from your photo library."
+        } else {
+            coverMessage = "That photo couldn't be used as a cover."
         }
     }
 

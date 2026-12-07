@@ -155,6 +155,9 @@ final class GameLibrary: ObservableObject {
 
     func delete(_ game: GameInfo) {
         try? FileManager.default.removeItem(at: game.folderURL)
+        // The custom cover lives outside the game folder, so it
+        // would otherwise orphan — remove it with the game.
+        GameCover.removeCustomCover(for: game)
         refresh()
     }
 
