@@ -390,13 +390,13 @@ struct GameOptionsSheet: View {
                 isConvertingMedia = false
                 if result.totalFiles == 0 {
                     convertResult = "No audio or movies found that needed converting — this game may already be converted."
-                } else if result.totalFailed == 0 {
+                } else if result.totalFailed.isEmpty {
                     convertResult = "Done — \(result.totalConverted) file(s) converted (\(result.audioConverted) audio, \(result.videoConverted) video)."
                 } else {
                     var failed: [String] = []
                     failed.append(contentsOf: result.audioFailed.prefix(3))
                     failed.append(contentsOf: result.videoFailed.prefix(3))
-                    convertResult = "Done — \(result.totalConverted) of \(result.totalFiles) converted. \(result.totalFailed) failed and will fall back (audio uses the built-in decoder; video needs the PC ffmpeg step — see the debug log): \(failed.joined(separator: ", "))"
+                    convertResult = "Done — \(result.totalConverted) of \(result.totalFiles) converted. \(result.totalFailed.count) failed and will fall back (audio uses the built-in decoder; video needs the PC ffmpeg step — see the debug log): \(failed.joined(separator: ", "))"
                 }
                 DebugLog.log("media convert game=\"\(game.title)\" total=\(result.totalFiles) converted=\(result.totalConverted) failed=\(result.totalFailed)")
             }

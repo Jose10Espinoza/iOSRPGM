@@ -311,7 +311,7 @@ enum MediaConverter {
     /// (their native rates are not ones it accepts for AAC
     /// output). The output is therefore always 44.1 kHz stereo
     /// AAC — the canonical combination — and the converter
-    /// resamples / upmixes the native PCM to it (AVMediaConverter
+    /// resamples / upmixes the native PCM to it (AVAudioConverter
     /// does rate conversion and mono→stereo mapping natively),
     /// so the file's native rate no longer matters. Resampling
     /// preserves pitch and duration; 44.1 kHz is CD quality, so
@@ -322,7 +322,7 @@ enum MediaConverter {
     /// CONVERTER with `OSStatus error -1`, and every one of them
     /// was a low-rate stream (22050 Hz mono, one 11025 Hz
     /// stereo) — i.e. exactly the files whose native rate
-    /// differs from the 44.1 kHz output, so AVMediaConverter had
+    /// differs from the 44.1 kHz output, so AVAudioConverter had
     /// to resample them. Files already at 44.1 kHz converted
     /// fine, so the converter's own resampler is the suspect
     /// (its block-based input protocol gives it one buffer at a
@@ -338,8 +338,8 @@ enum MediaConverter {
     ///
     /// Decode `oggData` and encode it to `destination`, trying
     /// three encode strategies in order and returning the first
-    /// that works: AAC via AVMediaConverter, ALAC via
-    /// AVMediaConverter, then AVAssetWriter. Each strategy
+    /// that works: AAC via AVAudioConverter, ALAC via
+    /// AVAudioConverter, then AVAssetWriter. Each strategy
     /// re-decodes from scratch (the decode is cheap and
     /// deterministic), so a failed attempt leaves nothing
     /// behind. Throws a ConverterError naming every failed
@@ -501,7 +501,7 @@ enum MediaConverter {
         // Its input is the normalized format, so it never
         // resamples — it only converts int16 to the file's PCM
         // processing format at the same rate.
-        guard let converter = AVMediaConverter(from: encodeFormat, to: output.processingFormat) else {
+        guard let converter = AVAudioConverter(from: encodeFormat, to: output.processingFormat) else {
             throw ConverterError.encodeFailed("\(path): could not create audio converter")
         }
 
@@ -665,7 +665,7 @@ enum MediaConverter {
     /// actually given.
     private static func encodeChunk(
         _ inBuffer: AVAudioPCMBuffer?, isLast: Bool,
-        converter: AVMediaConverter, output: AVAudioFile, path: String
+        converter: AVAudioConverter, output: AVAudioFile, path: String
     ) throws {
         let outFormat = converter.outputFormat
         let inFormat = converter.inputFormat
@@ -680,7 +680,7 @@ enum MediaConverter {
         // Frames of inBuffer already handed to the converter,
         // across every block invocation in this call.
         var handedOut: AVAudioFrameCount = 0
-        var status: AVMediaConverterOutputStatus = .endOfStream
+        var status: AVAudioConverterOutputStatus = .endOfStream
         repeat {
             guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: outCapacity) else {
                 throw ConverterError.encodeFailed("could not allocate output buffer")
@@ -767,7 +767,7 @@ enum MediaConverter {
     /// (from the normalizer's stage) through the converter.
     private static func encodeStagedFrames(
         _ frames: ArraySlice<Int16>, format: AVAudioFormat,
-        converter: AVMediaConverter, output: AVAudioFile, path: String
+        converter: AVAudioConverter, output: AVAudioFile, path: String
     ) throws {
         let count = frames.count / 2
         guard let buffer = AVAudioPCMBuffer(
@@ -784,7 +784,7 @@ enum MediaConverter {
     // MARK: - AVAssetWriter fallback (Build 21)
 
     /// Encode normalized PCM to `destination` with AVAssetWriter
-    /// — the last resort for files both AVMediaConverter paths
+    /// — the last resort for files both AVAudioConverter paths
     /// reject. AVAssetWriter is the standard iOS AAC encoder
     /// (what recording apps use): it takes CMSampleBuffers of
     /// PCM and handles AAC framing, priming, and the .m4a
@@ -982,7 +982,7 @@ enum MediaConverter {
     // MARK: - PCM normalization (Build 20)
 
     /// Normalizes decoded PCM to 44.1 kHz stereo int16 in code,
-    /// so AVMediaConverter never has to resample (see the Build
+    /// so AVAudioConverter never has to resample (see the Build
     /// 20 note in convertFile). Linear interpolation: for the
     /// exact integer ratios in the wild (22050->44100 is 2x,
     /// 11025->44100 is 4x) this is exact; for other ratios it is
@@ -1235,7 +1235,7 @@ private struct DecodedInfo {
     }
 
     /// Per-lane reusable state: a scratch PCM buffer. (Build 19
-    /// removed the per-format AVMediaConverter cache: a fresh
+    /// removed the per-format AVAudioConverter cache: a fresh
     /// converter is created per file in convertFile, so no
     /// reset() state can leak from one file into the next.)
     /// Each lane owns its own state — never shared across tasks.
