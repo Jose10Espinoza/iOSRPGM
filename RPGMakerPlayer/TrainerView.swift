@@ -181,7 +181,7 @@ private struct GoldTab: View {
                     }
                 }
             }
-            Section("Set Gold") {
+            Section {
                 HStack {
                     TextField("Amount", text: $amountText)
                         .keyboardType(.numberPad)
@@ -190,6 +190,8 @@ private struct GoldTab: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(isWorking || Int(amountText) == nil)
                 }
+            } header: {
+                Text("Set Gold")
             } footer: {
                 Text("Set Gold adds or removes the difference, so it works from any current amount.")
             }
@@ -251,19 +253,23 @@ private struct BattleTab: View {
                 Button("Refresh") { Task { await check() } }
                     .disabled(isWorking)
             }
-            Section("Recovery") {
+            Section {
                 Button("Full Heal") { Task { await heal() } }
                     .disabled(isWorking)
+            } header: {
+                Text("Recovery")
             } footer: {
                 Text("Restores the whole party's HP and MP and clears states. Works any time the game is loaded.")
             }
-            Section("Battle") {
+            Section {
                 Button("Instant Win") { Task { await instantWin() } }
                     .disabled(isWorking || !battling)
                 Button("Instant Defeat") { Task { await instantDefeat() } }
                     .disabled(isWorking || !battling)
                 Button("1 HP Mode") { Task { await oneHP() } }
                     .disabled(isWorking || !battling)
+            } header: {
+                Text("Battle")
             } footer: {
                 Text("Instant Win defeats every enemy on the field, so the engine's own victory check fires. Instant Defeat does the same to the party. Only available while a battle is running.")
             }
@@ -336,7 +342,7 @@ private struct SpecialTab: View {
 
     var body: some View {
         List {
-            Section("Movement Speed") {
+            Section {
                 Picker("Speed", selection: $speedIndex) {
                     Text("1x").tag(0)
                     Text("2x").tag(1)
@@ -348,10 +354,12 @@ private struct SpecialTab: View {
                 .onChange(of: speedIndex) { _, _ in
                     Task { await applySpeed() }
                 }
+            } header: {
+                Text("Movement Speed")
             } footer: {
                 Text("4x caps at the engine's maximum speed (6) — the game can't move faster than that.")
             }
-            Section("Teleport") {
+            Section {
                 HStack(spacing: 8) {
                     TextField("Map", text: $mapId)
                         .keyboardType(.numberPad)
@@ -367,10 +375,12 @@ private struct SpecialTab: View {
                     .disabled(isWorking || Int(mapId) == nil || Int(x) == nil || Int(y) == nil)
                 Button("Use Current Position") { Task { await readPosition() } }
                     .disabled(isWorking)
+            } header: {
+                Text("Teleport")
             } footer: {
                 Text("Transfers the player to a map ID at X/Y. Use Current Position to fill in where you are now.")
             }
-            Section("Saved Position") {
+            Section {
                 Text(savedPosText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -378,6 +388,8 @@ private struct SpecialTab: View {
                     .disabled(isWorking)
                 Button("Load Pos") { Task { await loadPos() } }
                     .disabled(isWorking)
+            } header: {
+                Text("Saved Position")
             } footer: {
                 Text("Save Pos remembers where you are; Load Pos teleports you back there.")
             }
