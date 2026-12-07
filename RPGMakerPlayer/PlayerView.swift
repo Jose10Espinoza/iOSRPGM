@@ -69,10 +69,23 @@ final class GamePlayer: ObservableObject {
     /// give the sync a localStorage to read/write before the game
     /// page loads.
     var preloadDone = false
+    /// True once the game page itself finished loading. The
+    /// onDisappear save export only runs when this is set: in
+    /// build 23 a player that died before loading still exported
+    /// "0 keys" on exit — harmless (the export writes nothing when
+    /// empty), but a failed load must never be able to touch the
+    /// profile at all, so the export is gated on a real load.
+    var didLoadGame = false
 
     /// Localhost server serving this game's folder. Kept alive for
     /// the whole player session — stopping it would kill the page.
     private let server: LocalGameServer
+    /// Set when stopServer() runs. The server-start completion is
+    /// dispatched to the main thread, so it can land AFTER the
+    /// player was torn down (build 23: the completion loaded the
+    /// preload against the just-stopped server and failed -1004).
+    /// The completion checks this and loads nothing when set.
+    private var serverStopped = false
     /// Receives the game's JS errors via the "rpgConsole" message
     /// handler. Kept alive here (the user content controller also
     /// retains it) for the whole player session.
@@ -158,14 +171,37 @@ final class GamePlayer: ObservableObject {
         self.server = server
         logAudioInventory(root: gameRoot)
         DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
+        startServer()
+    }
+
+    /// Whether the localhost server is actually listening right
+    /// now. A reload loads against it only when this is true —
+    /// otherwise it restarts the server first (build 24).
+    var serverIsRunning: Bool { server.isRunning }
+
+    /// Start (or restart) the server, then load the save-sync
+    /// preload page and the game — but only while the server is
+    /// confirmed up and this player is still alive.
+    private func startServer() {
+        serverStopped = false
         server.start { [weak self] port in
             guard let self else { return }
+            // The completion is dispatched to the main thread, so
+            // it can land after stopServer() ran (build 23: the
+            // player was torn down 26 ms after creation, and this
+            // completion then loaded the preload against the dead
+            // server). Never load into a torn-down player.
+            guard !self.serverStopped else {
+                DebugLog.log("server start completed after the player was dismissed — not loading")
+                return
+            }
             guard let port else {
-                // No free localhost port (shouldn't happen): fall back
-                // to loading the file directly. XHR from file:// may
-                // be blocked, but a black screen beats a crash.
-                DebugLog.log("http server failed — falling back to loadFileURL")
-                self.webView.loadFileURL(self.game.indexURL, allowingReadAccessTo: self.game.folderURL)
+                // No free localhost port: say so plainly instead of
+                // showing a generic "could not connect" — and load
+                // nothing. Try Again restarts the server (reload).
+                DebugLog.log("http server failed to start — no free localhost port")
+                self.isLoading = false
+                self.loadError = "The game's local server couldn't start (no free port on this iPhone). Tap Try Again — the player will try to start the server again."
                 return
             }
             let url = URL(string: "http://127.0.0.1:\(port)/index.html")!
@@ -177,6 +213,9 @@ final class GamePlayer: ObservableObject {
     }
 
     func stopServer() {
+        serverStopped = true
+        baseURL = nil
+        preloadURL = nil
         consoleHandler.flushRepeatSummary()
         DebugLog.log("http server stopping game=\"\(game.title)\"")
         server.stop()
@@ -225,18 +264,22 @@ final class GamePlayer: ObservableObject {
         isLoading = true
         preloadDone = false
         DebugLog.log("reload tapped game=\"\(game.title)\"")
-        if let preloadURL {
+        if serverIsRunning, let preloadURL {
             // Re-run the save sync first (it may have changed while
             // the player was open — e.g. a profile import), then the
             // game page.
             DebugLog.log("loading preload (save sync) then game")
             webView.load(URLRequest(url: preloadURL))
-        } else if let baseURL {
+        } else if serverIsRunning, let baseURL {
             DebugLog.log("loading game over http url=\"\(baseURL.absoluteString)\"")
             webView.load(URLRequest(url: baseURL))
         } else {
-            DebugLog.log("loadFileURL started index=\"\(game.indexURL.path)\"")
-            webView.loadFileURL(game.indexURL, allowingReadAccessTo: game.folderURL)
+            // The server is not listening (build 23: Try Again
+            // loaded against the stopped server and failed -1004
+            // every time). Restart it first — the game loads from
+            // the start completion, only once the server is up.
+            DebugLog.log("reload: server not running — restarting it before loading")
+            startServer()
         }
     }
 
@@ -341,7 +384,10 @@ struct GameWebView: UIViewRepresentable {
                 return
             }
             DebugLog.log("didFinish navigation")
-            Task { @MainActor in self.player.isLoading = false }
+            Task { @MainActor in
+                self.player.isLoading = false
+                self.player.didLoadGame = true
+            }
             measureFillScale(in: webView)
             // Auto backup saves (Settings): zip the profile's
             // save files now, before this session's play overwrites
@@ -393,7 +439,7 @@ struct GameWebView: UIViewRepresentable {
             DebugLog.log("didFail navigation error=\"\(error.localizedDescription)\" (\( (error as NSError).domain) \((error as NSError).code))")
             Task { @MainActor in
                 self.player.isLoading = false
-                self.player.loadError = error.localizedDescription
+                self.player.loadError = self.errorText(for: error)
             }
         }
 
@@ -403,8 +449,23 @@ struct GameWebView: UIViewRepresentable {
             DebugLog.log("didFailProvisionalNavigation error=\"\(error.localizedDescription)\" (\( (error as NSError).domain) \((error as NSError).code))")
             Task { @MainActor in
                 self.player.isLoading = false
-                self.player.loadError = error.localizedDescription
+                self.player.loadError = self.errorText(for: error)
             }
+        }
+
+        /// The error text for a failed load. A -1004 ("Could not
+        /// connect to the server") while the local server isn't
+        /// listening is the server's failure, not the game's — say
+        /// so, and say Try Again restarts it (build 23 showed the
+        /// bare -1004 for a server that had been stopped by the
+        /// player's own teardown, which said nothing useful).
+        private func errorText(for error: Error) -> String {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCannotConnectToHost
+                && !player.serverIsRunning {
+                return "The game's local server stopped before the game could load. Tap Try Again — the player will restart the server first."
+            }
+            return error.localizedDescription
         }
 
         /// The web content process died (most commonly the OS killed
@@ -621,10 +682,18 @@ struct PlayerView: View {
             // Export the session's saves to the profile files
             // before the web view is torn down — after this the
             // localStorage is gone, so this is the last chance.
-            // Runs synchronously-ish (the task completes on a
-            // background queue while the view dismisses).
-            Task {
-                await player.exportSaves()
+            // Only when the game actually loaded, though: a player
+            // that died before loading has no session saves, and a
+            // failed-load exit must never touch the profile (build
+            // 23 logged "save export on exit: 0 keys" on every
+            // failed launch — the export writes nothing when empty,
+            // but the export is now skipped outright instead).
+            if player.didLoadGame {
+                Task {
+                    await player.exportSaves()
+                }
+            } else {
+                DebugLog.log("player disappeared before the game loaded — no save export (profile untouched)")
             }
             player.stopServer()
             controllers.releaseAll()

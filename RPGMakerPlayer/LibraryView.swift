@@ -17,9 +17,12 @@ struct LibraryView: View {
 
     @State private var showZipImporter = false
     @State private var showFolderImporter = false
-    @State private var selectedGame: GameInfo?
-    /// The game whose detail page is open (tap a card). Play from
-    /// there launches the player via selectedGame.
+    /// The game whose detail page is open (tap a card). Play is
+    /// launched from the detail page itself — the player is
+    /// presented by GameDetailView, never from here after the
+    /// detail sheet is dismissed (build 23 did that and the
+    /// sheet's dismissal tore the player down ~26 ms after it
+    /// appeared; see GameDetailView).
     @State private var detailGame: GameInfo?
     /// The game whose Manage Saves sheet is open (long-press menu
     /// or the detail page).
@@ -168,20 +171,10 @@ struct LibraryView: View {
                 Text("“\(game.title)” will be removed from this iPhone. Its save files are kept in Files → iOSRPGM → Saves, so re-importing the game later brings them back.")
             }
             .sheet(item: $detailGame) { game in
-                GameDetailView(game: game) {
-                    // Dismiss the detail sheet first, then launch
-                    // the player on the next runloop — presenting
-                    // the full-screen player from inside the sheet
-                    // in the same transaction is unreliable.
-                    detailGame = nil
-                    DispatchQueue.main.async { selectedGame = game }
-                }
+                GameDetailView(game: game)
             }
             .sheet(item: $savesGame) { game in
                 ManageSavesView(game: game)
-            }
-            .fullScreenCover(item: $selectedGame) { game in
-                PlayerView(game: game) { selectedGame = nil }
             }
             .sheet(item: $optionsGame) { game in
                 GameOptionsSheet(game: game)

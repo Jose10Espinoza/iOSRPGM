@@ -31,6 +31,16 @@ final class LocalGameServer {
     private var listener: NWListener?
     private var completion: ((UInt16?) -> Void)?
     private var finished = false
+    /// The port actually bound, once the listener is ready. Nil
+    /// while starting, after stop, or when no port worked — this
+    /// is what `isRunning` reads, so the player can tell whether
+    /// a reload may load against the server or must restart it
+    /// first (build 24: a reload after the server died loaded
+    /// against a dead listener and failed -1004 every time).
+    private var boundPort: UInt16?
+
+    /// True once the listener is ready and not yet stopped.
+    var isRunning: Bool { boundPort != nil }
 
     /// Preferred ports, in order. 8123 first so the origin (and
     /// therefore saves) is stable across launches.
@@ -42,12 +52,27 @@ final class LocalGameServer {
 
     /// Start listening. Calls completion exactly once, on the main
     /// thread, with the port actually bound, or nil if no port worked.
+    /// Restartable: a stopped server can be started again (a reload
+    /// after the server died re-binds 8123 first, so the origin —
+    /// and the saves — stay stable).
     func start(completion: @escaping (UInt16?) -> Void) {
         self.completion = completion
+        finished = false
+        boundPort = nil
         tryNextPort(at: 0)
     }
 
     func stop() {
+        // Cancel the listener synchronously: a later start() must
+        // be able to re-bind the same port right away, and an
+        // async cancel could still be holding it when the next
+        // start runs (which would push the server to 8124 and
+        // orphan the saves on the 8123 origin). NWListener.cancel
+        // is thread-safe. The 404 summary still flushes on the
+        // server queue.
+        listener?.cancel()
+        listener = nil
+        boundPort = nil
         queue.async { [weak self] in
             guard let self else { return }
             // One summary line per 404 that repeated, so the count
@@ -56,8 +81,6 @@ final class LocalGameServer {
                 DebugLog.log("http 404 \"\(path)\" (x\(count) total — repeats suppressed)")
             }
             self.notFoundCounts.removeAll()
-            self.listener?.cancel()
-            self.listener = nil
         }
     }
 
@@ -112,6 +135,7 @@ final class LocalGameServer {
     private func finish(with port: UInt16?) {
         guard !finished else { return }
         finished = true
+        boundPort = port
         if let port {
             DebugLog.log("http server started port=\(port) root=\"\(root.lastPathComponent)\"")
         } else {

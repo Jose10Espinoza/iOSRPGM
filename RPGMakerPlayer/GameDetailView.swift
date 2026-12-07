@@ -7,12 +7,22 @@ import SwiftUI
 /// Manage Saves + Plugins & Settings buttons. Top bar: close (X)
 /// and a settings gear.
 ///
+/// Play presents the player from THIS page (a fullScreenCover
+/// owned by the detail view). Build 23 did it the other way —
+/// dismiss the detail sheet, then present the player from the
+/// library on the next runloop — and the sheet's dismissal tore
+/// the player down ~26 ms after it appeared (the log: "player
+/// disappeared" before any navigation, server stopped, then the
+/// preload load failed -1004). The player must never be presented
+/// while its presenter is being dismissed, so the detail sheet
+/// stays up underneath the player now; exiting the player returns
+/// here, and X goes back to the library.
+///
 /// RPGPlayer's detail page also has Gallery / Mods / Report Issue /
 /// Favorite — all out of scope for this build; this page is covers,
 /// saves, and play.
 struct GameDetailView: View {
     let game: GameInfo
-    var onPlay: () -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -26,6 +36,9 @@ struct GameDetailView: View {
     @State private var showNewProfile = false
     @State private var newProfileName = ""
     @State private var message: String?
+    /// The player is presented from this page (see above) — never
+    /// via the library after dismissing this sheet.
+    @State private var showPlayer = false
 
     private var dateFormatter: DateFormatter {
         let f = DateFormatter()
@@ -110,7 +123,7 @@ struct GameDetailView: View {
                     .padding(14)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
 
-                    Button { onPlay() } label: {
+                    Button { showPlayer = true } label: {
                         Label("Play", systemImage: "play.fill")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
@@ -169,6 +182,9 @@ struct GameDetailView: View {
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView(settings: AppSettings.shared)
+            }
+            .fullScreenCover(isPresented: $showPlayer) {
+                PlayerView(game: game) { showPlayer = false }
             }
             .alert("New Profile", isPresented: $showNewProfile) {
                 TextField("Profile name", text: $newProfileName)

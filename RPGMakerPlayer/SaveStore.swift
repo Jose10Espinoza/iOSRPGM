@@ -266,6 +266,11 @@ enum SaveStore {
     static func exportCurrent(game: GameInfo, profile: String, from webView: WKWebView) async -> Int {
         guard let all = await readLocalStorage(from: webView) else { return 0 }
         let saves = all.filter { isSaveKey($0.key) }
+        // Never write when there is nothing to write: an export of
+        // 0 keys (e.g. a player that died before the game loaded)
+        // must not create the profile folder, let alone touch the
+        // profile's existing files — a failed load can never
+        // clobber a profile (build 24).
         guard !saves.isEmpty else { return 0 }
         let fm = FileManager.default
         let dir = profileDir(for: game, profile: profile)
