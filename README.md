@@ -198,10 +198,17 @@ Manage Saves; switching never deletes anything.
 game → Manage Saves) lists the save files in the active profile
 with date and size, newest first. From there you can Backup
 (the profile's saves as a zip, in Files → Saves → `<game>` →
-`backups`), Import (a `.json` save file or a `.zip` of saves from
-Files), Share (send selected saves), or Delete selected saves.
+`backups`), Import (a `.json` / `.rpgsave` save file, a bare-named
+save like `file5` / `global` / `drill_global`, or a `.zip` of saves
+from Files — including RPGPlayer's `autobackup.zip` and its dated
+`…saves.zip` full backups, whose entries sit in subfolders; bare
+names are mapped to the localStorage keys the game actually uses,
+and plain-JSON values are LZString-compressed so the engine can
+read them), Share (send selected saves), or Delete selected saves.
 Backup All Saves in the library ⋯ menu zips every game's saves
-into one file in Files → iOSRPGM.
+into one file in Files → iOSRPGM. If an import finds nothing, the
+debug log lists everything that was in the file, and the message
+says how many entries it had.
 
 ### Plugins — turn them off per game
 
@@ -257,8 +264,28 @@ A game imported before build 16 can be converted afterwards:
 long-press it → Plugins & Settings → Settings tab →
 **Convert audio to M4A**. One bad file never fails an import or
 a conversion — it is logged and skipped. Conversion is on by
-default; turn it off in Settings → Import & Backup. WebM video
-is NOT converted — out of scope.
+default; turn it off in Settings → Import & Backup.
+
+Build 25 adds the same treatment for video: when a game is
+imported, every `.webm` under `movies/` is transcoded to H.264
+`.mp4` next to the original (AVAssetExportSession), so title and
+event movies play — WebKit on iOS cannot decode WebM/VP8/VP9, and
+before build 25 the title movie never played (the game's own
+inline-video library failed with an unhandled promise rejection
+every session). The local server serves a converted `.mp4` in
+place of a `.webm` request. A game imported before build 25 can
+be converted afterwards: long-press it → Plugins & Settings →
+Settings tab → **Convert videos to MP4**. One bad file never
+fails an import or a conversion — it is logged and skipped.
+Conversion is on by default; turn it off in Settings → Import &
+Backup ("Convert WebM video at import"). Honest limit:
+AVFoundation cannot READ a WebM/VP8/VP9 file at all on iOS, so a
+`.webm` it can't read is logged with its real container/codec
+(probed from the file header — the player-creation log has a
+`movies inventory:` line per movie file) and left as-is; convert
+it on a PC with `ffmpeg -i in.webm -c:v libx264 -pix_fmt yuv420p
+-c:a aac out.mp4` and drop the `.mp4` next to the `.webm`, and the
+game will play that instead.
 
 Build 20: the converter normalizes every track to 44.1 kHz
 stereo in code before encoding (low-rate tracks — 22050 Hz mono,
