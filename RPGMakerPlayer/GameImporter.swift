@@ -48,6 +48,7 @@ enum GameImporter {
                 throw ImportError.noIndexInFolder
             }
             await convertAudioIfEnabled(in: gameRoot, progress: progress)
+        await convertVideoIfEnabled(in: gameRoot, progress: progress)
             return sourceURL.lastPathComponent
         }
         guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
@@ -58,6 +59,7 @@ enum GameImporter {
         // are not decrypted — use Import Folder for an encrypted game.
         AssetDecrypter.decryptAssets(in: gameRoot)
         await convertAudioIfEnabled(in: gameRoot, progress: progress)
+        await convertVideoIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
@@ -85,6 +87,7 @@ enum GameImporter {
         // a no-op). The web view then loads plain files.
         AssetDecrypter.decryptAssets(in: gameRoot)
         await convertAudioIfEnabled(in: gameRoot, progress: progress)
+        await convertVideoIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: zipURL.deletingPathExtension().lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
@@ -110,6 +113,23 @@ enum GameImporter {
             return
         }
         _ = await AudioConverter.convertGameAudio(
+            gameRoot: gameRoot, progress: progress ?? { _, _, _, _, _ in })
+    }
+
+    /// Convert the game's .webm movies to .mp4 when the setting
+    /// is on (default) — same shape as the audio step above, and
+    /// runs right after it so the import overlay shows one
+    /// conversion after the other. Never fails the import: the
+    /// converter logs per-file failures and its own summary line.
+    /// A .webm AVFoundation can't read (VP8/VP9) is logged with
+    /// its real codec and left as-is — see VideoConverter for
+    /// the ffmpeg fallback.
+    private static func convertVideoIfEnabled(in gameRoot: URL, progress: AudioConverter.ImportProgress?) async {
+        guard AppSettings.shared.convertWebmAtImport else {
+            DebugLog.log("video conversion skipped (setting off)")
+            return
+        }
+        _ = await VideoConverter.convertGameVideos(
             gameRoot: gameRoot, progress: progress ?? { _, _, _, _, _ in })
     }
 

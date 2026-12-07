@@ -170,6 +170,7 @@ final class GamePlayer: ObservableObject {
         let server = LocalGameServer(root: gameRoot)
         self.server = server
         logAudioInventory(root: gameRoot)
+        logMoviesInventory(root: gameRoot)
         DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
         startServer()
     }
@@ -252,6 +253,17 @@ final class GamePlayer: ObservableObject {
             + " se/文字响声_1_键盘.* = \(se.isEmpty ? "none" : se.joined(separator: ","))"
             + " (audio/se: \(fileCount(in: "audio/se")))"
         )
+    }
+
+    /// Movies inventory (build 25): what video files the game
+    /// actually ships, with each file's real container/codec
+    /// probed from its header — so a title movie that doesn't
+    /// play can be diagnosed from the log instead of guessed
+    /// from the extension. See VideoConverter.
+    private func logMoviesInventory(root: URL) {
+        for line in VideoConverter.inventoryLines(gameRoot: root) {
+            DebugLog.log(line)
+        }
     }
 
     /// One press/release of a virtual or physical button.

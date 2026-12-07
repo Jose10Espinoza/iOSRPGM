@@ -209,13 +209,14 @@ struct ManageSavesView: View {
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [.json, .zip],
+                allowedContentTypes: [.json, .zip, .data],
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
                 case .success(let urls):
                     if let url = urls.first { importPickedFile(url) }
                 case .failure(let error):
+                    DebugLog.log("saves: import picker failed: \(error.localizedDescription)")
                     message = "Couldn't open that file: \(error.localizedDescription)"
                 }
             }

@@ -38,9 +38,17 @@ enum SaveBackupManager {
             let dest = backups.appendingPathComponent("saves-\(stamp).zip")
             // Zip the profiles folder only — the destination lives
             // in backups/ next to it, so the zip never contains
-            // itself.
-            try SaveStore.zipDirectory(profiles, to: dest)
-            DebugLog.log("save backup written \"\(dest.lastPathComponent)\" game=\"\(game.folderName)\"")
+            // itself. zipDirectory skips unreadable files instead
+            // of failing the whole backup (build 25), and returns
+            // what actually went in, so the log says which files
+            // the backup holds.
+            let added = try SaveStore.zipDirectory(profiles, to: dest)
+            guard !added.isEmpty else {
+                try? fm.removeItem(at: dest)
+                DebugLog.log("save backup skipped game=\"\(game.folderName)\" — no save files to back up")
+                return
+            }
+            DebugLog.log("save backup written \"\(dest.lastPathComponent)\" game=\"\(game.folderName)\" files=\(added.count) (\(added.prefix(10).joined(separator: ", "))\(added.count > 10 ? ", …" : ""))")
         } catch {
             DebugLog.log("save backup failed game=\"\(game.folderName)\" error=\"\(error.localizedDescription)\"")
         }

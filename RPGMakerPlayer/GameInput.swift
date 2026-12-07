@@ -103,6 +103,33 @@ enum GameConsole {
       }
       wrap('error', 'console.error');
       wrap('warn', 'console.warn');
+      // Video: a title movie's play() promise rejects when WebKit
+      // can't decode the codec (e.g. .webm/VP8 on iOS) — the
+      // game's own inline-video library swallows it, so the only
+      // trace was an "unhandled promise rejection" with no file
+      // name. Report the failing video's src + error name, and
+      // capture-phase media load errors (a <video>/<audio> load
+      // error doesn't bubble to window, so the listener above
+      // never sees it).
+      try {
+        var _play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () {
+          var el = this;
+          var p = _play.call(this);
+          if (p && p.catch) {
+            p.catch(function (e) {
+              send('error', 'media play() rejected for ' + (el.currentSrc || el.src || '(no src)') + ': ' + (e && e.name ? e.name : String(e)), '', 0);
+            });
+          }
+          return p;
+        };
+      } catch (e) {}
+      window.addEventListener('error', function (ev) {
+        var t = ev.target;
+        if (t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO' || t.tagName === 'SOURCE')) {
+          send('error', 'media failed to load: ' + (t.currentSrc || t.src || ''), '', 0);
+        }
+      }, true);
     })();
     """
 

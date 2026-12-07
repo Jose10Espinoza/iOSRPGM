@@ -100,6 +100,7 @@ struct SettingsView: View {
     private var importBackupSection: some View {
         Section {
             Toggle("Convert OGG audio at import", isOn: $settings.convertOggAtImport)
+            Toggle("Convert WebM video at import", isOn: $settings.convertWebmAtImport)
             Toggle("Auto backup saves", isOn: $settings.autoBackupSaves)
         } header: {
             Text("Import & Backup")

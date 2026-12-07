@@ -96,6 +96,9 @@ final class LocalGameServer {
     /// not once per track.
     private var loggedConvertedAudio = false
 
+    /// Same, for the "serving converted .mp4" line (build 25).
+    private var loggedConvertedVideo = false
+
     // MARK: - Binding
 
     private func tryNextPort(at index: Int) {
@@ -219,6 +222,21 @@ final class LocalGameServer {
         var relative = decoded
         if relative.hasPrefix("/") { relative.removeFirst() }
         if relative.isEmpty { relative = "index.html" }
+        // The save-sync preload page: a real blank document from
+        // the game origin, not a 404. The web view needs a document
+        // from this origin to give the sync a localStorage to work
+        // with — before build 25 the server 404'd this path and
+        // the sync ran on the error page instead (it worked, but a
+        // 404 body is the wrong vehicle for it, and the log showed
+        // a bogus "http 404 __iosrpgm_preload" on every launch).
+        if relative == "__iosrpgm_preload" {
+            let body = Data("<!doctype html><html><head><title>preload</title></head><body></body></html>".utf8)
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            var data = Data(header.utf8)
+            data.append(body)
+            sendBytes(connection, data) { connection.cancel() }
+            return
+        }
         // Reject path traversal outright.
         let components = relative.split(separator: "/").map(String.init)
         guard !components.isEmpty, !components.contains(".."), !relative.hasPrefix("/") else {
@@ -278,6 +296,26 @@ final class LocalGameServer {
                     DebugLog.log("serving converted .m4a for \(fileURL.lastPathComponent)")
                 }
                 fileURL = m4aURL
+            }
+        }
+        // Converted video: a request for a .webm file with a
+        // converted .mp4 sibling on disk is served the .mp4
+        // instead — same idea as the .ogg→.m4a swap above, and
+        // what makes a PC-side ffmpeg conversion ("ffmpeg -i
+        // in.webm -c:v libx264 ... out.mp4", dropped next to the
+        // .webm) actually play in the game: the engine asks for
+        // the .webm and gets H.264 bytes with a video/mp4 content
+        // type, which the <video> element plays.
+        if fileURL.pathExtension.lowercased() == "webm" {
+            let mp4URL = fileURL.deletingPathExtension().appendingPathExtension("mp4")
+            var isMp4File: ObjCBool = false
+            if FileManager.default.fileExists(atPath: mp4URL.path, isDirectory: &isMp4File),
+               !isMp4File.boolValue {
+                if !loggedConvertedVideo {
+                    loggedConvertedVideo = true
+                    DebugLog.log("serving converted .mp4 for \(fileURL.lastPathComponent)")
+                }
+                fileURL = mp4URL
             }
         }
         serveFile(fileURL, method: method, headers: headerLines(lines), on: connection)
@@ -419,17 +457,20 @@ final class LocalGameServer {
 
     /// For a 404: does the same base name exist on disk under a
     /// different extension? Checks the extensions a missing audio
-    /// file could plausibly live under — .ogg (the game ships only
-    /// .ogg), .rpgmvm (still-encrypted MV audio the decrypter should
-    /// have handled), .m4a_ (still-encrypted MZ audio). Log only —
-    /// with one deliberate exception: a .ogg request WITH a
-    /// converted .m4a sibling never 404s, because respond() serves
-    /// the .m4a in its place (see there).
+    /// or video file could plausibly live under — .ogg (the game
+    /// ships only .ogg), .rpgmvm (still-encrypted MV audio the
+    /// decrypter should have handled), .m4a_ (still-encrypted MZ
+    /// audio), .mp4 (converted video next to a .webm), .webm (the
+    /// original next to a converted .mp4). Log only — with two
+    /// deliberate exceptions: a .ogg request WITH a converted
+    /// .m4a sibling never 404s, because respond() serves the .m4a
+    /// in its place (see there), and likewise .webm with an .mp4
+    /// sibling.
     private func siblingNote(for fileURL: URL) -> String {
         let base = fileURL.deletingPathExtension()
         let fm = FileManager.default
         var found: [String] = []
-        for ext in ["ogg", "rpgmvm", "m4a_"] {
+        for ext in ["ogg", "rpgmvm", "m4a_", "mp4", "webm"] {
             if fm.fileExists(atPath: base.appendingPathExtension(ext).path) {
                 found.append(".\(ext)")
             }

@@ -28,6 +28,12 @@ struct GameOptionsSheet: View {
     @State private var convertTotal = 0
     @State private var convertDetail = ""
     @State private var convertResult: String?
+    @State private var isConvertingVideo = false
+    @State private var convertVideoFile = ""
+    @State private var convertVideoDone = 0
+    @State private var convertVideoTotal = 0
+    @State private var convertVideoDetail = ""
+    @State private var convertVideoResult: String?
     @State private var coverSource: GameCover.Source = .title
     @State private var showFileCoverPicker = false
     @State private var showPhotoCoverPicker = false
@@ -278,6 +284,44 @@ struct GameOptionsSheet: View {
             } footer: {
                 Text("For a game imported before audio conversion existed (or imported with conversion off): decodes every .ogg in the game to a playable .m4a next to it, so the game plays audio natively. The original .ogg files are kept. A big game takes a while — keep the app open. Files that fail to convert are skipped and the game falls back to the built-in decoder for those.")
             }
+            Section {
+                Button {
+                    convertVideo()
+                } label: {
+                    Label("Convert videos to MP4", systemImage: "film")
+                }
+                .disabled(isConvertingVideo)
+                if isConvertingVideo {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ProgressView()
+                        if !convertVideoFile.isEmpty {
+                            Text(convertVideoFile)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        if convertVideoTotal > 0 {
+                            Text("\(convertVideoDone) of \(convertVideoTotal)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !convertVideoDetail.isEmpty {
+                            Text(convertVideoDetail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let convertVideoResult {
+                    Text(convertVideoResult)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Video")
+            } footer: {
+                Text("For a game imported before video conversion existed (or imported with conversion off): transcodes every .webm movie to a playable H.264 .mp4 next to it, so the title and event movies play. The original .webm files are kept. A movie AVFoundation can't read (WebM/VP8/VP9) can't be converted on this iPhone — the debug log names its real codec; convert it on a PC with ffmpeg and place the .mp4 next to the .webm, and the game will play that instead.")
+            }
             if let errorMessage {
                 Section {
                     Text(errorMessage)
@@ -350,6 +394,41 @@ struct GameOptionsSheet: View {
                     convertResult = "Done — \(convertTotal - failed.count) of \(convertTotal) converted. \(failed.count) failed and will use the built-in decoder: \(failed.prefix(3).joined(separator: ", "))"
                 }
                 DebugLog.log("audio convert game=\"\(game.title)\" total=\(convertTotal) failed=\(failed.count)")
+            }
+        }
+    }
+
+    /// Convert this game's .webm movies to .mp4 in place (same
+    /// conversion a fresh import runs). Progress shows live;
+    /// failed files are listed, never fatal. A .webm
+    /// AVFoundation can't read stays unconverted — the result
+    /// text says so and points at the debug log for the codec.
+    private func convertVideo() {
+        isConvertingVideo = true
+        convertVideoResult = nil
+        convertVideoFile = ""
+        convertVideoDone = 0
+        convertVideoTotal = 0
+        convertVideoDetail = ""
+        Task {
+            let failed = await VideoConverter.convertGameVideos(gameRoot: game.rootURL) { _, file, done, total, detail in
+                Task { @MainActor in
+                    convertVideoFile = file
+                    convertVideoDone = done
+                    convertVideoTotal = total
+                    convertVideoDetail = detail
+                }
+            }
+            await MainActor.run {
+                isConvertingVideo = false
+                if convertVideoTotal == 0 {
+                    convertVideoResult = "No movies found that needed converting — this game may have no movies, or they are already .mp4."
+                } else if failed.isEmpty {
+                    convertVideoResult = "Done — \(convertVideoTotal) video file(s) converted to MP4."
+                } else {
+                    convertVideoResult = "Done — \(convertVideoTotal - failed.count) of \(convertVideoTotal) converted. \(failed.count) couldn't be converted on this iPhone (WebM/VP8/VP9 — see the debug log for the exact codec): \(failed.prefix(3).joined(separator: ", "))"
+                }
+                DebugLog.log("video convert game=\"\(game.title)\" total=\(convertVideoTotal) failed=\(failed.count)")
             }
         }
     }

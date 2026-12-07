@@ -22,6 +22,7 @@ final class AppSettings: ObservableObject {
         static let autoRotate = "settings.autoRotate"
         static let scaling = "settings.scaling"
         static let convertOgg = "settings.convertOggAtImport"
+        static let convertWebm = "settings.convertWebmAtImport"
         static let autoBackup = "settings.autoBackupSaves"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static func playTime(_ folder: String) -> String { "playtime.seconds.\(folder)" }
@@ -87,6 +88,15 @@ final class AppSettings: ObservableObject {
     @Published var convertOggAtImport: Bool {
         didSet { UserDefaults.standard.set(convertOggAtImport, forKey: Key.convertOgg) }
     }
+    /// Convert .webm movies to .mp4 during import (default on).
+    /// When off, imports skip conversion and the game relies on
+    /// WebKit playing the .webm — which it can't for VP8/VP9, so
+    /// the title movie just won't play. Files AVFoundation can't
+    /// read are logged with their real codec and left as-is (see
+    /// VideoConverter for the ffmpeg fallback).
+    @Published var convertWebmAtImport: Bool {
+        didSet { UserDefaults.standard.set(convertWebmAtImport, forKey: Key.convertWebm) }
+    }
     /// Back up the player save data (localStorage) to
     /// Documents/Saves/ when a game starts.
     @Published var autoBackupSaves: Bool {
@@ -105,6 +115,7 @@ final class AppSettings: ObservableObject {
         self.autoRotate = d.object(forKey: Key.autoRotate) as? Bool ?? true
         self.scaling = Scaling(rawValue: d.string(forKey: Key.scaling) ?? "fit") ?? .fit
         self.convertOggAtImport = d.object(forKey: Key.convertOgg) as? Bool ?? true
+        self.convertWebmAtImport = d.object(forKey: Key.convertWebm) as? Bool ?? true
         self.autoBackupSaves = d.object(forKey: Key.autoBackup) as? Bool ?? true
     }
 
@@ -119,6 +130,7 @@ final class AppSettings: ObservableObject {
         autoRotate = true
         scaling = .fit
         convertOggAtImport = true
+        convertWebmAtImport = true
         autoBackupSaves = true
     }
 
