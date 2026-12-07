@@ -175,7 +175,7 @@ struct KeyBindings: Codable, Equatable {
     /// Every action the editor lists: the standard set, then the
     /// custom keys in order.
     func allActions() -> [BindableAction] {
-        standardButtons.map(BindableAction.standard)
+        Self.standardButtons.map(BindableAction.standard)
             + customKeys.map { BindableAction.customKey($0.keyCode) }
     }
 

@@ -189,7 +189,7 @@ struct KeybindsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(listeningTitle)
                     .font(.headline)
-                    .foregroundStyle(.accentColor)
+                    .foregroundStyle(Color.accentColor)
                 if model.addingCustomKey {
                     Text("Press a letter, digit or space on the keyboard — that letter becomes a new custom key you can bind.")
                         .font(.caption)
@@ -323,7 +323,7 @@ struct KeybindsView: View {
                 if model.listeningFor == action.id {
                     Text("Listening…")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.accentColor)
+                        .foregroundStyle(Color.accentColor)
                 } else {
                     Text("Key: \(KeyBindings.keyLabel(for: model.bindings.keyboardKey(for: action)))")
                         .font(.caption.weight(.semibold))
