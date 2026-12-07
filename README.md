@@ -223,11 +223,43 @@ backup, and a button to view the debug log.
 - Turning a plugin off removes its menus and features — they only
   come back if the plugin is turned on again.
 
-- A change takes effect the next time you open the game.
-- The first time you flip a toggle for a game, the original
-  `plugins.js` is saved as `js/plugins.js.bak` (an existing backup
-  is never overwritten). Restoring puts that original back and
-  deletes the backup.
+### Plugin compatibility — checked automatically at import
+
+When a game is imported, every plugin is scanned for desktop-only
+code that cannot run in the web view on iOS, and the ones that
+can't run are turned off — with the reason shown, never silently.
+The import finishes with a short summary ("2 plugins turned off
+(incompatible with iOS): …") and an **Open Plugins** button that
+goes straight to the reasons. The same check is available any time
+from long-press → Plugins & Settings → Settings tab →
+**Check plugin compatibility**.
+
+What the scan flags (auto-off), each with its specific reason:
+Node.js `require()` (including `require('fs')`, `require('nw.gui')`,
+`require('greenworks')`, `require('discord-rpc')`, and native
+`.node` modules), `window.require`, the Node `process` global,
+the NW.js `nw.*` API, Greenworks/Steamworks, Discord Rich
+Presence, Node `child_process`, `fs.*` / `os.*` / `path.*` /
+`Buffer` / `__dirname` / `__filename`. Comments and help text are
+ignored — a plugin that only *mentions* `require('fs')` is not
+flagged — and a plugin that defines its own `require()` is not
+flagged either. Anything uncertain is a **Review** finding instead:
+shown under the plugin, left on (an external web address a plugin
+contacts, `window.open`).
+
+If a plugin's file throws an error while the game is loading, it
+is turned off when you leave the game, and the record keeps the
+**real error text** ("crashed at load: …") — a broken plugin
+config is never labelled "incompatible with iOS". (The four
+plugins turned off by hand in build 14 throw JSON Parse errors
+because they JSON.parse plain text — dead on PC too — so if one
+is ever turned back on, the runtime check will catch the same
+error and turn it off again with that error shown.)
+
+Turning any auto-off plugin back on is always your call: the
+check marks it "you turned it back on" and will never turn it
+off again. Restoring `plugins.js` from backup clears all the
+compatibility records for that game.
 - Only the one `"status"` value changes — every other plugin, its
   parameters, and the file's order are left exactly as they were.
   Turning off a plugin that other plugins depend on can break the
@@ -619,6 +651,9 @@ rpgmaker-player-ios/
 │   ├── PlayerView.swift              # fullscreen WKWebView player, saves, debug log
 │   ├── LocalGameServer.swift         # localhost HTTP server for the game folder
 │   ├── GameInput.swift               # shared button -> JS input bridge
+│   ├── PluginManager.swift           # js/plugins.js on/off toggles
+│   ├── GameOptionsSheet.swift        # per-game Plugins & Settings sheet
+│   ├── PluginCompatibility.swift     # import-time compat scan + load-crash auto-off
 │   ├── GamepadOverlay.swift          # on-screen D-pad + A/B/Menu
 │   ├── GameControllerManager.swift   # Xbox / PS5 / MFi controller support
 │   ├── SaveStore.swift               # saves as files + profiles + sync

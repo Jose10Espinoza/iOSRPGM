@@ -39,6 +39,12 @@ struct GameOptionsSheet: View {
     @State private var showPhotoCoverPicker = false
     @State private var showFolderCoverBrowser = false
     @State private var coverMessage: String?
+    /// Build 27: compatibility records for this game, keyed by
+    /// plugin name (Documents/PluginStatus/<folder>.json). Drives
+    /// the per-plugin status lines in the Plugins tab.
+    @State private var compatRecords: [String: PluginCompatRecord] = [:]
+    @State private var isCheckingCompat = false
+    @State private var compatResult: String?
 
     /// Plugins matching the search, by name or description
     /// (case-insensitive substring). Empty search shows the full list.
@@ -156,6 +162,12 @@ struct GameOptionsSheet: View {
                                             .foregroundStyle(.secondary)
                                             .lineLimit(3)
                                     }
+                                    if let note = compatNote(for: entry) {
+                                        Text(note.text)
+                                            .font(.caption)
+                                            .foregroundStyle(note.color)
+                                            .lineLimit(3)
+                                    }
                                 }
                             }
                         }
@@ -183,12 +195,42 @@ struct GameOptionsSheet: View {
                 LabeledContent("Folder", value: game.folderName)
                 LabeledContent("Plugins", value: loadFailed ? "—" : "\(entries.count)")
                 LabeledContent("Plugins backup", value: backupExists ? "Saved" : "None yet")
+                if !compatRecords.isEmpty {
+                    let offCount = compatRecords.values.filter { $0.autoDisabled }.count
+                    if offCount > 0 {
+                        LabeledContent("Turned off by the check", value: "\(offCount)")
+                    }
+                }
+            }
+            Section {
+                Button {
+                    checkCompatibility()
+                } label: {
+                    Label("Check plugin compatibility", systemImage: "checkmark.shield")
+                }
+                .disabled(isCheckingCompat)
+                if isCheckingCompat {
+                    ProgressView()
+                }
+                if let compatResult {
+                    Text(compatResult)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Compatibility")
+            } footer: {
+                Text("Scans every plugin for desktop-only code (Node.js, NW.js, Steamworks, Discord) and turns off the ones that can't run on this iPhone, with the reason shown under each plugin. Anything uncertain is only flagged, never turned off. Plugins that crashed the last time the game loaded are turned off the same way, with the real error shown. Turning one back on is always your call — the check won't turn it off again.")
             }
             Section {
                 Button(role: .destructive) {
                     if PluginManager.restoreBackup(game: game) {
                         backupExists = false
                         errorMessage = nil
+                        // The original plugins.js is back, so the
+                        // auto-off state is meaningless — clear it.
+                        PluginCompatibilityStore.clear(game: game)
+                        compatRecords = [:]
                         reload()
                     } else {
                         errorMessage = "Couldn't restore the backup."
@@ -442,6 +484,58 @@ struct GameOptionsSheet: View {
             entries = []
             loadFailed = true
         }
+        compatRecords = PluginCompatibilityStore.records(for: game)
+    }
+
+    /// The status line under a plugin row, from its compatibility
+    /// record and its current toggle state. Plain "Off" (no record)
+    /// means the user turned it off by hand — that is never
+    /// re-labelled. A record only ever describes what the CHECK
+    /// found, so a broken config is shown with its real error, not
+    /// as "incompatible with iOS".
+    private func compatNote(for entry: PluginEntry) -> (text: String, color: Color)? {
+        guard let record = compatRecords[entry.name] else { return nil }
+        if !entry.status {
+            switch record.kind {
+            case .incompatible:
+                return ("Off — incompatible with iOS: \(record.reason)", .orange)
+            case .crashed:
+                return ("Off — crashed at load: \(record.reason)", .orange)
+            case .review:
+                return nil
+            }
+        }
+        // The plugin is ON.
+        if record.userOverridden {
+            switch record.kind {
+            case .incompatible:
+                return ("Flagged as incompatible with iOS: \(record.reason) — you turned it back on", .orange)
+            case .crashed:
+                return ("Crashed at load before: \(record.reason) — you turned it back on", .orange)
+            case .review:
+                return ("Review: \(record.reason) — you turned it back on", .secondary)
+            }
+        }
+        if record.kind == .review {
+            return ("Review: \(record.reason)", .secondary)
+        }
+        return nil
+    }
+
+    /// Run the compatibility scan on this already-imported game
+    /// (same scan a fresh import runs). Off the main thread — a
+    /// 278-plugin game reads megabytes of JS.
+    private func checkCompatibility() {
+        isCheckingCompat = true
+        compatResult = nil
+        Task.detached(priority: .userInitiated) {
+            let report = PluginCompatibilityChecker.scanAndApply(game: game)
+            await MainActor.run {
+                isCheckingCompat = false
+                compatResult = report.summaryText
+                reload()
+            }
+        }
     }
 
     private func binding(for entry: PluginEntry) -> Binding<Bool> {
@@ -454,6 +548,17 @@ struct GameOptionsSheet: View {
                     }
                     backupExists = PluginManager.backupExists(game: game)
                     errorMessage = nil
+                    if newValue {
+                        // Turned back on by hand after an auto-off:
+                        // the finding stays visible, but the check
+                        // must never turn it off again.
+                        PluginCompatibilityStore.markUserOverridden(game: game, plugin: entry.name)
+                    } else {
+                        // Turned off by hand: plain "Off by you" —
+                        // the auto-off record goes away with it.
+                        PluginCompatibilityStore.removeRecord(game: game, plugin: entry.name)
+                    }
+                    compatRecords = PluginCompatibilityStore.records(for: game)
                 } else {
                     errorMessage = "Couldn't save that change — plugins.js was not modified."
                 }

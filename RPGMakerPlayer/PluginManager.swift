@@ -97,6 +97,59 @@ enum PluginManager {
         return true
     }
 
+    /// Flip several plugins' statuses in one read / one backup /
+    /// one write (build 27: the compatibility scan can turn off
+    /// several plugins at once). Each entry gets the same name
+    /// sanity check as setStatus; one that fails it is skipped and
+    /// the rest still flip. Returns the names that actually flipped.
+    static func setStatuses(game: GameInfo, entries: [PluginEntry], enabled: Bool) -> [String] {
+        let url = pluginsURL(for: game)
+        guard var text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        guard let array = arrayRange(in: text) else { return [] }
+        let objects = objectRanges(in: text, within: array)
+        // Collect (range, replacement) pairs first, then apply them
+        // from the end of the file backwards so earlier offsets
+        // stay valid — "true"/"false" are different lengths.
+        var edits: [(range: Range<String.Index>, text: String)] = []
+        var flipped: [String] = []
+        let pattern = "\"status\"\\s*:\\s*(true|false)"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        for entry in entries {
+            guard entry.index < objects.count else { continue }
+            let objRange = objects[entry.index]
+            let objText = String(text[objRange])
+            guard stringField("name", in: objText) == entry.name else { continue }
+            guard let match = regex.firstMatch(in: objText, range: NSRange(objText.startIndex..., in: objText)),
+                  let valueRange = Range(match.range(at: 1), in: objText)
+            else { continue }
+            let offset = objText.distance(from: objText.startIndex, to: valueRange.lowerBound)
+            let length = objText.distance(from: valueRange.lowerBound, to: valueRange.upperBound)
+            let fullStart = text.index(objRange.lowerBound, offsetBy: offset)
+            let fullEnd = text.index(fullStart, offsetBy: length)
+            edits.append((range: fullStart..<fullEnd, text: enabled ? "true" : "false"))
+            flipped.append(entry.name)
+        }
+        guard !edits.isEmpty else { return [] }
+        for edit in edits.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
+            text.replaceSubrange(edit.range, with: edit.text)
+        }
+
+        // Backup the original on first edit only.
+        let backup = backupURL(for: game)
+        if !FileManager.default.fileExists(atPath: backup.path) {
+            try? FileManager.default.copyItem(at: url, to: backup)
+        }
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            return []
+        }
+        for name in flipped {
+            DebugLog.log("plugin \"\(name)\" set to \(enabled ? "on" : "off") game=\"\(game.title)\"")
+        }
+        return flipped
+    }
+
     /// Restore plugins.js from the backup and delete the backup.
     /// Returns false when there is no backup.
     static func restoreBackup(game: GameInfo) -> Bool {

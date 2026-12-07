@@ -144,6 +144,14 @@ enum GameConsole {
 final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     private var forwarded = 0
     private var capLogged = false
+    /// Called for every JS error whose source is a plugin file
+    /// (js/plugins/<Name>.js), with the plugin file name and the
+    /// error text — build 27's runtime detection. The player
+    /// decides whether it happened during load and records it; the
+    /// handler itself never touches the game. Fired before the
+    /// dedupe/cap below, so the first occurrence of each error is
+    /// always seen even when the log is full.
+    var onPluginError: ((String, String) -> Void)?
     /// Identical JS messages already logged once this session, with
     /// the log line they produced and how many times each repeated.
     /// A game can throw the same error every frame — without this,
@@ -151,6 +159,19 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// are counted, not re-logged; totals are flushed in
     /// flushRepeatSummary() when the player closes.
     private var seen: [String: (count: Int, line: String)] = [:]
+
+    /// The plugin file behind a JS error's source URL, or nil when
+    /// the error didn't come from a plugin (engine files, libs,
+    /// inline code). "http://127.0.0.1:8123/js/plugins/Foo.js" →
+    /// "Foo.js". Build 27: only js/plugins files count — an error
+    /// in rpg_core.js or iphone-inline-video is the engine's or the
+    /// game's, not one plugin's.
+    private static func pluginFileName(from source: String) -> String? {
+        guard source.contains("/js/plugins/"), source.hasSuffix(".js"),
+              let url = URL(string: source) else { return nil }
+        let file = url.lastPathComponent
+        return file.isEmpty ? nil : file
+    }
 
     /// Log one summary line per repeated JS message, so the counts
     /// aren't lost. Called when the player closes.
@@ -168,6 +189,12 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         let text = body["message"] as? String ?? ""
         let source = body["source"] as? String ?? ""
         let line = body["line"] as? Int ?? 0
+        // Plugin load errors (build 27): the source is the full
+        // script URL, e.g. http://127.0.0.1:8123/js/plugins/
+        // Irina_ActionCutins.js. Only real errors, never warnings.
+        if kind == "error", let file = Self.pluginFileName(from: source) {
+            onPluginError?(file, text)
+        }
         var location = ""
         if !source.isEmpty {
             location = " (\(source)" + (line > 0 ? ":\(line)" : "") + ")"

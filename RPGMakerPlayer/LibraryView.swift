@@ -35,6 +35,11 @@ struct LibraryView: View {
     @State private var showSettings = false
     @State private var showStorageManager = false
     @State private var backupMessage: String?
+    /// Build 27: what the import-time plugin check found. Shown as
+    /// an alert after a successful import, with an action that
+    /// opens the game's Plugins manager to the reasons.
+    @State private var importSummary: String?
+    @State private var importSummaryGame: GameInfo?
 
     /// Deep purple-black, the RPGPlayer-style dark theme. In light
     /// mode (dark mode off in Settings) the system background is
@@ -148,6 +153,21 @@ struct LibraryView: View {
                 Button("OK") { backupMessage = nil }
             } message: {
                 Text(backupMessage ?? "")
+            }
+            .alert(
+                "Plugin compatibility",
+                isPresented: Binding(
+                    get: { importSummary != nil },
+                    set: { if !$0 { importSummary = nil } }
+                )
+            ) {
+                Button("Open Plugins") {
+                    if let game = importSummaryGame { optionsGame = game }
+                    importSummary = nil
+                }
+                Button("OK", role: .cancel) { importSummary = nil }
+            } message: {
+                Text(importSummary ?? "")
             }
             .confirmationDialog(
                 "Delete this game?",
@@ -622,11 +642,15 @@ struct LibraryView: View {
                     )
                 }
                 fileInfo = zipFileInfo(for: url)
-                _ = try await GameImporter.importArchive(at: url, progress: progress)
+                let result = try await GameImporter.importArchive(at: url, progress: progress)
                 await MainActor.run {
                     library.isImporting = false
                     library.resetImportProgress()
                     library.refresh()
+                    if !result.compatibility.isEmpty {
+                        importSummaryGame = library.games.first { $0.folderName == result.folderName }
+                        importSummary = result.compatibility.summaryText
+                    }
                 }
             } catch {
                 let message = detailedError(error, sourceURL: url, fileInfo: fileInfo)
@@ -664,11 +688,15 @@ struct LibraryView: View {
                     )
                 }
                 fileInfo = folderInfo(for: url)
-                _ = try await GameImporter.importFolder(at: url, progress: progress)
+                let result = try await GameImporter.importFolder(at: url, progress: progress)
                 await MainActor.run {
                     library.isImporting = false
                     library.resetImportProgress()
                     library.refresh()
+                    if !result.compatibility.isEmpty {
+                        importSummaryGame = library.games.first { $0.folderName == result.folderName }
+                        importSummary = result.compatibility.summaryText
+                    }
                 }
             } catch {
                 let message = detailedError(error, sourceURL: url, fileInfo: fileInfo)

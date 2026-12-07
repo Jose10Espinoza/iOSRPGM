@@ -156,8 +156,10 @@ final class GameLibrary: ObservableObject {
     func delete(_ game: GameInfo) {
         try? FileManager.default.removeItem(at: game.folderURL)
         // The custom cover lives outside the game folder, so it
-        // would otherwise orphan — remove it with the game.
+        // would otherwise orphan — remove it with the game. Same
+        // for the plugin-compatibility records (build 27).
         GameCover.removeCustomCover(for: game)
+        PluginCompatibilityStore.clear(game: game)
         refresh()
     }
 
@@ -234,7 +236,10 @@ final class GameLibrary: ObservableObject {
     /// MZ ships js/rmmz_core.js, MV ships js/rpg_core.js. Checked against
     /// the files (inside www/ when that's the game root), not the folder
     /// name or the F95 thread.
-    private static func engine(for folder: URL) -> GameEngine {
+    /// MV vs MZ, from which core file the game ships. Used by the
+    /// library scan — and by the importer (build 27), which needs a
+    /// GameInfo for the finished folder before the library refreshes.
+    static func engine(for folder: URL) -> GameEngine {
         let fm = FileManager.default
         let root = gameRoot(for: folder) ?? folder
         if fm.fileExists(atPath: root.appendingPathComponent("js/rmmz_core.js").path) {

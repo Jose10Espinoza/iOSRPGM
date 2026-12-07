@@ -94,6 +94,20 @@ final class GamePlayer: ObservableObject {
     /// handler. Kept alive here (the user content controller also
     /// retains it) for the whole player session.
     private let consoleHandler = RPGConsoleHandler()
+    /// Plugin files that threw during load, this session (build 27).
+    /// Applied — turned off, with the real error recorded — when
+    /// the player exits, never while the game is running.
+    let crashRecorder = PluginCrashRecorder()
+    /// End of the load window: errors from plugin files count as
+    /// "crashed at load" while the page is loading, or within 5 s
+    /// after it finished (title-scene init). Later errors are
+    /// gameplay errors, not load crashes, and never auto-off.
+    var loadWindowEnd: Date?
+
+    /// True while a plugin-file error still counts as a load crash.
+    var loadWindowOpen: Bool {
+        isLoading || (loadWindowEnd.map { Date() < $0 } ?? false)
+    }
     /// The http://127.0.0.1:<port>/index.html URL the game loads
     /// from, once the server is up. Nil while starting / if the
     /// server failed (then loadFileURL is the fallback).
@@ -177,6 +191,13 @@ final class GamePlayer: ObservableObject {
         logAudioInventory(root: gameRoot)
         logMoviesInventory(root: gameRoot)
         DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
+        // Build 27: plugin load errors reach the crash recorder —
+        // but only inside the load window (the closure checks it),
+        // so a plugin that throws mid-game is never auto-offed.
+        consoleHandler.onPluginError = { [weak self] file, message in
+            guard let self, self.loadWindowOpen else { return }
+            self.crashRecorder.record(file: file, message: message)
+        }
         startServer()
     }
 
@@ -386,6 +407,20 @@ final class GamePlayer: ObservableObject {
         let count = await SaveStore.exportCurrent(game: game, profile: profile, from: webView)
         DebugLog.log("save export on exit: \(count) key(s) to profile \"\(profile)\" for \"\(game.folderName)\"")
     }
+
+    /// Turn off the plugins that crashed during load, this session
+    /// (build 27). Runs when the player exits — the game page is
+    /// already gone, so flipping plugins.js is safe. A no-op when
+    /// nothing crashed. The file work runs off the main thread:
+    /// plugins.js can be megabytes.
+    func applyPluginCrashOffs() async {
+        guard !crashRecorder.isEmpty else { return }
+        let crashes = crashRecorder.crashes
+        let game = self.game
+        await Task.detached(priority: .utility) {
+            PluginCompatibilityChecker.applyCrashOffs(game: game, crashes: crashes)
+        }.value
+    }
 }
 
 /// SwiftUI wrapper around the player's web view.
@@ -422,6 +457,9 @@ struct GameWebView: UIViewRepresentable {
             Task { @MainActor in
                 self.player.isLoading = false
                 self.player.didLoadGame = true
+                // Build 27: plugin errors in the next 5 s still
+                // count as load crashes (title-scene init).
+                self.player.loadWindowEnd = Date().addingTimeInterval(5)
                 // Install the keybind remap table now that the game
                 // page exists (the bridge script defined the
                 // listener at document start; the table itself is
@@ -751,6 +789,13 @@ struct PlayerView: View {
                 }
             } else {
                 DebugLog.log("player disappeared before the game loaded — no save export (profile untouched)")
+            }
+            // Build 27: turn off any plugin that crashed during
+            // load, with the real error recorded. Applies even when
+            // the game never finished loading — that is the boot-crash
+            // case. A no-op when nothing crashed.
+            Task {
+                await player.applyPluginCrashOffs()
             }
             player.stopServer()
             controllers.releaseAll()

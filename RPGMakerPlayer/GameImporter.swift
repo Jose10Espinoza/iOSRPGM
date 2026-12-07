@@ -12,6 +12,15 @@ import Foundation
 /// The located game root is moved into place as-is; anything else in the
 /// archive (readmes, extra folders) is discarded with the staging area.
 enum GameImporter {
+    /// What an import returns: the new folder name, plus the
+    /// plugin-compatibility report (build 27) — the scan runs on
+    /// the finished folder, so the library can show "3 plugins
+    /// turned off" right after the import instead of silently.
+    struct ImportResult {
+        let folderName: String
+        let compatibility: PluginCompatReport
+    }
+
     enum ImportError: LocalizedError {
         case noIndexFound
         case noIndexInFolder
@@ -37,7 +46,7 @@ enum GameImporter {
     /// now understands www/ (see GameLibrary.gameRoot). If the folder is
     /// already a direct child of Games/ (i.e. the user picked it from
     /// inside the app's own folder), there is nothing to copy.
-    static func importFolder(at sourceURL: URL, progress: AudioConverter.ImportProgress? = nil) async throws -> String {
+    static func importFolder(at sourceURL: URL, progress: AudioConverter.ImportProgress? = nil) async throws -> ImportResult {
         let fm = FileManager.default
         let gamesDir = GameLibrary.gamesDirectory
         try fm.createDirectory(at: gamesDir, withIntermediateDirectories: true)
@@ -49,7 +58,13 @@ enum GameImporter {
             }
             await convertAudioIfEnabled(in: gameRoot, progress: progress)
         await convertVideoIfEnabled(in: gameRoot, progress: progress)
-            return sourceURL.lastPathComponent
+            let game = GameInfo(
+                folderName: sourceURL.lastPathComponent,
+                title: displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent),
+                engine: GameLibrary.engine(for: sourceURL)
+            )
+            let compatibility = await checkCompatibility(game: game, progress: progress)
+            return ImportResult(folderName: sourceURL.lastPathComponent, compatibility: compatibility)
         }
         guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
             throw ImportError.noIndexInFolder
@@ -65,7 +80,13 @@ enum GameImporter {
 
         let destination = uniqueFolder(named: title)
         try fm.copyItem(at: sourceURL, to: destination)
-        return destination.lastPathComponent
+        let game = GameInfo(
+            folderName: destination.lastPathComponent,
+            title: title,
+            engine: GameLibrary.engine(for: destination)
+        )
+        let compatibility = await checkCompatibility(game: game, progress: progress)
+        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility)
     }
 
     /// Import `zipURL` — the picked file itself, read in place by
@@ -73,7 +94,7 @@ enum GameImporter {
     /// ~9 GB). The caller must hold security-scoped access for the
     /// whole call. Throws ImportError or ZipExtractor.ZipError; the
     /// staging area is always cleaned up.
-    static func importArchive(at zipURL: URL, progress: AudioConverter.ImportProgress? = nil) async throws -> String {
+    static func importArchive(at zipURL: URL, progress: AudioConverter.ImportProgress? = nil) async throws -> ImportResult {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: staging) }
@@ -94,7 +115,28 @@ enum GameImporter {
         try fm.createDirectory(at: GameLibrary.gamesDirectory, withIntermediateDirectories: true)
         let destination = uniqueFolder(named: title)
         try fm.moveItem(at: gameRoot, to: destination)
-        return destination.lastPathComponent
+        let game = GameInfo(
+            folderName: destination.lastPathComponent,
+            title: title,
+            engine: GameLibrary.engine(for: destination)
+        )
+        let compatibility = await checkCompatibility(game: game, progress: progress)
+        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility)
+    }
+
+    // MARK: - Plugin compatibility (build 27)
+
+    /// Static scan of the finished game folder: flags desktop-only
+    /// plugins and turns them off, with the reasons stored for the
+    /// Plugins manager. Runs after the game is in place (it edits
+    /// plugins.js in the final folder). Never fails the import:
+    /// the scan itself never throws, and it runs on the import's
+    /// background task, so a 278-plugin game doesn't block the UI.
+    private static func checkCompatibility(
+        game: GameInfo, progress: AudioConverter.ImportProgress?
+    ) async -> PluginCompatReport {
+        progress?("Checking plugin compatibility…", "", 0, 0, "")
+        return PluginCompatibilityChecker.scanAndApply(game: game)
     }
 
     // MARK: - Audio conversion

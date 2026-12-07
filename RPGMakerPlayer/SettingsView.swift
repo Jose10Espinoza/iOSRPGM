@@ -139,7 +139,7 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section("About") {
             LabeledContent("App", value: "iOSRPGM")
-            LabeledContent("Version", value: "Build 26")
+            LabeledContent("Version", value: "Build 27")
             LabeledContent("Platform", value: "iPhone")
             Button(role: .destructive) {
                 showResetConfirm = true

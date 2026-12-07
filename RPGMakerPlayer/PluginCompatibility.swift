@@ -1,0 +1,665 @@
+import Foundation
+
+/// Automatic plugin-compatibility check (build 27).
+///
+/// Two layers, both ending in auto-off WITH a report — never silent:
+///
+///   1. Import-time static scan (`PluginCompatibilityChecker.scanAndApply`):
+///      reads every enabled plugin's JS source and flags desktop-only
+///      APIs that cannot exist in the WebKit web view on iOS — Node.js
+///      `require()` / `process` / `fs` / `os` / `path`, the NW.js `nw.*`
+///      API, Greenworks/Steamworks, Discord Rich Presence, native
+///      `.node` modules. A flagged plugin is turned off (the same
+///      `status` flip the manual toggles use, with the same
+///      `plugins.js.bak` safety backup) and the reason is stored, so
+///      the Plugins manager can show it. Anything the scan is unsure
+///      about is a "Review" finding instead: shown, left ON.
+///   2. First-launch runtime detection (`PluginCrashRecorder` +
+///      `applyCrashOffs`): the JS error capture already attributes
+///      errors to their file (GameConsole / RPGConsoleHandler). An
+///      error thrown by a plugin file DURING LOAD (while the page is
+///      still loading, or within 5 s after it finished) is recorded;
+///      when the session ends, that plugin is turned off and the
+///      record keeps the REAL error text — so a broken plugin config
+///      is labelled "crashed at load: <error>", never "incompatible
+///      with iOS". (The SAO case: the four plugins Jose turned off
+///      in build 14 throw JSON Parse errors because they JSON.parse
+///      plain text — dead on PC too, not an iOS problem.)
+///
+/// The user can turn any auto-off plugin back on from the Plugins
+/// manager. Doing so marks it `userOverridden`, and no later scan or
+/// crash-off will turn it off again — the finding stays visible as
+/// "you turned it back on", but the app respects the choice.
+///
+/// Records live in Documents/PluginStatus/<folder>.json — outside the
+/// game folder, next to Covers/ and Saves/. Restoring plugins.js from
+/// backup clears them (the file is back to its original state).
+/// Deleting a game clears them too. The scan never edits plugin code,
+/// never deletes anything, and never fails an import: on any error it
+/// logs and returns an empty report.
+
+// MARK: - Records
+
+enum CompatKind: String, Codable {
+    /// Static scan found a desktop-only API. Auto-off.
+    case incompatible
+    /// The plugin's file threw an error during load. Auto-off.
+    case crashed
+    /// Uncertain — shown, left ON.
+    case review
+}
+
+/// One plugin's compatibility state, keyed by plugin name in the
+/// sidecar file.
+struct PluginCompatRecord: Codable, Equatable {
+    var kind: CompatKind
+    /// The specific reason (desktop API used) or the real error text.
+    var reason: String
+    /// True when the app turned this plugin off (scan or crash).
+    var autoDisabled: Bool
+    /// True when the user turned it back on after an auto-off. The
+    /// app never auto-offs it again.
+    var userOverridden: Bool
+    var updatedAt: Date
+}
+
+enum PluginCompatibilityStore {
+    private static var directory: URL {
+        GameLibrary.documentsDirectory.appendingPathComponent("PluginStatus")
+    }
+
+    private static func fileURL(for game: GameInfo) -> URL {
+        directory.appendingPathComponent("\(game.folderName).json")
+    }
+
+    /// All stored records for a game, keyed by plugin name. Empty
+    /// when the game has never been scanned or crashed.
+    static func records(for game: GameInfo) -> [String: PluginCompatRecord] {
+        guard let data = try? Data(contentsOf: fileURL(for: game)),
+              let decoded = try? JSONDecoder().decode([String: PluginCompatRecord].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    /// Store one record (nil removes it). Never throws — a failure
+    /// here must never break the game or the Plugins sheet.
+    static func setRecord(_ record: PluginCompatRecord?, for plugin: String, game: GameInfo) {
+        var all = records(for: game)
+        if let record {
+            all[plugin] = record
+        } else {
+            all.removeValue(forKey: plugin)
+        }
+        save(all, for: game)
+    }
+
+    /// The user turned a plugin back on after an auto-off: keep the
+    /// finding visible, but never auto-off it again.
+    static func markUserOverridden(game: GameInfo, plugin: String) {
+        var all = records(for: game)
+        guard var record = all[plugin] else { return }
+        record.userOverridden = true
+        record.autoDisabled = false
+        record.updatedAt = Date()
+        all[plugin] = record
+        save(all, for: game)
+    }
+
+    /// The user turned a plugin off by hand: it is now plain "Off by
+    /// you" — the auto-off record goes away with it.
+    static func removeRecord(game: GameInfo, plugin: String) {
+        setRecord(nil, for: plugin, game: game)
+    }
+
+    /// Restoring plugins.js puts the original file back, so the
+    /// auto-off state is meaningless — clear it all.
+    static func clear(game: GameInfo) {
+        try? FileManager.default.removeItem(at: fileURL(for: game))
+    }
+
+    private static func save(_ records: [String: PluginCompatRecord], for game: GameInfo) {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(records)
+            try data.write(to: fileURL(for: game), options: .atomic)
+        } catch {
+            DebugLog.log("plugin compat: couldn't save records for \"\(game.folderName)\": \(error.localizedDescription)")
+        }
+    }
+}
+
+// MARK: - Scan report
+
+struct PluginCompatFinding {
+    let name: String
+    let kind: CompatKind
+    let reason: String
+}
+
+struct PluginCompatReport {
+    /// Incompatible plugins that were ON and are now OFF.
+    let disabled: [PluginCompatFinding]
+    /// Left ON, but worth a look.
+    let review: [PluginCompatFinding]
+
+    var isEmpty: Bool { disabled.isEmpty && review.isEmpty }
+
+    /// One short summary for the import alert, e.g.
+    /// "2 plugins turned off (incompatible with iOS): Greenworks,
+    /// Discord RPC. 1 to review: Network Plugin."
+    var summaryText: String {
+        var parts: [String] = []
+        if !disabled.isEmpty {
+            let names = disabled.map { $0.name }.joined(separator: ", ")
+            parts.append("\(disabled.count) plugin\(disabled.count == 1 ? "" : "s") turned off (incompatible with iOS): \(names)")
+        }
+        if !review.isEmpty {
+            let names = review.map { $0.name }.joined(separator: ", ")
+            parts.append("\(review.count) to review: \(names)")
+        }
+        if parts.isEmpty { return "All plugins look compatible with iOS." }
+        return "Plugin check: " + parts.joined(separator: ". ") + ". See Plugins & Settings for the reasons."
+    }
+}
+
+// MARK: - Static scan
+
+enum PluginCompatibilityChecker {
+
+    // MARK: Rules
+
+    /// One desktop-only pattern. `{1}` in the reason is replaced by
+    /// regex capture group 1 when the pattern has one. Rules are
+    /// tried in order — the first match is the reason shown, so the
+    /// most specific rules come first.
+    private struct IncompatibleRule {
+        let pattern: String
+        let options: NSRegularExpression.Options
+        let reason: String
+        /// True for the bare require() rule only: it must not fire
+        /// on a plugin that defines its own require().
+        let skipWhenOwnRequire: Bool
+    }
+
+    private static let incompatibleRules: [IncompatibleRule] = [
+        // A native binary module — can only ever load on desktop.
+        IncompatibleRule(
+            pattern: #"require\s*\(\s*['"][^'"]*\.node['"]"#,
+            options: [],
+            reason: "Loads a native .node binary module — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        // Named desktop modules, loaded by name.
+        IncompatibleRule(
+            pattern: #"require\s*\(\s*['"](nw\.gui|electron|greenworks|discord-rpc)['"]"#,
+            options: [],
+            reason: "Loads the desktop '{1}' module — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        // Any Node.js require() call. Guarded below: a plugin that
+        // defines its own require() is not flagged by this rule.
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])require\s*\("#,
+            options: [],
+            reason: "Uses Node.js require() to load modules — desktop only",
+            skipWhenOwnRequire: true
+        ),
+        IncompatibleRule(
+            pattern: #"window\s*\.\s*require\b"#,
+            options: [],
+            reason: "Uses window.require — Node.js, desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])process\s*\.\s*(env|platform|argv|exit|versions|cwd|execPath|version)\b"#,
+            options: [],
+            reason: "Uses the Node.js process global — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])nw\s*\.\s*(Window|App|gui|Menu|Shell|Clipboard|Screen)\b"#,
+            options: [],
+            reason: "Uses the NW.js API (nw.{1}) — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"\bgreenworks\b"#,
+            options: [.caseInsensitive],
+            reason: "Uses Steamworks (Greenworks) — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"\bsteamworks\b"#,
+            options: [.caseInsensitive],
+            reason: "Uses Steamworks — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"discord-rpc|\bDiscordRPC\b"#,
+            options: [],
+            reason: "Uses Discord Rich Presence — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])child_process\b"#,
+            options: [],
+            reason: "Uses Node.js child processes — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])fs\s*\.\s*(readFile|writeFile|readFileSync|writeFileSync|existsSync|readdir|readdirSync|mkdir|mkdirSync|unlink|stat|statSync|createReadStream|createWriteStream|appendFile|appendFileSync|exists)\b"#,
+            options: [],
+            reason: "Uses Node.js file access (fs.{1}) — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])os\s*\.\s*(platform|homedir|tmpdir|userInfo|release|type|arch|cpus|freemem|totalmem)\b"#,
+            options: [],
+            reason: "Uses the Node.js os module — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])path\s*\.\s*(join|resolve|dirname|basename|extname)\b"#,
+            options: [],
+            reason: "Uses the Node.js path module — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])Buffer\s*\.\s*(from|alloc|concat)\b"#,
+            options: [],
+            reason: "Uses the Node.js Buffer API — desktop only",
+            skipWhenOwnRequire: false
+        ),
+        IncompatibleRule(
+            pattern: #"(?<![A-Za-z0-9_$.])__(dirname|filename)\b"#,
+            options: [],
+            reason: "Uses Node.js __{1} — desktop only",
+            skipWhenOwnRequire: false
+        ),
+    ]
+
+    /// A plugin that defines its own require() (a local function or
+    /// variable) is not a Node plugin — the require rule must not
+    /// fire on it. Checked against the stripped source.
+    private static let localRequirePattern = try? NSRegularExpression(
+        pattern: #"\b(function|var|let|const)\s+require\b|(?<![A-Za-z0-9_$.])require\s*=\s*function"#,
+        options: []
+    )
+
+    private static let windowOpenPattern = try? NSRegularExpression(
+        pattern: #"window\s*\.\s*open\s*\("#,
+        options: []
+    )
+
+    private static let externalURLPattern = try? NSRegularExpression(
+        pattern: #"https?://([A-Za-z0-9.\-]+)"#,
+        options: []
+    )
+
+    private static let compiledRules: [(regex: NSRegularExpression, reason: String, skipWhenOwnRequire: Bool)] = {
+        incompatibleRules.compactMap { rule in
+            guard let regex = try? NSRegularExpression(pattern: rule.pattern, options: rule.options) else {
+                return nil
+            }
+            return (regex, rule.reason, rule.skipWhenOwnRequire)
+        }
+    }()
+
+    // MARK: Source stripping
+
+    /// Strip // and /* */ comments and '...' "..." `...` string
+    /// literals, replacing each stripped character with a space (so
+    /// token boundaries survive). A plugin that merely MENTIONS
+    /// require('fs') in a comment or its help text must not be
+    /// flagged — only code that actually calls it. With
+    /// `keepStrings` the string contents survive (used for the
+    /// external-URL review rule, which needs to see the URL).
+    /// Template literals are treated as one string, including any
+    /// ${...} inside them — a require() hidden in there is missed,
+    /// which is the safe direction (a false negative, never a false
+    /// positive). A regex literal containing /* is the same trade:
+    /// the scan may stop early on that file, never mis-flag.
+    private enum StripState {
+        case code, lineComment, blockComment, single, double, template
+    }
+
+    static func strip(_ source: String, keepStrings: Bool) -> String {
+        var out = ""
+        out.reserveCapacity(source.count)
+        var state: StripState = .code
+        var i = source.startIndex
+        while i < source.endIndex {
+            let ch = source[i]
+            let next = source.index(after: i) < source.endIndex ? source[source.index(after: i)] : nil
+            switch state {
+            case .code:
+                if ch == "/" && next == "/" {
+                    state = .lineComment
+                    out.append("  ")
+                    i = source.index(after: i)
+                } else if ch == "/" && next == "*" {
+                    state = .blockComment
+                    out.append("  ")
+                    i = source.index(after: i)
+                } else if ch == "'" {
+                    state = .single
+                    out.append(keepStrings ? ch : " ")
+                } else if ch == "\"" {
+                    state = .double
+                    out.append(keepStrings ? ch : " ")
+                } else if ch == "`" {
+                    state = .template
+                    out.append(keepStrings ? ch : " ")
+                } else {
+                    out.append(ch)
+                }
+            case .lineComment:
+                if ch == "\n" {
+                    state = .code
+                    out.append(ch)
+                } else {
+                    out.append(" ")
+                }
+            case .blockComment:
+                if ch == "*" && next == "/" {
+                    state = .code
+                    out.append("  ")
+                    i = source.index(after: i)
+                } else if ch == "\n" {
+                    out.append(ch)
+                } else {
+                    out.append(" ")
+                }
+            case .single:
+                if ch == "\\" {
+                    out.append(keepStrings ? ch : " ")
+                    let j = source.index(after: i)
+                    if j < source.endIndex {
+                        out.append(keepStrings ? source[j] : " ")
+                        i = j
+                    }
+                } else if ch == "'" {
+                    state = .code
+                    out.append(keepStrings ? ch : " ")
+                } else if ch == "\n" {
+                    // Unterminated string — bail back to code.
+                    state = .code
+                    out.append(ch)
+                } else {
+                    out.append(keepStrings ? ch : " ")
+                }
+            case .double:
+                if ch == "\\" {
+                    out.append(keepStrings ? ch : " ")
+                    let j = source.index(after: i)
+                    if j < source.endIndex {
+                        out.append(keepStrings ? source[j] : " ")
+                        i = j
+                    }
+                } else if ch == "\"" {
+                    state = .code
+                    out.append(keepStrings ? ch : " ")
+                } else if ch == "\n" {
+                    state = .code
+                    out.append(ch)
+                } else {
+                    out.append(keepStrings ? ch : " ")
+                }
+            case .template:
+                if ch == "\\" {
+                    out.append(keepStrings ? ch : " ")
+                    let j = source.index(after: i)
+                    if j < source.endIndex {
+                        out.append(keepStrings ? source[j] : " ")
+                        i = j
+                    }
+                } else if ch == "`" {
+                    state = .code
+                    out.append(keepStrings ? ch : " ")
+                } else if ch == "\n" {
+                    out.append(ch)
+                } else {
+                    out.append(keepStrings ? ch : " ")
+                }
+            }
+            i = source.index(after: i)
+        }
+        return out
+    }
+
+    // MARK: Findings for one plugin file
+
+    /// The findings for one plugin's source: at most one
+    /// incompatible reason (first matching rule wins) plus any
+    /// review findings. Empty when the plugin looks clean.
+    static func findings(for source: String, pluginName: String) -> [PluginCompatFinding] {
+        let code = strip(source, keepStrings: false)
+        let range = NSRange(code.startIndex..., in: code)
+        // The require() rule must not fire on a plugin that defines
+        // its own require().
+        let definesOwnRequire: Bool = {
+            guard let regex = localRequirePattern else { return false }
+            return regex.firstMatch(in: code, range: range) != nil
+        }()
+        for rule in compiledRules {
+            // The bare require() rule must not fire on a plugin
+            // that defines its own require().
+            if rule.skipWhenOwnRequire && definesOwnRequire { continue }
+            guard let match = rule.regex.firstMatch(in: code, range: range) else { continue }
+            var reason = rule.reason
+            if reason.contains("{1}"), match.numberOfRanges > 1,
+               let groupRange = Range(match.range(at: 1), in: code) {
+                reason = reason.replacingOccurrences(of: "{1}", with: String(code[groupRange]))
+            }
+            return [PluginCompatFinding(name: pluginName, kind: .incompatible, reason: reason)]
+        }
+        // No incompatible pattern — look for review-level notes.
+        var findings: [PluginCompatFinding] = []
+        let textWithStrings = strip(source, keepStrings: true)
+        let textRange = NSRange(textWithStrings.startIndex..., in: textWithStrings)
+        if let urlRegex = externalURLPattern {
+            let matches = urlRegex.matches(in: textWithStrings, range: textRange)
+            var hosts: [String] = []
+            for match in matches where match.numberOfRanges > 1 {
+                if let hostRange = Range(match.range(at: 1), in: textWithStrings) {
+                    let host = String(textWithStrings[hostRange]).lowercased()
+                    if host != "127.0.0.1" && host != "localhost" && !hosts.contains(host) {
+                        hosts.append(host)
+                    }
+                }
+            }
+            if !hosts.isEmpty {
+                let shown = hosts.prefix(3).joined(separator: ", ")
+                findings.append(PluginCompatFinding(
+                    name: pluginName, kind: .review,
+                    reason: "Contacts \(shown) over the network — needs internet; the game still runs offline otherwise"
+                ))
+            }
+        }
+        if let openRegex = windowOpenPattern,
+           openRegex.firstMatch(in: code, range: range) != nil {
+            findings.append(PluginCompatFinding(
+                name: pluginName, kind: .review,
+                reason: "Opens pages with window.open — they open in Safari instead of in the game"
+            ))
+        }
+        return findings
+    }
+
+    // MARK: Scan + apply
+
+    /// Scan every ON plugin in a game and auto-off the incompatible
+    /// ones. Only ON plugins are considered — one that is already
+    /// off (by the user, or by an earlier scan) is left exactly as
+    /// it is, so the SAO four Jose turned off in build 14 are never
+    /// re-labelled by the scan. A plugin the user turned back on
+    /// after an auto-off (`userOverridden`) is never turned off
+    /// again; its finding is refreshed in place so the Plugins
+    /// sheet still shows it. Never throws: on any failure it logs
+    /// and returns an empty report, so the scan can never fail an
+    /// import.
+    static func scanAndApply(game: GameInfo) -> PluginCompatReport {
+        let started = Date()
+        guard case .loaded(let entries) = PluginManager.load(game: game) else {
+            DebugLog.log("plugin compat: no plugins.js for \"\(game.folderName)\" — scan skipped")
+            return PluginCompatReport(disabled: [], review: [])
+        }
+        let records = PluginCompatibilityStore.records(for: game)
+        var toDisable: [PluginEntry] = []
+        var disabledFindings: [PluginCompatFinding] = []
+        var reviewFindings: [PluginCompatFinding] = []
+        var checked = 0
+        for entry in entries where entry.status {
+            guard let source = pluginSource(for: entry.name, game: game) else { continue }
+            checked += 1
+            let findings = findings(for: source, pluginName: entry.name)
+            for finding in findings {
+                switch finding.kind {
+                case .incompatible:
+                    if records[entry.name]?.userOverridden == true {
+                        // Respect the user's choice — refresh the
+                        // finding so the sheet still shows it, but
+                        // never turn it off again.
+                        PluginCompatibilityStore.setRecord(
+                            PluginCompatRecord(
+                                kind: .incompatible, reason: finding.reason,
+                                autoDisabled: false, userOverridden: true, updatedAt: Date()
+                            ),
+                            for: entry.name, game: game
+                        )
+                    } else {
+                        toDisable.append(entry)
+                        disabledFindings.append(finding)
+                    }
+                case .review:
+                    reviewFindings.append(finding)
+                    PluginCompatibilityStore.setRecord(
+                        PluginCompatRecord(
+                            kind: .review, reason: finding.reason,
+                            autoDisabled: false, userOverridden: false, updatedAt: Date()
+                        ),
+                        for: entry.name, game: game
+                    )
+                case .crashed:
+                    break // The scan never writes crash records.
+                }
+            }
+        }
+        // One batch flip: one read, one backup, one write.
+        if !toDisable.isEmpty {
+            let flipped = PluginManager.setStatuses(game: game, entries: toDisable, enabled: false)
+            for finding in disabledFindings where flipped.contains(finding.name) {
+                PluginCompatibilityStore.setRecord(
+                    PluginCompatRecord(
+                        kind: .incompatible, reason: finding.reason,
+                        autoDisabled: true, userOverridden: false, updatedAt: Date()
+                    ),
+                    for: finding.name, game: game
+                )
+            }
+            disabledFindings = disabledFindings.filter { flipped.contains($0.name) }
+        }
+        let seconds = String(format: "%.2f", Date().timeIntervalSince(started))
+        DebugLog.log(
+            "plugin compat scan game=\"\(game.folderName)\" checked=\(checked)"
+            + " disabled=\(disabledFindings.count) review=\(reviewFindings.count) in \(seconds)s"
+        )
+        return PluginCompatReport(disabled: disabledFindings, review: reviewFindings)
+    }
+
+    /// Resolve a plugin entry's file: js/plugins/<name>.js, with a
+    /// case-insensitive fallback for games whose files differ in
+    /// case from the plugins.js entry.
+    private static func pluginSource(for name: String, game: GameInfo) -> String? {
+        let pluginsDir = game.rootURL.appendingPathComponent("js/plugins")
+        let base = name.hasSuffix(".js") ? String(name.dropLast(3)) : name
+        let direct = pluginsDir.appendingPathComponent("\(base).js")
+        if let text = try? String(contentsOf: direct, encoding: .utf8) {
+            return text
+        }
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: pluginsDir.path) else {
+            return nil
+        }
+        for file in files where file.lowercased() == "\(base.lowercased()).js" {
+            if let text = try? String(contentsOf: pluginsDir.appendingPathComponent(file), encoding: .utf8) {
+                return text
+            }
+        }
+        return nil
+    }
+
+    // MARK: Runtime crash-offs
+
+    /// Turn off the plugins whose files threw during load, at the
+    /// end of a session. Called from the player's onDisappear (never
+    /// while the game is running — the game page is already gone).
+    /// Only plugins that were ON are flipped; one that was already
+    /// off, or one the user turned back on after an earlier
+    /// auto-off, is left alone (the record's reason is still
+    /// refreshed with the fresh error, so the sheet shows it).
+    /// The record keeps the REAL error text — a broken config is
+    /// labelled "crashed at load", never "incompatible with iOS".
+    static func applyCrashOffs(game: GameInfo, crashes: [(file: String, message: String)]) {
+        guard !crashes.isEmpty else { return }
+        guard case .loaded(let entries) = PluginManager.load(game: game) else { return }
+        let records = PluginCompatibilityStore.records(for: game)
+        var toDisable: [(entry: PluginEntry, reason: String)] = []
+        for crash in crashes {
+            let name = crash.file.hasSuffix(".js") ? String(crash.file.dropLast(3)) : crash.file
+            guard let entry = entries.first(where: {
+                $0.name == name || $0.name.lowercased() == name.lowercased()
+            }) else {
+                DebugLog.log("plugin crash-off: no plugin named \"\(name)\" in plugins.js — skipped")
+                continue
+            }
+            let reason = String(crash.message.prefix(200))
+            if records[entry.name]?.userOverridden == true {
+                PluginCompatibilityStore.setRecord(
+                    PluginCompatRecord(
+                        kind: .crashed, reason: reason,
+                        autoDisabled: false, userOverridden: true, updatedAt: Date()
+                    ),
+                    for: entry.name, game: game
+                )
+                DebugLog.log("plugin crash-off: \"\(entry.name)\" crashed at load but was turned back on by the user — left on: \(reason)")
+                continue
+            }
+            guard entry.status else { continue }
+            toDisable.append((entry: entry, reason: reason))
+        }
+        guard !toDisable.isEmpty else { return }
+        // Flip first, then record only what actually flipped — a
+        // record must never claim a plugin is off when it is on.
+        let flipped = PluginManager.setStatuses(game: game, entries: toDisable.map { $0.entry }, enabled: false)
+        for item in toDisable where flipped.contains(item.entry.name) {
+            PluginCompatibilityStore.setRecord(
+                PluginCompatRecord(
+                    kind: .crashed, reason: item.reason,
+                    autoDisabled: true, userOverridden: false, updatedAt: Date()
+                ),
+                for: item.entry.name, game: game
+            )
+            DebugLog.log("plugin crash-off: \"\(item.entry.name)\" turned off after crashing at load: \(item.reason)")
+        }
+    }
+}
+
+// MARK: - Runtime crash recorder
+
+/// Collects plugin-file errors that happen while the game is
+/// loading. Owned by GamePlayer; the JS console handler calls
+/// `record` for every error whose source is a js/plugins file, and
+/// the player only keeps the ones inside the load window (the
+/// handler's closure checks `loadWindowOpen` first). Deduped by
+/// plugin file — the first error is the one that matters.
+final class PluginCrashRecorder {
+    private(set) var crashes: [(file: String, message: String)] = []
+
+    func record(file: String, message: String) {
+        guard !crashes.contains(where: { $0.file == file }) else { return }
+        crashes.append((file: file, message: message))
+        DebugLog.log("plugin load error: \(file) — \(String(message.prefix(200)))")
+    }
+
+    var isEmpty: Bool { crashes.isEmpty }
+}
