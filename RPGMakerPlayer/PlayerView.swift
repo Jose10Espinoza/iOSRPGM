@@ -861,7 +861,7 @@ struct PlayerView: View {
     /// Restore the default layout (positions + looks). Key
     /// mappings are untouched — only the layout resets.
     private func resetPadLayout() {
-        padLayout = PadLayout.defaults(for: player.keyBindings)
+        padLayout = PadLayoutStore.defaults(for: player.keyBindings)
         savePadLayout()
     }
 
