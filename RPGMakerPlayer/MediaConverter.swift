@@ -1372,12 +1372,28 @@ private struct DecodedInfo {
                 let mp4URL = url.deletingPathExtension().appendingPathExtension("mp4")
                 if FileManager.default.fileExists(atPath: mp4URL.path) {
                     skipped += 1
+                    // Skips are logged, not silent: a run that
+                    // converts 0 files because every sibling
+                    // already exists must not look in the log like
+                    // a run that did nothing (build 33 — Jose's
+                    // "0 of 2183 converted" run had no video
+                    // lines at all).
+                    DebugLog.log("media convert video \(name): skipped — .mp4 sibling already exists")
                 } else {
                     do {
                         try await transcodeWebmToMp4(source: url, destination: mp4URL, name: name, probeInfo: probeInfo)
                         converted += 1
                     } catch {
-                        failed.append((name, "\(probeInfo) — \(error.localizedDescription)"))
+                        // The exact stage that failed (build 33):
+                        // demux = the WebM could not be opened /
+                        // has no VP8 track, decode = a VP8 frame
+                        // failed, encode = AVAssetWriter setup /
+                        // append, mux = finishWriting, write = the
+                        // output came out empty. The summary loop
+                        // in convertGameMedia prints this reason,
+                        // so the next log names the stage instead
+                        // of just saying "see the debug log".
+                        failed.append((name, "stage=\(videoFailureStage(error)) \(probeInfo) — \(error.localizedDescription)"))
                         try? FileManager.default.removeItem(at: mp4URL)
                     }
                 }
@@ -1386,8 +1402,9 @@ private struct DecodedInfo {
                 // AVFoundation reads it — nothing to convert.
                 if await avFoundationCanRead(url) {
                     skipped += 1
+                    DebugLog.log("media convert video \(name): skipped — already playable")
                 } else {
-                    failed.append((name, "\(probeInfo) — AVFoundation cannot read this file (codec not supported on iOS); convert it on a PC with ffmpeg and place the .mp4 next to it"))
+                    failed.append((name, "stage=probe \(probeInfo) — AVFoundation cannot read this file (codec not supported on iOS); convert it on a PC with ffmpeg and place the .mp4 next to it"))
                 }
             }
             done += 1
@@ -1396,6 +1413,30 @@ private struct DecodedInfo {
 
         let wallSeconds = startedAt.duration(to: ContinuousClock.now) / .seconds(1)
         return VideoOutcome(converted: converted, skipped: skipped, failed: failed, wallSeconds: wallSeconds)
+    }
+
+    /// The pipeline stage a video transcode error came from
+    /// (build 33), read off the ConverterError the throw sites
+    /// already produce — no error-type change needed. demux =
+    /// the WebM could not be opened or has no VP8 track /
+    /// dimensions; decode = a VP8 frame failed mid-stream;
+    /// encode = AVAssetWriter setup or frame append; mux =
+    /// finishWriting; write = the output came out empty.
+    private static func videoFailureStage(_ error: Error) -> String {
+        guard let converterError = error as? ConverterError else { return "read" }
+        switch converterError {
+        case .decoderMissing:
+            return "decode"
+        case .decodeFailed(let message):
+            if message.contains("no VP8 video track") || message.contains("no dimensions") {
+                return "demux"
+            }
+            return "decode"
+        case .encodeFailed(let message):
+            if message.contains("finish failed") { return "mux" }
+            if message.contains("empty file") { return "write" }
+            return "encode"
+        }
     }
 
     /// The ffmpeg fallback line, kept from build 25: the remaining
@@ -1906,11 +1947,33 @@ private struct DecodedInfo {
     }
 
 
+    /// Base names (no extension) of .webm movies under
+    /// gameRoot/movies/ that have a converted .mp4 sibling next
+    /// to them. The player injects this as
+    /// `window.__iosrpgmMp4Movies` so the video hook can rewrite
+    /// a .webm request to its .mp4 before it goes out (build 33).
+    /// A .webm with no sibling is absent from the list, so the
+    /// rewrite never turns a request into a 404.
+    static func mp4SiblingBaseNames(gameRoot: URL) -> [String] {
+        let moviesDir = gameRoot.appendingPathComponent("movies")
+        let fm = FileManager.default
+        return collectVideoFiles(in: moviesDir)
+            .filter { $0.pathExtension.lowercased() == "webm" }
+            .filter { fm.fileExists(atPath: $0.deletingPathExtension().appendingPathExtension("mp4").path) }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .sorted()
+    }
+
     /// One line per movie file under gameRoot/movies/ (recursive,
     /// sorted, capped at 20) plus a summary line — the same shape
     /// as the audio inventory, so the next log says what the
     /// movies actually are instead of making anyone guess from
-    /// the extension.
+    /// the extension. Each .webm line also says whether its .mp4
+    /// sibling exists (build 33): the title video not playing is
+    /// only a conversion problem when the sibling is missing —
+    /// when it exists, the failure is in playback (see
+    /// GameVideoPlayback.swift), and the Convert-media result
+    /// must not blame the PC ffmpeg step.
     static func inventoryLines(gameRoot: URL) -> [String] {
         let moviesDir = gameRoot.appendingPathComponent("movies")
         let files = collectVideoFiles(in: moviesDir)
@@ -1923,7 +1986,16 @@ private struct DecodedInfo {
         var lines = ["movies inventory: \(files.count) file(s) under movies/"]
         for url in files.prefix(20) {
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.uint64Value ?? 0
-            lines.append("movies inventory \(url.lastPathComponent) (\(GameLibrary.formattedSize(size))): \(probe(url: url).description)")
+            var line = "movies inventory \(url.lastPathComponent) (\(GameLibrary.formattedSize(size))): \(probe(url: url).description)"
+            if url.pathExtension.lowercased() == "webm" {
+                let mp4URL = url.deletingPathExtension().appendingPathExtension("mp4")
+                if let mp4Size = (try? FileManager.default.attributesOfItem(atPath: mp4URL.path)[.size] as? NSNumber)?.uint64Value {
+                    line += " | .mp4 sibling EXISTS (\(GameLibrary.formattedSize(mp4Size)))"
+                } else {
+                    line += " | .mp4 sibling MISSING — no converted copy; the game will request the .webm and WebKit cannot play VP8/VP9"
+                }
+            }
+            lines.append(line)
         }
         if files.count > 20 {
             lines.append("movies inventory: …and \(files.count - 20) more")

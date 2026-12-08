@@ -391,14 +391,42 @@ struct GameOptionsSheet: View {
                 if result.totalFiles == 0 {
                     convertResult = "No audio or movies found that needed converting — this game may already be converted."
                 } else if result.totalFailed.isEmpty {
-                    convertResult = "Done — \(result.totalConverted) file(s) converted (\(result.audioConverted) audio, \(result.videoConverted) video)."
+                    // "0 converted" with no failures means every
+                    // file already had a converted copy — say so,
+                    // instead of looking like the run did nothing
+                    // (build 33: Jose's run converted 0 of 2183
+                    // because 2181 were already converted).
+                    if result.totalConverted == 0 {
+                        convertResult = "Already converted — \(result.totalSkipped) file(s) already had a converted copy, nothing new to do."
+                    } else {
+                        convertResult = "Done — \(result.totalConverted) file(s) converted (\(result.audioConverted) audio, \(result.videoConverted) video)."
+                    }
                 } else {
-                    var failed: [String] = []
-                    failed.append(contentsOf: result.audioFailed.prefix(3))
-                    failed.append(contentsOf: result.videoFailed.prefix(3))
-                    convertResult = "Done — \(result.totalConverted) of \(result.totalFiles) converted. \(result.totalFailed.count) failed and will fall back (audio uses the built-in decoder; video needs the PC ffmpeg step — see the debug log): \(failed.joined(separator: ", "))"
+                    // Name each kind's failures separately, and
+                    // only blame the PC ffmpeg step when a VIDEO
+                    // actually failed (build 33): the old text
+                    // said "video needs the PC ffmpeg step" for
+                    // every failure, including runs where the only
+                    // failures were audio files — the two known
+                    // non-Vorbis files, which no video step would
+                    // fix. Audio failures fall back to the
+                    // built-in decoder trying the original file at
+                    // runtime; the debug log names the exact stage
+                    // per file.
+                    var parts: [String] = []
+                    if !result.audioFailed.isEmpty {
+                        let names = result.audioFailed.prefix(3).joined(separator: ", ")
+                        let more = result.audioFailed.count > 3 ? " (+\(result.audioFailed.count - 3) more)" : ""
+                        parts.append("\(names)\(more) (audio — the built-in decoder will try the original file at runtime)")
+                    }
+                    if !result.videoFailed.isEmpty {
+                        let names = result.videoFailed.prefix(3).joined(separator: ", ")
+                        let more = result.videoFailed.count > 3 ? " (+\(result.videoFailed.count - 3) more)" : ""
+                        parts.append("\(names)\(more) (video — needs the PC ffmpeg step, see the debug log)")
+                    }
+                    convertResult = "Done — \(result.totalConverted) of \(result.totalFiles) converted (\(result.totalSkipped) already converted). \(result.totalFailed.count) failed: \(parts.joined(separator: "; "))"
                 }
-                DebugLog.log("media convert game=\"\(game.title)\" total=\(result.totalFiles) converted=\(result.totalConverted) failed=\(result.totalFailed)")
+                DebugLog.log("media convert game=\"\(game.title)\" total=\(result.totalFiles) converted=\(result.totalConverted) skipped=\(result.totalSkipped) audioFailed=\(result.audioFailed) videoFailed=\(result.videoFailed)")
             }
         }
     }

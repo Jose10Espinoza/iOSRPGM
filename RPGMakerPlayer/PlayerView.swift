@@ -4,11 +4,17 @@ import WebKit
 /// Append-only debug log the user can send us when a game crashes on
 /// boot: Documents/iOSRPGM-debug.log (NOT inside Games/, so it is
 /// visible in the Files app next to the Games folder). Kept to the
-/// last ~200 lines so it never grows unbounded. Logging never throws
-/// and never affects play — every failure here is swallowed.
+/// last ~2000 lines so it never grows unbounded. (Build 33: raised
+/// from 200 — a single map load floods ~150 `http 200` image lines
+/// in under a second, so the 200-line cap evicted the conversion
+/// summary, movies inventory, and video lines from Jose's
+/// 2026-12-08 log before he could send it. 2000 lines covers a
+/// normal play session's flood while staying a small file.)
+/// Logging never throws and never affects play — every failure here
+/// is swallowed.
 enum DebugLog {
     static let fileName = "iOSRPGM-debug.log"
-    private static let maxLines = 200
+    private static let maxLines = 2000
 
     static var url: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -121,6 +127,11 @@ final class GamePlayer: ObservableObject {
         self.game = game
         self.profile = profile
         self.keyBindings = KeyBindingsStore.bindings(for: game.folderName)
+        // The folder holding index.html (the game root — root
+        // index.html, or www/ when that's the layout). Needed
+        // before the web view is built: the video .mp4-sibling map
+        // is computed from it (build 33).
+        let gameRoot = game.indexURL.deletingLastPathComponent()
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         let webpagePreferences = WKWebpagePreferences()
@@ -129,6 +140,30 @@ final class GamePlayer: ObservableObject {
         // Games play their own audio/video on their own schedule — no
         // tap-to-play gate.
         config.mediaTypesRequiringUserActionForPlayback = []
+        // Build 33: movies must play INLINE in the game canvas, not
+        // fullscreen. The default is false, so without this the
+        // video element cannot play inline even once the obsolete
+        // iphone-inline-video polyfill is neutralized (see
+        // GameVideoPlayback.swift) — the movie would either go
+        // fullscreen or not play at all.
+        config.allowsInlineMediaPlayback = true
+        // Build 33: neutralize the obsolete iphone-inline-video
+        // polyfill BEFORE anything else runs. MV's rpg_core.js
+        // calls makeVideoPlayableInline on its video element; the
+        // lib (iOS 8/9 era) wraps play() and drives playback from
+        // an Audio element it creates with src "data:" (the video
+        // has no src at wrap time), so every play() rejects with
+        // NotSupportedError and the movie never plays. Freezing
+        // the function as a no-op makes the lib file's own
+        // assignment to it fail silently and leaves the video
+        // element with native play(). Must be the FIRST script:
+        // every atDocumentStart script runs before the page's own
+        // scripts, and injection order is execution order.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameVideoPlayback.neutralizeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // The game's own JS errors, forwarded to the debug log
         // (GameConsole). Injected BEFORE the bridge script so it is
         // in place before any game script runs.
@@ -194,6 +229,32 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 33: video playback repair (GameVideoPlayback).
+        // The .mp4-sibling map tells the fetch/XHR rewrite which
+        // .webm movies actually have a converted .mp4 next to
+        // them, so a request for one is rewritten to the .mp4
+        // before it goes out. Computed from the same game root
+        // the server serves, at player creation — before the page
+        // loads, so the map is in place for the first movie
+        // request. A .webm with no sibling is left alone (the
+        // rewrite must never turn a playable request into a 404).
+        // The video script itself goes after GameConsole so its
+        // fetch/XHR wrappers sit outside GameConsole's (a
+        // rewritten URL is what the failure logging sees).
+        let mp4BaseNames = MediaConverter.mp4SiblingBaseNames(gameRoot: gameRoot)
+        if let mapData = try? JSONSerialization.data(withJSONObject: mp4BaseNames, options: []),
+           let mapJSON = String(data: mapData, encoding: .utf8) {
+            config.userContentController.addUserScript(WKUserScript(
+                source: "window.__iosrpgmMp4Movies = \(mapJSON);",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        }
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameVideoPlayback.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // NO private-API KVC calls on WKPreferences here. The old
         // code set allowFileAccessFromFileURLs /
         // allowUniversalAccessFromFileURLs via setValue(forKey:);
@@ -212,9 +273,8 @@ final class GamePlayer: ObservableObject {
         webView.allowsBackForwardNavigationGestures = false
         self.webView = webView
 
-        // Serve the folder holding index.html (the game root — root
-        // index.html, or www/ when that's the layout).
-        let gameRoot = game.indexURL.deletingLastPathComponent()
+        // Serve the folder holding index.html (the game root —
+        // computed above, before the web view, for the video map).
         let server = LocalGameServer(root: gameRoot)
         self.server = server
         logAudioInventory(root: gameRoot)

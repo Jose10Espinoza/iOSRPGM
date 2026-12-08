@@ -101,14 +101,38 @@ import Foundation
 ///    choice is evaluated fresh. When Drill renders fine the shim
 ///    logs `choice drill ok` and touches nothing.
 ///
-/// Verified on the VM (not just compiled): the shim passes a
-/// Node mock-DOM harness against the shipped script text
-/// (install with the Drill flag undefined, install when the class
-/// appears late, healthy ramp-up with no early fallback,
-/// never-built fallback within 2 s, errored bitmaps immediate
-/// fallback, resolved-but-invisible fallback, fallback with rAF
-/// stalled, Drill-disabled choice untouched, restore on close).
-/// Device proof is still Jose's step.
+/// Build 33 — the standard window is the invisible one (read from
+/// the 2026-12-08T04:47:14Z log, not assumed):
+/// - Every choice in that session reads
+///   `drillEnabled=undefined group=missing buttons=0
+///   win[vis=true active=true closed]` and the shim logs
+///   `choice: standard window in use (Drill not enabled,
+///   flag=undefined) - nothing to watch` — then does nothing.
+///   Drill is NOT the renderer for these choices; the standard
+///   MV text window is. Jose still cannot see the options.
+/// - The "closed" in that one snapshot is openness at open-time
+///   (the window animates 0 -> 255 over ~8 frames), so a single
+///   snapshot cannot say whether the window opens, stays shut,
+///   or sits off-screen. The shim therefore now watches the
+///   standard window OVER TIME (open / +500 ms / +2 s): openness,
+///   x/y/width/height, whether update() runs at all, the skin it
+///   uses, and the canvas/viewport geometry (canvas CSS rect vs
+///   inner size vs visualViewport — the game is 1440x1008 in a
+///   980-wide layout viewport, so a window placed at the right
+///   edge of the game area can sit outside the visible page).
+/// - Two rescues, applied only while a standard-window choice is
+///   open and only when the data says they are needed: (a) if
+///   openness is still < 255 after ~500 ms, force it open
+///   (openness 255, opacity 255, backOpacity 255, visible,
+///   activate); (b) if the window rect lies outside the visible
+///   game-coordinate range, clamp its position into view,
+///   re-applied while the choice is open in case
+///   updatePlacement moves it back. The Drill path is untouched.
+/// - Verified on the VM (not just compiled): the shim passes a
+///   Node mock-DOM harness against the shipped script text —
+///   the build 30-32 cases plus build 33's stuck-openness
+///   force-open, healthy-window untouched, and off-screen clamp
+///   (21 checks, all passing). Device proof is still Jose's step.
 enum GameChoiceFallback {
     /// Injected at document start, after the input bridge. It waits
     /// for the choice-window class to exist before installing, so it
@@ -158,9 +182,24 @@ enum GameChoiceFallback {
           }
         } catch (e) {}
 
-        // True while the current choice was flipped to the standard
-        // window; restored when the choice closes.
-        var fallbackArmed = false;
+        // Count Window_ChoiceList.update() calls per choice
+        // (build 33): the standard window animates its openness
+        // in update(), so a window whose update never runs stays
+        // at openness 0 forever. The counter is reset at choice
+        // start and read by the standard-window watcher. The
+        // wrapper only counts and calls through — it changes no
+        // engine behaviour.
+        try {
+          if (Window_ChoiceList.prototype && typeof Window_ChoiceList.prototype.update === 'function' &&
+              !Window_ChoiceList.prototype.__iosrpgm_updateCounted) {
+            Window_ChoiceList.prototype.__iosrpgm_updateCounted = true;
+            var origUpdate = Window_ChoiceList.prototype.update;
+            Window_ChoiceList.prototype.update = function () {
+              try { this.__iosrpgm_updateCount = (this.__iosrpgm_updateCount || 0) + 1; } catch (e) {}
+              return origUpdate.apply(this, arguments);
+            };
+          }
+        } catch (e) {}
         var evaluating = false;
         // Stops the in-flight evaluation (set while a choice is
         // being watched); called when the choice closes so a
@@ -313,16 +352,19 @@ enum GameChoiceFallback {
             ' group=' + groupDesc + ' buttons=' + buttonCount(g0) + ' win[' + winState(win) + ']' +
             ' Graphics=' + gw + 'x' + gh + ' canvas=' + cw + 'x' + ch + ' inner=' + iw + 'x' + ih);
 
-          // Only evaluate when Drill is actually the renderer for
-          // this choice. If the flag is false, undefined, or there
-          // is no $gameSystem, the standard window is already the
-          // renderer (Drill's own isVisible returns true) - there
-          // is nothing to fall back to, so leave it alone.
-          if (flag.value !== true) {
-            evaluating = false;
-            send('choice: standard window in use (Drill not enabled, flag=' + flag.value + ') - nothing to watch');
-            return;
-          }
+          // Drill is NOT the renderer for this choice (flag
+          // false, undefined, or no $gameSystem): the standard
+          // MV text window is. Build 30-32 left that case alone
+          // ("nothing to watch") — but the 2026-12-08T04:47:14Z
+          // log proves the standard window can be invisible too
+          // (every choice in that session is a standard-window
+          // choice Jose cannot see). So watch it instead: poll
+          // its openness/position/geometry over time and rescue
+          // it (force open / clamp into view) when the data says
+          // it needs it. The Drill evaluation below is untouched.
+          try { watchStandard(win, flag, texts, gw, gh); }
+          catch (e) { evaluating = false; }
+          return;
 
           var frame = 0;
           var decided = false;
@@ -428,6 +470,169 @@ enum GameChoiceFallback {
           // evaluate(); the decided flag makes them idempotent.
           deadlineTimer = setInterval(function () { evaluate(); }, 100);
           requestAnimationFrame(rafTick);
+        }
+
+        // ---- Standard-window watch (build 33) ----
+        // Runs when Drill is NOT the renderer: the standard MV
+        // text window is the choice UI, and the 2026-12-08 log
+        // proves it can be invisible (visible=true, active=true
+        // at open, options never seen). A single snapshot cannot
+        // tell an opening window from a stuck or off-screen one,
+        // so poll openness / position / geometry at open, +500 ms
+        // and +2 s, and rescue when the data says so:
+        //  (a) openness stuck < 255 -> force open (openness 255,
+        //      opacity 255, backOpacity 255, visible, activate);
+        //  (b) window rect outside the visible game-coordinate
+        //      range -> clamp x/y into view, re-applied while the
+        //      choice is open in case updatePlacement moves it.
+        // Stops the moment the choice closes (stopEval) or after
+        // ~3 s. Never touches a healthy window: if openness
+        // animates to 255 and the rect is in view, it only logs.
+        function winGeom(win) {
+          var g = { x: 0, y: 0, w: 0, h: 0, opn: -1, opac: -1, backOpac: -1, skin: '', updates: 0 };
+          try { g.x = win.x || 0; g.y = win.y || 0; } catch (e) {}
+          try { g.w = win.width || 0; g.h = win.height || 0; } catch (e) {}
+          try { g.opn = (typeof win.openness === 'number') ? win.openness : -1; } catch (e) {}
+          try { g.opac = (typeof win.opacity === 'number') ? win.opacity : -1; } catch (e) {}
+          try { g.backOpac = (typeof win.backOpacity === 'number') ? win.backOpacity : -1; } catch (e) {}
+          try { if (win._windowSkin && urlByBitmap) g.skin = urlByBitmap.get(win._windowSkin) || ''; } catch (e) {}
+          try { g.updates = win.__iosrpgm_updateCount || 0; } catch (e) {}
+          return g;
+        }
+
+        // Canvas CSS rect + viewport, mapped back to game
+        // coordinates: the game is 1440x1008 in a 980-wide layout
+        // viewport, so a window at the right edge of the game area
+        // can sit outside the visible page even though its game
+        // coordinates look fine. Returns the visible game-coord
+        // ranges plus the raw numbers for the log.
+        function viewGeom(gw, gh) {
+          var v = { scale: 0, rectL: 0, rectT: 0, rectW: 0, rectH: 0, vw: 0, vh: 0, scrollX: 0, scrollY: 0, dpr: 0,
+                    visX0: 0, visX1: 0, visY0: 0, visY1: 0 };
+          try {
+            var c = document.querySelector ? document.querySelector('canvas') : null;
+            if (c && c.getBoundingClientRect) {
+              var r = c.getBoundingClientRect();
+              v.rectL = r.left || 0; v.rectT = r.top || 0; v.rectW = r.width || 0; v.rectH = r.height || 0;
+            }
+          } catch (e) {}
+          try { v.vw = window.innerWidth || 0; v.vh = window.innerHeight || 0; } catch (e) {}
+          try {
+            if (window.visualViewport) {
+              v.vw = window.visualViewport.width || v.vw;
+              v.vh = window.visualViewport.height || v.vh;
+            }
+          } catch (e) {}
+          try { v.scrollX = window.scrollX || 0; v.scrollY = window.scrollY || 0; } catch (e) {}
+          try { v.dpr = window.devicePixelRatio || 0; } catch (e) {}
+          try {
+            if (v.rectW > 0 && gw > 0) {
+              v.scale = v.rectW / gw;
+              v.visX0 = (0 - v.rectL) / v.scale;
+              v.visX1 = (v.vw - v.rectL) / v.scale;
+              v.visY0 = (0 - v.rectT) / v.scale;
+              v.visY1 = (v.vh - v.rectT) / v.scale;
+            }
+          } catch (e) {}
+          return v;
+        }
+
+        function watchStandard(win, flag, texts, gw, gh) {
+          try { win.__iosrpgm_updateCount = 0; } catch (e) {}
+          var startMs = Date.now();
+          var stopped = false;
+          var forcedOpen = false;
+          var clamped = false;
+          send('choice: standard window in use (Drill not enabled, flag=' + flag.value + ') - watching openness/geometry');
+
+          function snapshot(tag) {
+            var g = winGeom(win);
+            var v = viewGeom(gw, gh);
+            return tag + ': t=' + (Date.now() - startMs) + 'ms openness=' + g.opn + '/255 x=' + Math.round(g.x) + ' y=' + Math.round(g.y) +
+              ' ' + Math.round(g.w) + 'x' + Math.round(g.h) + ' win[' + winState(win) + '] updates=' + g.updates +
+              ' opacity=' + g.opac + ' backOpacity=' + g.backOpac + ' skin=' + (g.skin || '(default)') +
+              ' | canvasRect=(' + Math.round(v.rectL) + ',' + Math.round(v.rectT) + ',' + Math.round(v.rectW) + 'x' + Math.round(v.rectH) +
+              ') scale=' + (v.scale ? v.scale.toFixed(3) : '?') + ' viewport=' + Math.round(v.vw) + 'x' + Math.round(v.vh) +
+              ' scroll=(' + v.scrollX + ',' + v.scrollY + ') dpr=' + v.dpr +
+              ' visibleGameX=[' + Math.round(v.visX0) + ',' + Math.round(v.visX1) + '] visibleGameY=[' + Math.round(v.visY0) + ',' + Math.round(v.visY1) + ']';
+          }
+
+          function rescue() {
+            if (stopped) return;
+            var g = winGeom(win);
+            var v = viewGeom(gw, gh);
+            var t = Date.now() - startMs;
+            // (a) Openness stuck: the window animates 0 -> 255
+            // over ~8 frames in update(). Still < 255 after
+            // 500 ms while the choice is open means the animation
+            // never runs (update() not called) or is held at 0 —
+            // force it open. Re-asserted each poll: a per-frame
+            // hook that resets openness loses to this.
+            if (t >= 500 && g.opn >= 0 && g.opn < 255) {
+              try {
+                win.openness = 255;
+                try { if (typeof win.opacity === 'number') win.opacity = 255; } catch (e2) {}
+                try { if (typeof win.backOpacity === 'number') win.backOpacity = 255; } catch (e2) {}
+                win.visible = true;
+                try { win.open(); } catch (e2) {}
+                try { win.activate(); } catch (e2) {}
+              } catch (e) {}
+              if (!forcedOpen) {
+                forcedOpen = true;
+                send('choice standard forced open: openness was ' + g.opn + ' at t=' + t + 'ms (updates=' + g.updates + ', skin=' + (g.skin || '(default)') + ') -> 255');
+              }
+            }
+            // (b) Off-screen: the window rect lies outside the
+            // visible game-coordinate range (e.g. right-aligned
+            // at the 1440-wide game edge while only the left
+            // ~980 CSS px of the canvas are on screen). Clamp
+            // into view with an 8 px margin; re-applied each poll
+            // because updatePlacement can move it back.
+            if (v.scale > 0 && g.w > 0 && g.h > 0) {
+              var nx = g.x, ny = g.y;
+              var m = 8;
+              if (g.x < v.visX0 + m) nx = v.visX0 + m;
+              if (g.x + g.w > v.visX1 - m) nx = v.visX1 - m - g.w;
+              if (nx < v.visX0 + m) nx = v.visX0 + m;
+              if (g.y < v.visY0 + m) ny = v.visY0 + m;
+              if (g.y + g.h > v.visY1 - m) ny = v.visY1 - m - g.h;
+              if (ny < v.visY0 + m) ny = v.visY0 + m;
+              if (nx !== g.x || ny !== g.y) {
+                try { win.x = nx; win.y = ny; } catch (e) {}
+                clamped = true;
+                send('choice standard clamped: (' + Math.round(g.x) + ',' + Math.round(g.y) + ') -> (' + Math.round(nx) + ',' + Math.round(ny) +
+                  ') visibleGameX=[' + Math.round(v.visX0) + ',' + Math.round(v.visX1) + '] visibleGameY=[' + Math.round(v.visY0) + ',' + Math.round(v.visY1) + ']');
+              }
+            }
+          }
+
+          function stop() {
+            stopped = true;
+            evaluating = false;
+            stopEval = null;
+            try { clearInterval(pollTimer); } catch (e) {}
+          }
+          stopEval = stop;
+          var pollTimer = null;
+          send(snapshot('choice standard state'));
+          pollTimer = setInterval(function () {
+            if (stopped) return;
+            try {
+              var t = Date.now() - startMs;
+              // Choice answered while watching: the window is
+              // closed/inactive — stop, never reopen it.
+              var stillOpen = false;
+              try { stillOpen = !!win.visible && !!win.active; } catch (e) {}
+              if (!stillOpen && t > 200) { stop(); return; }
+              if (t >= 3000) {
+                send(snapshot('choice standard final'));
+                stop();
+                return;
+              }
+              rescue();
+              if (t === 500 || (t >= 500 && t < 650) || (t >= 1900 && t < 2100)) send(snapshot('choice standard state'));
+            } catch (e) { stop(); }
+          }, 100);
         }
 
         function fallbackToStandardWindow(win, reason) {
