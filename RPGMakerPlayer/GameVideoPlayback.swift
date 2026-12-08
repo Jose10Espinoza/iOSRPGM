@@ -62,6 +62,14 @@ import Foundation
 ///    still be refused). Everything is defensive: a missing
 ///    handler, a missing sibling map, or any exception leaves
 ///    playback exactly as it was.
+///
+/// Build 34: the title-screen session start is usually evicted
+/// from the log by the 2000-line cap before Jose can send it,
+/// so the video outcome is now also tracked in a small state
+/// object and exposed as `window.__iosrpgmVideoSummary()`,
+/// which Swift calls at player exit — one line at the END of
+/// the file (src kind, readyState, seconds played, error,
+/// whether the .mp4 was served) that cannot be evicted.
 enum GameVideoPlayback {
     /// Freeze the obsolete inline-video polyfill as a no-op.
     /// Injected FIRST (before GameConsole), at document start:
@@ -164,6 +172,44 @@ enum GameVideoPlayback {
       var lastMp4RewriteMs = 0;
       var rewrittenUrls = {};
 
+      // ---- video outcome tracking (build 34) ----
+      // Small running record of what the video element actually
+      // did this session, for the one-line exit summary. src is
+      // stored as scheme+extension only (e.g. 'http:.mp4',
+      // 'data:video/mp4') — never the full URL or file name.
+      var videoState = { seen: false, src: '', readyState: 0, played: 0, duration: 0, paused: true,
+                         error: '', mp4Served: false, rewrites: 0, plays: 0, lastReject: '' };
+      function srcKind(s) {
+        try {
+          s = String(s || '');
+          if (!s) return '(no src)';
+          if (/^data:/i.test(s)) {
+            var m = s.match(/^data:([^;,]+)/i);
+            return 'data:' + (m ? m[1] : '?');
+          }
+          var ext = '';
+          var mm = s.match(/\.([a-z0-9]+)([?#]|$)/i);
+          if (mm) ext = '.' + mm[1].toLowerCase();
+          var scheme = 'http';
+          var sm = s.match(/^([a-z]+):/i);
+          if (sm) scheme = sm[1].toLowerCase();
+          return scheme + ':' + ext;
+        } catch (e) { return '?'; }
+      }
+      // One-line outcome, called by Swift at player exit. Lives
+      // at the END of the debug log, so the log cap cannot evict
+      // it the way it evicted the title-screen lines.
+      window.__iosrpgmVideoSummary = function () {
+        try {
+          if (!videoState.seen) return 'video summary: no video element seen this session (title movie never played)';
+          return 'video summary: src=' + videoState.src + ' readyState=' + videoState.readyState +
+            ' played=' + videoState.played.toFixed(1) + 's/' + (videoState.duration ? videoState.duration.toFixed(1) + 's' : '?') +
+            ' paused=' + videoState.paused + ' error=' + (videoState.error || 'none') +
+            ' mp4Served=' + videoState.mp4Served + ' rewrites=' + videoState.rewrites +
+            ' plays=' + videoState.plays + (videoState.lastReject ? ' lastReject=' + videoState.lastReject : '');
+        } catch (e) { return 'video summary: error building summary'; }
+      };
+
       // ---- fetch / XHR rewrite: .webm -> .mp4 before the
       // request goes out (the server already substitutes on its
       // side; this covers code paths that read the bytes, e.g.
@@ -178,6 +224,7 @@ enum GameVideoPlayback {
               var rw = rewriteWebmUrl(url);
               if (rw) {
                 lastMp4RewriteMs = Date.now();
+                videoState.mp4Served = true; videoState.rewrites++;
                 if (!rewrittenUrls[url]) { rewrittenUrls[url] = true; send('video fetch rewrite: ' + url + ' -> ' + rw); }
                 if (typeof arguments[0] === 'string') arguments[0] = rw;
                 else if (arguments[0] && arguments[0].url) {
@@ -197,6 +244,7 @@ enum GameVideoPlayback {
               var rw = rewriteWebmUrl(url);
               if (rw) {
                 lastMp4RewriteMs = Date.now();
+                videoState.mp4Served = true; videoState.rewrites++;
                 if (!rewrittenUrls[String(url)]) { rewrittenUrls[String(url)] = true; send('video XHR rewrite: ' + url + ' -> ' + rw); }
                 arguments[1] = rw;
               }
@@ -277,6 +325,11 @@ enum GameVideoPlayback {
                   send('video src set: ' + shortSrc(s));
                 }
                 origSet.call(this, s);
+                try {
+                  videoState.seen = true;
+                  videoState.src = srcKind(s);
+                  if (/\.mp4([?#]|$)/i.test(s)) videoState.mp4Served = true;
+                } catch (e) {}
                 if (this && this.tagName === 'VIDEO') syncDriver(this);
               } catch (e) {
                 try { origSet.call(this, v); } catch (e2) {}
@@ -294,6 +347,8 @@ enum GameVideoPlayback {
         HTMLVideoElement.prototype.play = function () {
           var el = this;
           try {
+            videoState.seen = true; videoState.plays++;
+            try { videoState.src = srcKind(el.currentSrc || el.src); } catch (e) {}
             var r = null;
             try { if (el.getBoundingClientRect) r = el.getBoundingClientRect(); } catch (e) {}
             send('video play: src=' + shortSrc(el.currentSrc || el.src) + ' lib=' + libState(el) +
@@ -305,7 +360,10 @@ enum GameVideoPlayback {
           var p = _play.call(this);
           if (p && p.catch) {
             p.catch(function (err) {
-              try { send('video play rejected: src=' + shortSrc(el.currentSrc || el.src) + ' lib=' + libState(el) + ' err=' + (err && err.name ? err.name : String(err))); } catch (e) {}
+              try {
+                videoState.lastReject = err && err.name ? err.name : String(err);
+                send('video play rejected: src=' + shortSrc(el.currentSrc || el.src) + ' lib=' + libState(el) + ' err=' + (err && err.name ? err.name : String(err)));
+              } catch (e) {}
             });
           }
           return p;
@@ -315,12 +373,31 @@ enum GameVideoPlayback {
       // ---- periodic scan: sync drivers on lib-wrapped videos
       // whose src changed since the last scan (the src setter
       // above catches assignments; this catches elements the
-      // engine reuses across movies).
+      // engine reuses across movies). Also refreshes the video
+      // outcome state (build 34): readyState, furthest
+      // currentTime reached, duration, pause state, and any
+      // media error — the exit summary reads this.
       try {
         setInterval(function () {
           try {
             var vs = document.querySelectorAll ? document.querySelectorAll('video') : [];
-            for (var i = 0; i < vs.length; i++) syncDriver(vs[i]);
+            for (var i = 0; i < vs.length; i++) {
+              syncDriver(vs[i]);
+              try {
+                var v = vs[i];
+                var cs = v.currentSrc || v.src || '';
+                if (cs) {
+                  videoState.seen = true;
+                  videoState.src = srcKind(cs);
+                  if (/\.mp4([?#]|$)/i.test(cs)) videoState.mp4Served = true;
+                }
+                if (typeof v.readyState === 'number') videoState.readyState = v.readyState;
+                if (typeof v.currentTime === 'number' && v.currentTime > videoState.played) videoState.played = v.currentTime;
+                if (typeof v.duration === 'number' && isFinite(v.duration)) videoState.duration = v.duration;
+                videoState.paused = !!v.paused;
+                if (v.error && v.error.code) videoState.error = 'code=' + v.error.code;
+              } catch (e) {}
+            }
           } catch (e) {}
         }, 500);
       } catch (e) {}

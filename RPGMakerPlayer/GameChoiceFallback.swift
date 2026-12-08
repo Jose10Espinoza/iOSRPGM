@@ -133,6 +133,62 @@ import Foundation
 ///   the build 30-32 cases plus build 33's stuck-openness
 ///   force-open, healthy-window untouched, and off-screen clamp
 ///   (21 checks, all passing). Device proof is still Jose's step.
+///
+/// Build 34 — the double UI (read from the
+/// 2026-12-08T05:13:28Z log + Jose's 3 screenshots, not assumed):
+/// - The clamp works: every choice opens at y=2016 (exactly 2x
+///   the 1008 game height, off the bottom of the screen) and is
+///   clamped into view (y=724/772/868), openness recovering to
+///   255 on its own. The force-open was never needed — it stays
+///   only as a safety net.
+/// - Screenshot 1 (volume selection) shows BOTH the Drill image
+///   buttons (dark bars, top-center) AND the clamped standard
+///   window (purple hex box below). Screenshots 2 (Yes/No) and 3
+///   (Asuna question) show ONLY the standard window — correct.
+///   So the shim must tell Drill choices from standard choices
+///   per choice, and it could not: every "choice opened" line
+///   reads `drillEnabled=undefined group=missing buttons=0`.
+/// - Root cause, read from Drill's own public source
+///   (DrillUp/drill_plugins): the game runs
+///   Drill_DialogChoiceButton v1.2 (2023-01-15, commit 1d8a79d),
+///   which uses the OLD `DCB` naming — the shim read the v1.4
+///   `DCBu` names, which do not exist in this game, so every
+///   lookup returned undefined/missing. The real v1.2 paths:
+///   `$gameSystem._drill_DCB_enable`, `$gameSystem._drill_DCB_curStyle`,
+///   `DrillUp.g_DCB_data`, `scene._drill_DCB_sprite`
+///   (`Drill_DCB_BtnLayerSprite`), its child
+///   `._drill_layer_sprite` (v1.4: `_drill_layerSprite`), and the
+///   COSB v1.7 button tank `._drill_button_spriteTank` on it.
+///   (COSB v1.7 has no `_drill_contextLayer` — that is v1.8;
+///   the context layer is `._layer_context` there.) The build
+///   32 report's "real field names" were the v1.4 ones.
+/// - The y=2016 itself is Drill's own hiding: v1.2's
+///   `Window_ChoiceList.updatePlacement` alias sets
+///   `this.y = Graphics.boxHeight * 2` when the group is
+///   enabled. For a Drill choice the standard window is MEANT
+///   to sit off-screen; clamping it into view is what doubled
+///   the UI. Build 33 also made it worse structurally:
+///   `onChoiceStart` calls `watchStandard(...)` and then
+///   `return`s, so the Drill evaluation below it is dead code
+///   that can never run.
+/// - Build 34 therefore restructures `onChoiceStart` into one
+///   branch per choice: Drill candidate (flag true, or the
+///   button layer / buttons exist) -> the Drill evaluation
+///   over ~2 s, standard window untouched; otherwise -> the
+///   standard watch (clamp / force-open safety net). The
+///   standard watch re-checks Drill for the first 500 ms in
+///   case the group appears late, and if it does it switches
+///   to the Drill evaluation and returns an already-clamped
+///   window to y = boxHeight*2. A Drill fallback (buttons
+///   never render) still shows the standard window — and now
+///   hands it to the standard watch so it gets clamped into
+///   view instead of sitting at y=2016. All Drill reads check
+///   the v1.2 `DCB` names first with the v1.4 `DCBu` names as
+///   fallback, so a future plugin update does not re-break
+///   detection. Verified in the Node harness: Drill rendering
+///   -> standard window untouched; Drill absent -> clamped;
+///   Drill appearing late -> switched, window returned
+///   off-screen; Drill never rendering -> fallback + clamped.
 enum GameChoiceFallback {
     /// Injected at document start, after the input bridge. It waits
     /// for the choice-window class to exist before installing, so it
@@ -205,6 +261,11 @@ enum GameChoiceFallback {
         // being watched); called when the choice closes so a
         // fallback can never reopen a window already answered.
         var stopEval = null;
+        // A fallback that flipped Drill off for one choice, and
+        // which flag name it flipped (build 34: v1.2 DCB vs v1.4
+        // DCBu — the restore must write the same field).
+        var fallbackArmed = false;
+        var fallbackFlagName = null;
 
         function bitmapState(bmp) {
           var ready = false, errored = false, w = 0, h = 0, url = '';
@@ -245,17 +306,54 @@ enum GameChoiceFallback {
         // data on Continue, so it can legitimately be undefined
         // (no $gameSystem yet) or absent (old save shape). The
         // value is logged, never assumed.
+        //
+        // Build 34 — the name matters: this game runs Drill
+        // v1.2, whose flag is `_drill_DCB_enable`; v1.4 renamed
+        // it `_drill_DCBu_enable`. Builds 30-33 read only the
+        // v1.4 name, which does not exist in this game, so the
+        // flag read `undefined` for every choice — including the
+        // volume selection whose Drill buttons visibly rendered.
+        // Read the game's (v1.2) name first, v1.4 as fallback.
         function drillFlag() {
           try {
             if (typeof window.$gameSystem === 'undefined' || !window.$gameSystem) {
-              return { present: false, value: 'no $gameSystem' };
+              return { present: false, value: 'no $gameSystem', ver: 'none', name: null };
             }
-            var v = window.$gameSystem._drill_DCBu_enable;
-            if (typeof v === 'undefined') return { present: false, value: 'undefined' };
-            return { present: true, value: !!v };
+            if (typeof window.$gameSystem._drill_DCB_enable !== 'undefined') {
+              return { present: true, value: !!window.$gameSystem._drill_DCB_enable, ver: 'DCB', name: '_drill_DCB_enable' };
+            }
+            if (typeof window.$gameSystem._drill_DCBu_enable !== 'undefined') {
+              return { present: true, value: !!window.$gameSystem._drill_DCBu_enable, ver: 'DCBu', name: '_drill_DCBu_enable' };
+            }
+            return { present: false, value: 'undefined', ver: 'none', name: null };
           } catch (e) {
-            return { present: false, value: 'error' };
+            return { present: false, value: 'error', ver: 'none', name: null };
           }
+        }
+
+        // Current Drill style index, same v1.2-first naming.
+        function drillCurStyle() {
+          try {
+            if (window.$gameSystem && typeof window.$gameSystem._drill_DCB_curStyle !== 'undefined') {
+              return window.$gameSystem._drill_DCB_curStyle;
+            }
+          } catch (e) {}
+          try {
+            if (window.$gameSystem && typeof window.$gameSystem._drill_DCBu_curStyle !== 'undefined') {
+              return window.$gameSystem._drill_DCBu_curStyle;
+            }
+          } catch (e) {}
+          return -1;
+        }
+
+        // Style data for a style index: v1.2 `g_DCB_data` first,
+        // v1.4 `g_DCBu_data` as fallback.
+        function drillStyleData(style) {
+          try {
+            var d = window.DrillUp && DrillUp.g_DCB_data && DrillUp.g_DCB_data[style - 1];
+            if (d) return d;
+            return window.DrillUp && DrillUp.g_DCBu_data && DrillUp.g_DCBu_data[style - 1];
+          } catch (e) { return null; }
         }
 
         function winState(win) {
@@ -266,11 +364,24 @@ enum GameChoiceFallback {
           return 'vis=' + vis + ' active=' + act + ' ' + opn;
         }
 
+        // The Drill button-group sprite on the current scene.
+        // Build 34: v1.2 stores it as `scene._drill_DCB_sprite`
+        // (a Drill_DCB_BtnLayerSprite, created in
+        // Scene_Map.createAllWindows); v1.4 renamed it
+        // `_drill_DCBu_sprite`. Its child layer sprite is
+        // `._drill_layer_sprite` in v1.2 (v1.4:
+        // `_drill_layerSprite`). The BtnLayerSprite itself exists
+        // on every map scene — it is the LAYER child that only
+        // exists once Drill builds the buttons, so 'built' vs
+        // 'sprite-no-layer' is the meaningful distinction.
         function drillGroup() {
           try {
             var scene = window.SceneManager && SceneManager._scene;
-            if (!scene || !scene._drill_DCBu_sprite) return null;
-            return { scene: scene, btn: scene._drill_DCBu_sprite, layer: scene._drill_DCBu_sprite._drill_layerSprite || null };
+            if (!scene) return null;
+            var btn = scene._drill_DCB_sprite || scene._drill_DCBu_sprite || null;
+            if (!btn) return null;
+            var layer = btn._drill_layer_sprite || btn._drill_layerSprite || null;
+            return { scene: scene, btn: btn, layer: layer };
           } catch (e) { return null; }
         }
 
@@ -294,8 +405,16 @@ enum GameChoiceFallback {
             return out;
           }
           var tank = g.layer._drill_button_spriteTank || [];
-          var ctx = g.layer._drill_contextLayer;
+          // Button positions are relative to the COSB content
+          // layer: `._layer_context` in COSB v1.7 (this game),
+          // `._drill_contextLayer` in v1.8. Its x/y are the
+          // style's group position (720,336 for style 1). The
+          // layer sprite's and BtnLayerSprite's own offsets are
+          // normally 0 for the picture layer, but included so a
+          // moved group is measured where it really is.
+          var ctx = g.layer._layer_context || g.layer._drill_contextLayer || null;
           var cx = ctx ? ctx.x : 0, cy = ctx ? ctx.y : 0;
+          try { cx += (g.layer.x || 0) + (g.btn.x || 0); cy += (g.layer.y || 0) + (g.btn.y || 0); } catch (e) {}
           var parts = [];
           var outCount = 0, errCount = 0;
           for (var i = 0; i < tank.length; i++) {
@@ -324,17 +443,21 @@ enum GameChoiceFallback {
         function onChoiceStart(win) {
           // A previous choice's fallback may have been left armed if
           // the player left mid-choice - restore Drill first so
-          // this choice is evaluated fresh.
+          // this choice is evaluated fresh. Restores the same
+          // flag name the fallback flipped (build 34).
           try {
-            if (fallbackArmed && window.$gameSystem) { $gameSystem._drill_DCBu_enable = true; fallbackArmed = false; }
+            if (fallbackArmed && window.$gameSystem) {
+              var rfn = fallbackFlagName || '_drill_DCB_enable';
+              $gameSystem[rfn] = true; fallbackArmed = false; fallbackFlagName = null;
+            }
           } catch (e) {}
           if (evaluating) return;
           evaluating = true;
           var texts = choiceTexts(win);
           var style = -1, sx = 0, sy = 0, folder = '', defImg = '', seq = '';
-          try { style = $gameSystem._drill_DCBu_curStyle; } catch (e) {}
+          try { style = drillCurStyle(); } catch (e) {}
           try {
-            var d = window.DrillUp && DrillUp.g_DCBu_data && DrillUp.g_DCBu_data[style - 1];
+            var d = drillStyleData(style);
             if (d) {
               sx = d.x || 0; sy = d.y || 0; folder = d.btn_src_file || ''; defImg = d.btn_src_default || '';
               if (d.btn_src && d.btn_src.length) seq = ' seq=[' + d.btn_src.join(',') + ']';
@@ -349,23 +472,56 @@ enum GameChoiceFallback {
           var groupDesc = g0 ? (g0.layer ? 'built' : 'sprite-no-layer') : 'missing';
           send('choice opened: ' + texts.length + ' options [' + texts.join(' | ') + '] drillStyle=' + style +
             ' at (' + sx + ',' + sy + ') img=' + folder + defImg + seq + ' drillEnabled=' + flag.value +
+            ' drillVer=' + flag.ver +
             ' group=' + groupDesc + ' buttons=' + buttonCount(g0) + ' win[' + winState(win) + ']' +
             ' Graphics=' + gw + 'x' + gh + ' canvas=' + cw + 'x' + ch + ' inner=' + iw + 'x' + ih);
 
-          // Drill is NOT the renderer for this choice (flag
-          // false, undefined, or no $gameSystem): the standard
-          // MV text window is. Build 30-32 left that case alone
-          // ("nothing to watch") — but the 2026-12-08T04:47:14Z
-          // log proves the standard window can be invisible too
-          // (every choice in that session is a standard-window
-          // choice Jose cannot see). So watch it instead: poll
-          // its openness/position/geometry over time and rescue
-          // it (force open / clamp into view) when the data says
-          // it needs it. The Drill evaluation below is untouched.
-          try { watchStandard(win, flag, texts, gw, gh); }
-          catch (e) { evaluating = false; }
+          // Branch on the REAL Drill state (build 34). Drill is
+          // the renderer for this choice when its flag is true,
+          // or the button layer / buttons already exist — the
+          // group is built on the first frame after the flag
+          // flips true, which is before the choice opens (the
+          // enabling plugin command runs before Show Choices),
+          // so a Drill choice already has its layer at start.
+          // For a Drill choice, evaluate Drill over ~2 s and
+          // leave the standard window EXACTLY as the game left
+          // it: Drill hides it itself at y = boxHeight*2, and
+          // clamping it into view is the double UI build 33
+          // created. Only when Drill is NOT the renderer does
+          // the standard window get watched (and clamped):
+          // the 2026-12-08T04:47:14Z log proves it can be
+          // invisible too (every choice in that session is a
+          // standard-window choice Jose could not see).
+          // Build 33's bug was structural as well as
+          // diagnostic: it called watchStandard() and then
+          // `return`ed, so the Drill evaluation below was dead
+          // code that could never run. There is no early return
+          // here anymore — exactly one evaluation starts.
+          var drillCandidate = false;
+          try {
+            drillCandidate = (flag.value === true) || (g0 && !!g0.layer) || buttonCount(g0) > 0;
+          } catch (e) {}
+          if (drillCandidate) {
+            evaluateDrill(win, gw, gh, texts, null);
+          } else {
+            try { watchStandard(win, flag, texts, gw, gh); }
+            catch (e) { evaluating = false; }
+          }
           return;
+        }
 
+        // ---- Drill evaluation (build 32, fixed in build 34) ----
+        // Runs when Drill is the renderer for this choice. One
+        // decision within ~2 s: buttons rendering -> log and
+        // touch nothing (the standard window stays where Drill
+        // put it, off-screen); buttons never rendering ->
+        // fall back to the standard window (which is then handed
+        // to the standard watch so it gets clamped into view).
+        // `restoreStandard`, when given, undoes a standard-watch
+        // clamp that already happened before Drill was detected
+        // (late-appearing group) — it returns the window to
+        // Drill's own hiding spot, y = boxHeight*2.
+        function evaluateDrill(win, gw, gh, texts, restoreStandard) {
           var frame = 0;
           var decided = false;
           var clamped = false;
@@ -387,8 +543,9 @@ enum GameChoiceFallback {
             var report = describeGroup(g, gw, gh);
             // Drill OK: at least one button is actually rendering.
             if (report.rendering > 0) {
+              try { if (restoreStandard) restoreStandard(); } catch (e) {}
               finish();
-              send('choice drill ok: ' + report.rendering + '/' + report.total + ' buttons rendering - ' + report.detail);
+              send('choice drill ok: ' + report.rendering + '/' + report.total + ' buttons rendering - standard window left as the game left it - ' + report.detail);
               return;
             }
             // Decide when to stop waiting. Healthy buttons ramp
@@ -455,7 +612,7 @@ enum GameChoiceFallback {
             } else {
               send('choice drill not rendering after ' + frame + ' frames (' + failReason + '): ' + snapshot + ' - ' + report.detail);
             }
-            fallbackToStandardWindow(win, failReason);
+            fallbackToStandardWindow(win, failReason, gw, gh, texts);
           }
 
           function rafTick() {
@@ -538,6 +695,7 @@ enum GameChoiceFallback {
         }
 
         function watchStandard(win, flag, texts, gw, gh) {
+          evaluating = true;
           try { win.__iosrpgm_updateCount = 0; } catch (e) {}
           var startMs = Date.now();
           var stopped = false;
@@ -624,6 +782,35 @@ enum GameChoiceFallback {
               var stillOpen = false;
               try { stillOpen = !!win.visible && !!win.active; } catch (e) {}
               if (!stillOpen && t > 200) { stop(); return; }
+              // Drill appeared after start (flag flipped / layer
+              // built late — e.g. the group was still building
+              // when the choice opened): stop the standard watch
+              // and evaluate Drill instead. If this watch already
+              // clamped the window, the drill-ok path returns it
+              // to Drill's own hiding spot (y = boxHeight*2) so
+              // no doubled UI is left behind. Only checked in
+              // the first 500 ms: a Drill group is built within
+              // a frame or two of the flag flipping true, which
+              // happens before a choice opens — later than that
+              // it is a standard choice, full stop.
+              if (t < 500) {
+                var dg = drillGroup();
+                var df = drillFlag();
+                if (df.value === true || (dg && dg.layer) || buttonCount(dg) > 0) {
+                  var wasClamped = clamped;
+                  stop();
+                  evaluating = true;
+                  evaluateDrill(win, gw, gh, texts, wasClamped ? function () {
+                    try {
+                      var by = 2016;
+                      try { if (window.Graphics && Graphics.boxHeight) by = Graphics.boxHeight * 2; } catch (e2) {}
+                      win.y = by;
+                      send('choice drill ok: standard window returned off-screen (y=' + Math.round(by) + ') after standard watch had clamped it');
+                    } catch (e) {}
+                  } : null);
+                  return;
+                }
+              }
               if (t >= 3000) {
                 send(snapshot('choice standard final'));
                 stop();
@@ -635,7 +822,7 @@ enum GameChoiceFallback {
           }, 100);
         }
 
-        function fallbackToStandardWindow(win, reason) {
+        function fallbackToStandardWindow(win, reason, gw, gh, texts) {
           // 1. Hide the Drill group for this choice.
           try {
             var g = drillGroup();
@@ -643,7 +830,8 @@ enum GameChoiceFallback {
               g.btn.visible = false;
               if (g.layer) {
                 try { g.layer.drill_COSB_destroy(); } catch (e) {}
-                g.btn._drill_layerSprite = null;
+                try { if ('_drill_layer_sprite' in g.btn) g.btn._drill_layer_sprite = null; } catch (e) {}
+                try { if ('_drill_layerSprite' in g.btn) g.btn._drill_layerSprite = null; } catch (e) {}
               }
             }
           } catch (e) {}
@@ -651,16 +839,34 @@ enum GameChoiceFallback {
           //    check (drill_DCBo_isVisible) passes, then refresh it
           //    visible. The window was already started and is
           //    active - that is why blind taps worked - so it only
-          //    needs to be shown, not re-created.
+          //    needs to be shown, not re-created. Flips the flag
+          //    name the game actually uses (build 34: v1.2 DCB).
           var wasEnabled = true;
-          try { wasEnabled = !!$gameSystem._drill_DCBu_enable; $gameSystem._drill_DCBu_enable = false; } catch (e) {}
+          var flagName = null;
+          try {
+            var f = drillFlag();
+            if (f.name) {
+              flagName = f.name; wasEnabled = !!$gameSystem[f.name]; $gameSystem[f.name] = false;
+            } else if (window.$gameSystem) {
+              flagName = '_drill_DCB_enable'; $gameSystem[flagName] = false;
+            }
+          } catch (e) {}
           fallbackArmed = wasEnabled;
+          fallbackFlagName = flagName;
           try {
             if (win.drill_DCBo_refreshVisible) win.drill_DCBo_refreshVisible();
             else win.refresh();
           } catch (e) { try { win.refresh(); } catch (e2) {} }
           try { win.visible = true; win.open(); win.activate(); } catch (e) {}
           send('choice fallback: standard text window shown (' + reason + ') win[' + winState(win) + '] (Drill group hidden, drillEnabled restored on close)');
+          // 3. The window sits where Drill left it (y =
+          //    boxHeight*2, off-screen) — hand it to the standard
+          //    watch so it gets clamped into view like any
+          //    standard choice, instead of showing nothing.
+          //    The watch's Drill re-check sees the flag off and
+          //    the layer destroyed, so it stays a standard watch.
+          try { watchStandard(win, { value: false }, texts || [], gw || 0, gh || 0); }
+          catch (e) { evaluating = false; }
           // Re-assert for a few frames in case a per-frame
           // visibility hook races the one-time show; stops the
           // moment the choice closes (fallbackArmed clears).

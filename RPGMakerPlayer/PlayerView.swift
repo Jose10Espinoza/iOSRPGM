@@ -337,6 +337,28 @@ final class GamePlayer: ObservableObject {
         server.stop()
     }
 
+    /// Build 34: one-line video outcome at player exit. The
+    /// title-screen session start is usually evicted from the
+    /// debug log by the 2000-line cap (one map load floods ~150
+    /// `http 200` lines), so the video shim tracks the outcome
+    /// in-page and this reads it back here, before the server
+    /// stops and the web view is torn down. The evaluate is
+    /// async, so the line lands after the synchronous exit
+    /// lines — at the END of the file, where the cap cannot
+    /// evict it. A missing shim (page never loaded) still logs
+    /// one line saying so.
+    func logVideoSummary() {
+        webView.evaluateJavaScript(
+            "window.__iosrpgmVideoSummary ? window.__iosrpgmVideoSummary() : 'video summary: no video shim (page never loaded the video script)'"
+        ) { result, _ in
+            if let text = result as? String {
+                DebugLog.log(text)
+            } else {
+                DebugLog.log("video summary: unavailable (web view gone)")
+            }
+        }
+    }
+
     /// One-line summary of what is actually on disk for the two
     /// audio files the build 12 log showed 404ing (audio/bgm/
     /// 悲しみを越えて.m4a and audio/se/文字响声_1_键盘.m4a), plus how
@@ -904,6 +926,10 @@ struct PlayerView: View {
             AppDelegate.orientationLock = settings.autoRotate ? .all : .landscape
         }
         .onDisappear {
+            // Build 34: video outcome first — the evaluate is
+            // async and must start while the web view is still
+            // alive; its line lands at the end of the log.
+            player.logVideoSummary()
             if let started = sessionStartedAt {
                 AppSettings.addPlayTime(Date().timeIntervalSince(started), for: game.folderName)
                 sessionStartedAt = nil
