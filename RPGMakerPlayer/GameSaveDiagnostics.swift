@@ -104,7 +104,18 @@ enum GameSaveDiagnostics {
     static let titleCheckScript = """
     (function () {
       try {
-        var out = { continue: false, engine: false, slotsInRange: [], slotsAbove: [], lsOnly: [], mapOnly: [], bad: [], globalInfo: -1, lsGlobal: false, mapGlobal: false };
+        var out = { continue: false, engine: false, slotsInRange: [], slotsAbove: [], lsOnly: [], mapOnly: [], bad: [], globalInfo: -1, lsGlobal: false, mapGlobal: false,
+          // Build 49 (Issue 1): the isThisGameFile diagnostic —
+          // the values that decide whether stock MV counts a
+          // save as this game's file. globalId is
+          // DataManager._globalId ('RPGMV'); gameTitle is
+          // $dataSystem.gameTitle; isLocalMode is
+          // StorageManager.isLocalMode(); headerKeys /
+          // headerGlobalId / headerTitle describe
+          // loadGlobalInfo()[8]; isThisGameFile8 is the live
+          // check for slot 8. On MZ there is no isThisGameFile
+          // (null) and the header comes from _globalInfo.
+          globalId: '', gameTitle: '', isLocalMode: null, headerKeys: [], headerGlobalId: null, headerTitle: null, isThisGameFile8: null };
         try {
           if (typeof window.DataManager !== 'undefined' && DataManager.isAnySavefileExists) {
             out.engine = !!DataManager.isAnySavefileExists();
@@ -116,6 +127,20 @@ enum GameSaveDiagnostics {
           var map = (window.__iosrpgmSaveMapReady && window.__iosrpgmSaveMap) ? window.__iosrpgmSaveMap : {};
           var keys = Object.keys(window.localStorage);
           for (var k2 in map) { if (keys.indexOf(k2) === -1) keys.push(k2); }
+          // Build 49: trigger the lazy load first. MV's
+          // loadGlobalInfo is lazy and cached — reading
+          // _globalInfo without calling it first returns
+          // undefined when nothing has asked yet, which is
+          // why the device log read globalInfo=-1 even
+          // though the headers exist. On MZ loadGlobalInfo
+          // is async (returns a Promise); calling it is
+          // harmless there — _globalInfo is already loaded
+          // by Scene_Boot by title time.
+          try {
+            if (typeof window.DataManager !== 'undefined' && typeof DataManager.loadGlobalInfo === 'function') {
+              try { DataManager.loadGlobalInfo(); } catch (e4) {}
+            }
+          } catch (e5) {}
           try {
             if (typeof window.DataManager !== 'undefined' && DataManager._globalInfo) {
               var gi = DataManager._globalInfo;
@@ -124,6 +149,28 @@ enum GameSaveDiagnostics {
               out.globalInfo = gc;
             }
           } catch (e3) {}
+          // Build 49 (Issue 1): the isThisGameFile values.
+          try {
+            if (typeof window.DataManager !== 'undefined') {
+              try { if (typeof DataManager._globalId !== 'undefined') out.globalId = String(DataManager._globalId); } catch (e6) {}
+              try { if (typeof window.$dataSystem !== 'undefined' && $dataSystem.gameTitle) out.gameTitle = String($dataSystem.gameTitle); } catch (e7) {}
+              try { if (typeof window.StorageManager !== 'undefined' && typeof StorageManager.isLocalMode === 'function') out.isLocalMode = !!StorageManager.isLocalMode(); } catch (e8) {}
+              try {
+                var gi8src = null;
+                if (DataManager._globalInfo && typeof DataManager._globalInfo.length === 'number') gi8src = DataManager._globalInfo;
+                else if (typeof DataManager.loadGlobalInfo === 'function') {
+                  var r8 = DataManager.loadGlobalInfo();
+                  if (r8 && typeof r8.length === 'number') gi8src = r8;
+                }
+                if (gi8src && gi8src[8]) {
+                  out.headerKeys = Object.keys(gi8src[8]);
+                  if (typeof gi8src[8].globalId !== 'undefined') out.headerGlobalId = String(gi8src[8].globalId);
+                  if (typeof gi8src[8].title !== 'undefined') out.headerTitle = String(gi8src[8].title);
+                }
+              } catch (e9) {}
+              try { if (typeof DataManager.isThisGameFile === 'function') out.isThisGameFile8 = !!DataManager.isThisGameFile(8); } catch (e10) {}
+            }
+          } catch (e11) {}
           out.lsGlobal = window.localStorage.getItem('RPG Global') !== null || window.localStorage.getItem('RPG GlobalData') !== null;
           out.mapGlobal = !!(window.__iosrpgmSaveMapGlobals && window.__iosrpgmSaveMapGlobals.length > 0);
           for (var i = 0; i < keys.length; i++) {

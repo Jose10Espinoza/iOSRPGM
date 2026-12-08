@@ -779,6 +779,148 @@ enum PluginCompatibilityChecker {
     }
 }
 
+// MARK: - Served plugins.js script repair (build 49)
+
+/// Repair malformed script values in the SERVED `js/plugins.js`
+/// (build 49, Issue 4). The game's own file is never touched —
+/// the repair happens in memory, on the bytes the localhost
+/// server hands the web view (see LocalGameServer).
+///
+/// The proven case: the game's Drill_WindowMenuButton custom
+/// button "读档" (Load), parameter `菜单按钮-1`, stores its
+/// script as `SceneManager.push(Scene_Load);"` — missing its
+/// opening quote (the older backup has the correct
+/// `"SceneManager.push(Scene_Load);"`). The plugin JSON.parses
+/// the script string on click (Drill_WindowMenuButton.js:872),
+/// and the unbalanced string throws a SyntaxError, so clicking
+/// Load shows the red error screen instead of Scene_Load. The
+/// live file's other 125 `执行的脚本` values are all valid JSON
+/// strings — this is the only malformed one.
+///
+/// Repair rule (general, not one-button): inside a struct
+/// parameter (a parameter value that parses as a JSON object),
+/// any string value under a key containing "脚本" (script) that
+/// is NOT already a valid JSON value gets one repair attempt —
+/// prepend a quote, append a quote, or wrap in quotes, first
+/// one that parses as a JSON string wins. A value that is
+/// already valid JSON is never touched, and a value no repair
+/// makes valid is left exactly as it is, so plain text can
+/// never be corrupted by a repair. The re-serialised file is
+/// `var $plugins = [...];` with the same plugins and statuses;
+/// key order inside objects may change (JSONSerialization does
+/// not preserve it) — the engine and the app's PluginManager
+/// both read by key, so that is safe.
+enum PluginScriptRepair {
+
+    /// Repair the served plugins.js text. Returns the (possibly
+    /// unchanged) text and a human-readable list of repairs
+    /// made, e.g. `Drill_WindowMenuButton 菜单按钮-1 执行的脚本`.
+    /// Never throws: on any failure the original text is
+    /// returned with no repairs, so the game is never left
+    /// without its plugins file.
+    static func repair(pluginsJS: String) -> (text: String, repairs: [String]) {
+        guard let arrayRange = pluginsArrayRange(in: pluginsJS) else {
+            return (pluginsJS, [])
+        }
+        let arrayText = String(pluginsJS[arrayRange])
+        guard let data = arrayText.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data),
+              var plugins = parsed as? [[String: Any]] else {
+            return (pluginsJS, [])
+        }
+        var repairs: [String] = []
+        for pi in plugins.indices {
+            guard var params = plugins[pi]["parameters"] as? [String: Any] else { continue }
+            let pluginName = (plugins[pi]["name"] as? String) ?? "?"
+            var changed = false
+            for key in params.keys {
+                guard let value = params[key] as? String,
+                      let structData = value.data(using: .utf8),
+                      let structParsed = try? JSONSerialization.jsonObject(with: structData),
+                      var structDict = structParsed as? [String: Any] else { continue }
+                var structChanged = false
+                for skey in structDict.keys where skey.contains("脚本") {
+                    guard let svalue = structDict[skey] as? String,
+                          let fixed = repairedScriptValue(svalue) else { continue }
+                    structDict[skey] = fixed
+                    structChanged = true
+                    repairs.append("\(pluginName) \(key) \(skey)")
+                }
+                guard structChanged,
+                      let newStructData = try? JSONSerialization.data(withJSONObject: structDict),
+                      let newStruct = String(data: newStructData, encoding: .utf8) else { continue }
+                params[key] = newStruct
+                changed = true
+            }
+            if changed { plugins[pi]["parameters"] = params }
+        }
+        guard !repairs.isEmpty,
+              let outData = try? JSONSerialization.data(withJSONObject: plugins),
+              var outText = String(data: outData, encoding: .utf8) else {
+            return (pluginsJS, [])
+        }
+        // JSON is a subset of JS except for U+2028/U+2029 in
+        // string literals — escape them so the served file is
+        // valid JS even if a plugin name or parameter contains
+        // one.
+        outText = outText
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        let head = String(pluginsJS[..<arrayRange.lowerBound])
+        let tail = String(pluginsJS[arrayRange.upperBound...])
+        return (head + outText + tail, repairs)
+    }
+
+    /// The repair for one script value, or nil when it needs
+    /// none / none is valid. Already-valid JSON is never
+    /// touched; otherwise prepend, append, or wrap in quotes —
+    /// first candidate that parses as a JSON string wins.
+    static func repairedScriptValue(_ value: String) -> String? {
+        if let data = value.data(using: .utf8),
+           (try? JSONSerialization.jsonObject(with: data, options: [.allowFragments])) != nil {
+            return nil
+        }
+        for candidate in ["\"" + value, value + "\"", "\"" + value + "\""] {
+            guard let data = candidate.data(using: .utf8),
+                  let parsed = try? JSONSerialization.jsonObject(with: data, options: [.allowFragments]),
+                  parsed is String else { continue }
+            return candidate
+        }
+        return nil
+    }
+
+    /// The range of the `[...]` array literal after
+    /// `var $plugins =` in the file text. String-aware: a `[`
+    /// or `]` inside a quoted string (or after a backslash
+    /// escape) does not count. Nil when the file has no such
+    /// array.
+    private static func pluginsArrayRange(in text: String) -> Range<String.Index>? {
+        guard let varRange = text.range(of: "var $plugins") else { return nil }
+        guard let open = text[varRange.upperBound...].firstIndex(of: "[") else { return nil }
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var i = open
+        while i < text.endIndex {
+            let ch = text[i]
+            if inString {
+                if escaped { escaped = false }
+                else if ch == "\\" { escaped = true }
+                else if ch == "\"" { inString = false }
+            } else {
+                if ch == "\"" { inString = true }
+                else if ch == "[" { depth += 1 }
+                else if ch == "]" {
+                    depth -= 1
+                    if depth == 0 { return open..<text.index(after: i) }
+                }
+            }
+            i = text.index(after: i)
+        }
+        return nil
+    }
+}
+
 // MARK: - Runtime crash recorder
 
 /// Collects plugin-file errors that happen while the game is

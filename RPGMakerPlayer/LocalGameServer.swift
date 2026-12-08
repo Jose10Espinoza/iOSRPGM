@@ -143,11 +143,16 @@ final class LocalGameServer {
     /// simply never logged them.
     private var servedDataPaths: Set<String> = []
 
-    /// Build 46: HTML paths whose viewport-rewrite outcome has
+    /// Build 49: HTML paths whose viewport-rewrite outcome has
     /// already been logged this server session (first occurrence
     /// only — index.html is requested once per launch, but a
     /// game's other HTML pages must not spam the log either).
     private var loggedViewportRewritePaths: Set<String> = []
+
+    /// Build 49: plugins.js paths whose script-repair outcome
+    /// has already been logged this server session (first
+    /// occurrence only — the engine loads it once per launch).
+    private var loggedPluginRepairPaths: Set<String> = []
 
     /// Build 30 audit note: the request path IS percent-decoded
     /// before lookup (`removingPercentEncoding` below), and the
@@ -481,6 +486,22 @@ final class LocalGameServer {
             // cap) falls through to the plain serveFile below —
             // the game is never left without its page.
         }
+        // Build 49: js/plugins.js with malformed script values
+        // repaired in memory (PluginScriptRepair). The game's
+        // Drill_WindowMenuButton Load button stores its script
+        // as `SceneManager.push(Scene_Load);"` — missing its
+        // opening quote — and the plugin JSON.parses it on
+        // click, throwing a SyntaxError instead of opening
+        // Scene_Load. The files on disk are never touched; the
+        // repair happens on the served bytes only, and a file
+        // with nothing to repair (or one that fails to parse)
+        // falls through to the plain serveFile below, so the
+        // game is never left without its plugins file.
+        if relative.lowercased() == "js/plugins.js" {
+            if serveRepairedPluginsJS(fileURL, relativePath: relative, method: method, headers: headerLines(lines), on: connection) {
+                return
+            }
+        }
         serveFile(fileURL, method: method, headers: headerLines(lines), on: connection)
     }
 
@@ -519,6 +540,34 @@ final class LocalGameServer {
         }
         guard rewritten != html, let body = rewritten.data(using: .utf8) else { return false }
         serveData(body, contentType: "text/html", method: method, headers: headers, on: connection)
+        return true
+    }
+
+    /// Build 49: serve js/plugins.js with malformed script
+    /// values repaired in memory (see PluginScriptRepair in
+    /// PluginCompatibility.swift). Returns true when the
+    /// (possibly repaired) bytes were served, false when the
+    /// caller should fall back to the plain serveFile path
+    /// (unreadable file, not UTF-8, or nothing to repair —
+    /// an unchanged document falls through to serveFile so its
+    /// streaming/Range behaviour is byte-identical to before
+    /// this build). The repair outcome is logged once per path
+    /// per session, so the next device log proves the repair
+    /// ran for the game's plugins.js and which values it fixed.
+    private func serveRepairedPluginsJS(_ fileURL: URL, relativePath: String, method: String, headers: [String: String], on connection: NWConnection) -> Bool {
+        guard let data = try? Data(contentsOf: fileURL),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        let (repaired, repairs) = PluginScriptRepair.repair(pluginsJS: text)
+        if !loggedPluginRepairPaths.contains(relativePath) {
+            loggedPluginRepairPaths.insert(relativePath)
+            if repairs.isEmpty {
+                DebugLog.log("plugins.js served (script check: no repairs needed)")
+            } else {
+                DebugLog.log("plugins.js served with \(repairs.count) script repair(s): \(repairs.joined(separator: "; "))")
+            }
+        }
+        guard repaired != text, let body = repaired.data(using: .utf8) else { return false }
+        serveData(body, contentType: "text/javascript", method: method, headers: headers, on: connection)
         return true
     }
 

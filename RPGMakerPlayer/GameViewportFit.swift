@@ -239,4 +239,43 @@ enum GameViewportFit {
       setTimeout(log, 5000);
     })();
     """
+
+    /// Build 49 — bottom-strip diagnostic bar (Issue 2). A 4 px
+    /// red bar, fixed to the very bottom of the page
+    /// (`position:fixed; bottom:0`), pointer-events none,
+    /// z-index max, so it cannot intercept input or move game
+    /// content. If the next photo shows the red bar at the
+    /// bottom, the PAGE reaches the bottom and the strip is the
+    /// game canvas (or something above it) not reaching it. If
+    /// the red bar is MISSING while the strip is black, WebKit
+    /// is clipping the page itself. Diagnostic only — remove
+    /// with the magenta/cyan in the next build.
+    static let stripBarScript = """
+    (function () {
+      if (window.__iosrpgmStripBar) return;
+      window.__iosrpgmStripBar = true;
+      function send(msg) {
+        try {
+          window.webkit.messageHandlers.rpgConsole.postMessage({
+            kind: 'viewport', message: String(msg), source: '', line: 0
+          });
+        } catch (e) {}
+      }
+      function addBar() {
+        try {
+          if (document.querySelector && document.querySelector('#__iosrpgmStripBar')) return true;
+          var el = document.createElement('div');
+          el.id = '__iosrpgmStripBar';
+          el.style.cssText = 'position:fixed;left:0;right:0;bottom:0;height:4px;background:#ff0000;z-index:2147483647;pointer-events:none;';
+          (document.body || document.documentElement).appendChild(el);
+          send('strip bar installed (4px red, fixed bottom:0)');
+          return true;
+        } catch (e) { return false; }
+      }
+      if (!addBar()) {
+        var t = setInterval(function () { if (addBar()) clearInterval(t); }, 500);
+        setTimeout(function () { clearInterval(t); }, 10000);
+      }
+    })();
+    """
 }

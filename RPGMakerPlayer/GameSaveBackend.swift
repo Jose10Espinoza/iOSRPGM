@@ -163,6 +163,17 @@ enum GameSaveBackend {
             for key in values.keys where SaveStore.isMapKey(key) {
                 guard let n = SaveStore.slotNumber(of: key), (1...20).contains(n) else { continue }
                 headers[n] = [
+                    // Build 49: a synthesised header must pass
+                    // the stock MV isThisGameFile check, which
+                    // outside local mode requires
+                    // header.globalId === 'RPGMV' &&
+                    // header.title === $dataSystem.gameTitle.
+                    // Build 47's headers carried no globalId, so
+                    // even a synthesised header could never make
+                    // Continue bright. The title is the library
+                    // title — read from the same data/System.json
+                    // gameTitle the engine loads as $dataSystem.
+                    "globalId": "RPGMV",
                     "title": game.title,
                     "characters": [String](),
                     "faces": [String](),
@@ -382,6 +393,70 @@ enum GameSaveBackend {
           shimInstalled = true;
           installShim(0);
         } catch (e) { clearInterval(shimTimer); }
+      }, 100);
+
+      // Build 49 — MV isThisGameFile override (Issue 1).
+      // Stock MV, outside local (NW.js) mode, only counts a
+      // save as this game's file when header.globalId ===
+      // 'RPGMV' && header.title === $dataSystem.gameTitle.
+      // Imported saves — and build 47's synthesised headers,
+      // which carried no globalId — fail that check even though
+      // the slots are real and loadable, so Continue stays
+      // greyed, the Save list stays dimmed and Load stays
+      // disabled, while RPGPlayer (local mode) skips the check
+      // entirely. Override it with the local-mode rule (a
+      // header exists => this game's file), which is exactly
+      // what the engine does under NW.js. MV-only by
+      // construction: MZ has no isThisGameFile, so the feature
+      // check finds nothing to override there. Never forces
+      // isLocalMode() true — that would switch StorageManager
+      // to file/NW.js paths. A separate poll from the shim
+      // above, so it installs even when the shim is skipped
+      // (MZ, where saveToWebStorage does not exist).
+      var gameFileOverrideInstalled = false;
+      var gameFileOverrideTries = 0;
+      var gameFileOverrideTimer = setInterval(function () {
+        gameFileOverrideTries++;
+        try {
+          if (typeof window.DataManager === 'undefined' || typeof DataManager.isThisGameFile !== 'function') {
+            if (gameFileOverrideTries >= 300) clearInterval(gameFileOverrideTimer);
+            return;
+          }
+          clearInterval(gameFileOverrideTimer);
+          if (gameFileOverrideInstalled || DataManager.__iosrpgmGameFileFixed) return;
+          gameFileOverrideInstalled = true;
+          DataManager.__iosrpgmGameFileFixed = true;
+          var origIsThisGameFile = DataManager.isThisGameFile;
+          DataManager.isThisGameFile = function (savefileId) {
+            try {
+              var gi = DataManager.loadGlobalInfo();
+              if (gi && gi[savefileId]) return true;
+              // The cached global may predate the save shim.
+              // loadGlobalInfo prunes headers whose slot
+              // StorageManager.exists() cannot see, and before
+              // the shim installs that is localStorage-only — a
+              // map slot looks absent and its header is deleted
+              // from the cache. If the slot exists NOW
+              // (shim-aware) but has no header, reload the
+              // global once so the prune runs against the shim.
+              // At most one reload per page load.
+              try {
+                if (!DataManager.__iosrpgmGameFileReloaded &&
+                    typeof StorageManager !== 'undefined' && StorageManager.exists &&
+                    StorageManager.exists(savefileId) && DataManager._globalInfo) {
+                  DataManager.__iosrpgmGameFileReloaded = true;
+                  DataManager._globalInfo = null;
+                  gi = DataManager.loadGlobalInfo();
+                  return !!(gi && gi[savefileId]);
+                }
+              } catch (e3) {}
+              return false;
+            } catch (e) {
+              try { return origIsThisGameFile.apply(this, arguments); } catch (e2) { return false; }
+            }
+          };
+          send('saves', 'isThisGameFile override installed (MV local-mode rule: a header exists => this game file)');
+        } catch (e) { clearInterval(gameFileOverrideTimer); }
       }, 100);
 
       function installShim(attempt) {

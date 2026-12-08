@@ -327,6 +327,15 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 49: the bottom-strip diagnostic bar
+        // (GameViewportFit.stripBarScript) — a 4 px red bar
+        // fixed to the very bottom of the page. Diagnostic
+        // only; remove with the magenta/cyan in the next build.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameViewportFit.stripBarScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // Build 40: the file-backed save backend (GameSaveBackend)
         // and the image-cache sweeper (GameImageCache). The
         // backend fetches the profile's file slots from the
@@ -521,6 +530,21 @@ final class GamePlayer: ObservableObject {
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = false
+        // Build 49 — bottom-strip diagnostic (Issue 2). The
+        // strip's owner is unknown: safe-area insets are 0, the
+        // canvas is full-height in the log, yet the photo shows
+        // ~20 CSS px black at the bottom. Colour each layer so
+        // the next photo names it: magenta = the web view's
+        // under-page / scroll-view background (the page content
+        // is short), cyan = the SwiftUI host behind the web view
+        // (the web view frame is short — set on the ZStack in
+        // body), red = a 4 px fixed bar at the very bottom of
+        // the page (missing => WebKit is clipping the page —
+        // GameViewportFit.stripBarScript). Diagnostic only:
+        // remove all three colours in the next build once the
+        // strip's owner is known.
+        webView.underPageBackgroundColor = .magenta
+        webView.scrollView.backgroundColor = .magenta
         self.webView = webView
 
         // Serve the folder holding index.html (the game root —
@@ -743,6 +767,19 @@ final class GamePlayer: ObservableObject {
                 line += " continueError=\(contError)"
             }
             if !bad.isEmpty { line += " bad=[\(bad.joined(separator: ", "))]" }
+            // Build 49 (Issue 1): the isThisGameFile diagnostic
+            // — the values that decide whether stock MV counts a
+            // save as this game's file. Appended only when the
+            // script reported them, so older pages stay readable.
+            if let gid = json["globalId"] as? String, !gid.isEmpty {
+                line += " gamefile globalId=\(gid)"
+                if let gt = json["gameTitle"] as? String, !gt.isEmpty { line += " gameTitle=\"\(gt)\"" }
+                if let lm = json["isLocalMode"] as? Bool { line += " isLocalMode=\(lm)" }
+                if let hk = json["headerKeys"] as? [String], !hk.isEmpty { line += " header[8] keys=\(hk)" }
+                if let hg = json["headerGlobalId"] as? String { line += " headerGlobalId=\(hg)" }
+                if let ht = json["headerTitle"] as? String { line += " headerTitle=\"\(ht)\"" }
+                if let tf = json["isThisGameFile8"] as? Bool { line += " isThisGameFile(8)=\(tf)" }
+            }
             DebugLog.log(line + tag)
         }
     }
@@ -838,8 +875,9 @@ final class GamePlayer: ObservableObject {
             let frame = webView.convert(webView.bounds, to: nil)
             let insets = webView.safeAreaInsets
             let windowInsets = webView.window?.safeAreaInsets ?? .zero
+            let windowBounds = webView.window?.bounds ?? .zero
             let screen = UIScreen.main.bounds
-            DebugLog.log("viewport native: webView frame=[\(Int(frame.origin.x)),\(Int(frame.origin.y)) \(Int(frame.width))x\(Int(frame.height))] safeAreaInsets=t:\(Int(insets.top)) b:\(Int(insets.bottom)) l:\(Int(insets.left)) r:\(Int(insets.right)) windowInsets=t:\(Int(windowInsets.top)) b:\(Int(windowInsets.bottom)) l:\(Int(windowInsets.left)) r:\(Int(windowInsets.right)) screen=\(Int(screen.width))x\(Int(screen.height)) scale=\(UIScreen.main.scale)")
+            DebugLog.log("viewport native: webView frame=[\(Int(frame.origin.x)),\(Int(frame.origin.y)) \(Int(frame.width))x\(Int(frame.height))] window=[\(Int(windowBounds.width))x\(Int(windowBounds.height))] safeAreaInsets=t:\(Int(insets.top)) b:\(Int(insets.bottom)) l:\(Int(insets.left)) r:\(Int(insets.right)) windowInsets=t:\(Int(windowInsets.top)) b:\(Int(windowInsets.bottom)) l:\(Int(windowInsets.left)) r:\(Int(windowInsets.right)) screen=\(Int(screen.width))x\(Int(screen.height)) scale=\(UIScreen.main.scale)")
             self.webView.evaluateJavaScript("window.dispatchEvent(new Event('resize'));") { _, _ in }
             self.webView.evaluateJavaScript(GameRotationFit.fillMeasureScript) { [weak self] result, _ in
                 guard let self,
@@ -1444,6 +1482,12 @@ struct PlayerView: View {
                 }
             }
         }
+        // Build 49 — bottom-strip diagnostic (Issue 2): the
+        // SwiftUI host background, cyan. If the strip in the
+        // next photo is cyan, the host is showing — the web
+        // view frame is short. Diagnostic only; remove with
+        // the magenta/red in the next build.
+        .background(Color.cyan)
         .statusBarHidden()
         .confirmationDialog("Leave this game?", isPresented: $showExitConfirm) {
             Button("Leave Game", role: .destructive) { onExit() }

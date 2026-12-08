@@ -362,13 +362,70 @@ enum GameRotationFit {
           // iOS can fire resize mid-animation with an
           // intermediate size. logRotate dedupes, so an
           // unchanged geometry costs no second line.
-          setTimeout(function () { logRotate('rotate settled'); }, 700);
+          // Build 49: the fit guard runs here too, so a
+          // rotation that lands on a stale fit is corrected
+          // at settle time.
+          setTimeout(function () { logRotate('rotate settled'); checkFit('resize'); }, 700);
         }, 250);
       }
       try {
         window.addEventListener('resize', onResizeEvent);
         window.addEventListener('orientationchange', onResizeEvent);
       } catch (e) {}
+
+      // Build 49 fit guard (Issue 3). A reload in landscape
+      // can boot with a stale fit: the engine sizes the canvas
+      // while the viewport is mid-transition (the 21:59:37
+      // reload: innerHeight 644, not 451 — min(980/1440,
+      // 644/1008) = 0.639, canvas 920x644), and no resize event
+      // ever fires after a reload to correct it, so the canvas
+      // stays oversized (centred in the 451-tall viewport at
+      // y=-96) until a rotation forces a re-fit. After Graphics
+      // is nonzero, measure the canvas against the LIVE
+      // viewport (innerWidth > innerHeight at fit time, never
+      // a cached orientation); if the canvas is taller or
+      // wider than the viewport, call the engine's own
+      // _updateAllElements and re-measure. Runs for the first
+      // 30 s after Graphics is ready (250 ms ticks, stops
+      // after 3 consecutive good fits) and once on every
+      // resize settle. At most 5 refits, so a game whose box
+      // legitimately exceeds the viewport cannot loop.
+      var fitGuardRefits = 0;
+      var fitGuardGood = 0;
+      function checkFit(tag) {
+        try {
+          if (typeof window.Graphics === 'undefined' || !Graphics.width || !Graphics.height) return false;
+          var iw = window.innerWidth || 0, ih = window.innerHeight || 0;
+          if (!iw || !ih) return false;
+          var cr = canvasRect();
+          if (!cr || !cr.width || !cr.height) return false;
+          if (cr.width > iw + 1 || cr.height > ih + 1) {
+            if (fitGuardRefits >= 5) return false;
+            fitGuardRefits++;
+            var before = 'canvas=[' + Math.round(cr.left) + ',' + Math.round(cr.top) + ' ' + Math.round(cr.width) + 'x' + Math.round(cr.height) + ']';
+            try { if (Graphics._updateAllElements) Graphics._updateAllElements(); } catch (e) {}
+            var cr2 = canvasRect();
+            var after = cr2 ? ('canvas=[' + Math.round(cr2.left) + ',' + Math.round(cr2.top) + ' ' + Math.round(cr2.width) + 'x' + Math.round(cr2.height) + ']') : 'canvas=none';
+            send('rotate', 'fit guard (' + tag + '): oversized ' + before + ' in ' + iw + 'x' + ih + ' — refit #' + fitGuardRefits + ' -> ' + after);
+            return true;
+          }
+          return false;
+        } catch (e) { return false; }
+      }
+      var fitGuardTries = 0;
+      var fitGuardTimer = setInterval(function () {
+        fitGuardTries++;
+        try {
+          var refit = checkFit('boot');
+          if (refit) {
+            fitGuardGood = 0;
+          } else if (typeof window.Graphics !== 'undefined' && Graphics.width && Graphics.height) {
+            var cr = canvasRect();
+            if (cr && cr.width && cr.height) fitGuardGood++;
+          }
+          if (fitGuardGood >= 3 || fitGuardTries >= 120) clearInterval(fitGuardTimer);
+        } catch (e) { clearInterval(fitGuardTimer); }
+      }, 250);
 
       // Picture show/erase hook (read-only logging): the CG in
       // Jose's photos is a $gameScreen picture with a Drill
