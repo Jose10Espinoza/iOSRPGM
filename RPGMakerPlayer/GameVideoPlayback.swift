@@ -188,7 +188,7 @@ enum GameVideoPlayback {
             return 'data:' + (m ? m[1] : '?');
           }
           var ext = '';
-          var mm = s.match(/\.([a-z0-9]+)([?#]|$)/i);
+          var mm = s.match(/\\.([a-z0-9]+)([?#]|$)/i);
           if (mm) ext = '.' + mm[1].toLowerCase();
           var scheme = 'http';
           var sm = s.match(/^([a-z]+):/i);
@@ -328,7 +328,7 @@ enum GameVideoPlayback {
                 try {
                   videoState.seen = true;
                   videoState.src = srcKind(s);
-                  if (/\.mp4([?#]|$)/i.test(s)) videoState.mp4Served = true;
+                  if (/\\.mp4([?#]|$)/i.test(s)) videoState.mp4Served = true;
                 } catch (e) {}
                 if (this && this.tagName === 'VIDEO') syncDriver(this);
               } catch (e) {
@@ -389,7 +389,7 @@ enum GameVideoPlayback {
                 if (cs) {
                   videoState.seen = true;
                   videoState.src = srcKind(cs);
-                  if (/\.mp4([?#]|$)/i.test(cs)) videoState.mp4Served = true;
+                  if (/\\.mp4([?#]|$)/i.test(cs)) videoState.mp4Served = true;
                 }
                 if (typeof v.readyState === 'number') videoState.readyState = v.readyState;
                 if (typeof v.currentTime === 'number' && v.currentTime > videoState.played) videoState.played = v.currentTime;
