@@ -321,7 +321,7 @@ enum GameCrashDiagnostics {
       function parseStackFrames(stack) {
         var frames = [];
         try {
-          var re = /(js\/[^\\s:'"]+\\.js):(\\d+):(\\d+)/g;
+          var re = /(js\\/[^\\s:'"]+\\.js):(\\d+):(\\d+)/g;
           var m, seen = {};
           while ((m = re.exec(String(stack || ''))) !== null) {
             var key = m[1] + ':' + m[2];
