@@ -4,9 +4,9 @@ import UIKit
 /// The in-game floating ball menu (RPGPlayer-style): the ONLY UI
 /// over the game besides the game itself. A small circular button
 /// (the app's mark) sits in a corner, draggable to any screen edge;
-/// tapping it opens a vertical pill of actions. The old top bar
-/// (back / reload / gamepad toggle / controller name) is gone from
-/// the player — everything it did lives in this menu now.
+/// tapping it opens a horizontal pill of icon-only actions. The old
+/// top bar (back / reload / gamepad toggle / controller name) is gone
+/// from the player — everything it did lives in this menu now.
 ///
 /// Drag vs tap: one DragGesture with minimumDistance 0 does both —
 /// a drag moves the ball (snapping to the nearest edge on release),
@@ -28,6 +28,9 @@ struct FloatingBallMenu: View {
     @State private var menuOpen = false
 
     private let ballSize: CGFloat = 56
+    private let buttonSize: CGFloat = 44
+    private let buttonSpacing: CGFloat = 8
+    private let pillPadding: CGFloat = 8
 
     var body: some View {
         GeometryReader { geo in
@@ -85,82 +88,118 @@ struct FloatingBallMenu: View {
         .accessibilityLabel("Game menu")
     }
 
-    // MARK: - The side menu
+    // MARK: - The horizontal menu
 
-    /// A vertical pill of icon buttons, placed on the open side of
-    /// the ball (right when the ball is on the left edge, and vice
-    /// versa). Tapping a row runs its action and closes the menu.
-    /// The menu's height is clamped to the screen so it never runs
-    /// off the bottom when the ball is dragged low.
+    /// A horizontal pill of circular icon buttons — no text names —
+    /// opening from the ball to the open side (right when the ball
+    /// is on the left edge, and vice versa), like RPGPlayer's ball
+    /// menu. The pill is vertically centred on the ball and clamped
+    /// inside the screen so it never runs off an edge when the ball
+    /// is dragged low or near a side. The buttons follow RPGPlayer's
+    /// icon language and order: red X to close, keyboard, purple
+    /// gamepad, brown terminal for the Trainer, gear, reload arrow;
+    /// the iOSRPGM-only actions (Keybinds, Edit Controls, View
+    /// Logs, Exit) follow in the same row. Tapping a button runs
+    /// its action and closes the menu; the X just closes it. Every
+    /// button carries an accessibility label so VoiceOver still
+    /// names the action. When a controller is connected, a
+    /// gamepad icon with a green dot rides at the end of the pill
+    /// (not a button) with the controller's name as its label.
     private func sideMenu(geometry geo: GeometryProxy) -> some View {
+        // 10 action buttons, plus the controller indicator when a
+        // controller is connected.
+        let count = controllerName == nil ? 10 : 11
+        let pillWidth = CGFloat(count) * buttonSize
+            + CGFloat(count - 1) * buttonSpacing
+            + pillPadding * 2
+        let pillHeight = buttonSize + pillPadding * 2
         let onLeft = (offset.width + ballSize / 2) < geo.size.width / 2
-        let menuX = onLeft
+        var menuX = onLeft
             ? offset.width + ballSize + 10
-            : offset.width - 10 - 56
-        // 9 rows of 44pt + spacing + padding, plus the controller
-        // name line when a controller is connected.
-        let menuHeight: CGFloat = controllerName == nil ? 444 : 468
-        let menuY = min(offset.height, max(8, geo.size.height - menuHeight - 8))
-        return VStack(spacing: 4) {
-            menuButton("Gamepad", systemImage: showPad ? "gamecontroller.fill" : "gamecontroller") {
-                showPad.toggle()
+            : offset.width - 10 - pillWidth
+        menuX = min(max(menuX, 8), max(8, geo.size.width - pillWidth - 8))
+        let menuY = min(
+            max(offset.height + ballSize / 2 - pillHeight / 2, 8),
+            max(8, geo.size.height - pillHeight - 8)
+        )
+        return HStack(spacing: buttonSpacing) {
+            menuButton("Close menu", systemImage: "xmark", tint: Color(red: 0.55, green: 0.16, blue: 0.18)) {
+                // Closes the menu only — menuOpen is already set
+                // false by menuButton before the action runs.
             }
-            menuButton("Keyboard", systemImage: keyboardOn ? "keyboard.fill" : "keyboard") {
+            menuButton("Keyboard", systemImage: keyboardOn ? "keyboard.fill" : "keyboard", tint: .gray) {
                 keyboardOn.toggle()
             }
-            menuButton("Trainer", systemImage: "wand.and.stars") {
+            menuButton("Gamepad", systemImage: showPad ? "gamecontroller.fill" : "gamecontroller", tint: Color(red: 0.55, green: 0.36, blue: 1.0)) {
+                showPad.toggle()
+            }
+            menuButton("Trainer", systemImage: "terminal", tint: Color(red: 0.5, green: 0.35, blue: 0.15)) {
                 onTrainer()
             }
-            menuButton("Keybinds", systemImage: "key.fill") {
+            menuButton("Keybinds", systemImage: "key.fill", tint: .gray) {
                 onKeybinds()
             }
-            menuButton("Edit Controls", systemImage: "move") {
+            menuButton("Edit Controls", systemImage: "move", tint: .gray) {
                 onEditControls()
             }
-            menuButton("Settings", systemImage: "gear") {
+            menuButton("Settings", systemImage: "gear", tint: .gray) {
                 onSettings()
             }
-            menuButton("View Logs", systemImage: "doc.text") {
+            menuButton("View Logs", systemImage: "doc.text", tint: .gray) {
                 onViewLogs()
             }
-            menuButton("Reload", systemImage: "arrow.clockwise") {
+            menuButton("Reload", systemImage: "arrow.clockwise", tint: .gray) {
                 onReload()
             }
-            menuButton("Exit", systemImage: "chevron.left") {
+            menuButton("Exit", systemImage: "door.left.hand.open", tint: .gray) {
                 onExit()
             }
-            if let controllerName {
-                Text(controllerName)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .padding(.top, 2)
+            if controllerName != nil {
+                controllerIndicator
             }
         }
-        .padding(.vertical, 8)
-        .frame(width: 56)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
+        .padding(.horizontal, pillPadding)
+        .padding(.vertical, pillPadding)
+        .background(.ultraThinMaterial, in: Capsule())
+        .frame(width: pillWidth, height: pillHeight)
         .offset(x: menuX, y: menuY)
     }
 
-    private func menuButton(_ label: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    /// One circular icon button in the pill. `label` is the
+    /// accessibility label only — no visible text. Tapping closes
+    /// the menu, then runs the action.
+    private func menuButton(_ label: String, systemImage: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button {
             menuOpen = false
             action()
         } label: {
-            VStack(spacing: 2) {
-                Image(systemName: systemImage)
-                    .font(.body)
-                Text(label)
-                    .font(.caption2)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.white)
-            .frame(width: 56, height: 44)
+            Image(systemName: systemImage)
+                .font(.body)
+                .foregroundStyle(.white)
+                .frame(width: buttonSize, height: buttonSize)
+                .background(tint, in: Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    /// Connected-controller indicator at the end of the pill: a
+    /// gamepad icon with a green dot. Not a button — it shows the
+    /// controller's name through VoiceOver only.
+    private var controllerIndicator: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Image(systemName: "gamecontroller.fill")
+                .font(.body)
+                .foregroundStyle(.white)
+                .frame(width: buttonSize, height: buttonSize)
+                .background(Color(white: 0.32), in: Circle())
+            Circle()
+                .fill(.green)
+                .frame(width: 10, height: 10)
+                .overlay(Circle().stroke(Color.black.opacity(0.4), lineWidth: 1))
+                .offset(x: 2, y: 2)
+        }
+        .accessibilityLabel("Connected controller: \(controllerName ?? "")")
     }
 }
 
