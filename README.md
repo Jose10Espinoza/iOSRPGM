@@ -640,6 +640,18 @@ the app actually changed.
   log line in `PlayerView` and the 404 sibling/raw-path note in
   `LocalGameServer` — all so the next debug log can say what the
   game itself is throwing and which audio files it really ships.
+- `GameChoiceFallback.swift` — the Drill choice watchdog (build
+  30). Some games replace the standard text choice window with
+  Drill image buttons (`img/Menu__ui_messageBtn/`); on this phone
+  those buttons can be created and tappable but never render, so
+  the player guesses where to tap. The shim logs every choice
+  (options, Drill style, each button's position/visibility/
+  opacity/bitmap state, Graphics vs canvas size) and, when the
+  buttons are not visibly rendering after a settle window, hides
+  the Drill group and shows the standard MV text choice window
+  for that choice, restoring Drill when the choice closes. It
+  never touches the standard window when Drill is disabled, and
+  never changes a game whose Drill buttons render fine.
 - `GamepadOverlay.swift` — the on-screen pad (press-and-hold
   buttons, never tap-only, so directions can't stick). Build 28
   renders it from a per-game `PadLayout` (positions + looks)
@@ -702,6 +714,7 @@ rpgmaker-player-ios/
 │   ├── PlayerView.swift              # fullscreen WKWebView player, saves, debug log
 │   ├── LocalGameServer.swift         # localhost HTTP server for the game folder
 │   ├── GameInput.swift               # shared button -> JS input bridge
+│   ├── GameChoiceFallback.swift      # Drill choice watchdog + standard-window fallback
 │   ├── PluginManager.swift           # js/plugins.js on/off toggles
 │   ├── GameOptionsSheet.swift        # per-game Plugins & Settings sheet
 │   ├── PluginCompatibility.swift     # import-time compat scan + load-crash auto-off
