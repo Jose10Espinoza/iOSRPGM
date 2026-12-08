@@ -522,6 +522,10 @@ enum SaveStore {
     /// clear the save keys instead and start this game with none.
     @MainActor
     static func syncBeforeLaunch(game: GameInfo, profile: String, from webView: WKWebView) async {
+        // Build 45 — boot timing: the sync is on the critical
+        // path (it runs before the game page loads), so its
+        // duration is logged on the profile line.
+        let syncStart = Date.now
         // Heal the profile first: files saved under the old
         // wrong "RPGMV FileN" shape (build 25-38 imports) are
         // renamed to the key the engine reads, when the correct
@@ -571,7 +575,8 @@ enum SaveStore {
         let lsValues = values.filter { !isMapKey($0.key) }
         let ok = await writeLocalStorage(lsValues, into: webView)
         UserDefaults.standard.set(game.folderName, forKey: Key.lastLoadedGame)
-        DebugLog.log("saves: loaded profile \"\(profile)\" (\(mapKeys.count) file slot(s) via backend map, \(lsValues.count) key(s) in localStorage) for \"\(game.folderName)\" ok=\(ok)")
+        let syncMs = Int(Date.now.timeIntervalSince(syncStart) * 1000)
+        DebugLog.log("saves: loaded profile \"\(profile)\" (\(mapKeys.count) file slot(s) via backend map, \(lsValues.count) key(s) in localStorage) for \"\(game.folderName)\" ok=\(ok) in \(syncMs) ms")
         if !converted.isEmpty {
             DebugLog.log("saves: sync normalized \(converted.count) value(s) to the Base64 form the engine reads: \(converted.joined(separator: ", "))")
         }
@@ -687,8 +692,17 @@ enum SaveStore {
     /// and byte counts are logged — never the value itself.
     /// Non-map keys are ignored: they live in localStorage
     /// and are exported on exit as before.
+    ///
+    /// Build 45: the two global keys ("RPG Global", "RPG
+    /// GlobalData") are persisted too. The shim posts them
+    /// whenever the game saves its global info, so the
+    /// profile's global file stays current for the next
+    /// launch's map fetch — a stale global file is what greyed
+    /// Continue for the imported saves (the headers lived in
+    /// another profile while the active profile's file never
+    /// got them). Other non-map keys are still ignored.
     static func persistSaveKey(game: GameInfo, profile: String, key: String, value: String) {
-        guard isMapKey(key) else { return }
+        guard isMapKey(key) || key == "RPG Global" || key == "RPG GlobalData" else { return }
         DispatchQueue.global(qos: .utility).async {
             let dir = profileDir(for: game, profile: profile)
             do {
@@ -709,8 +723,10 @@ enum SaveStore {
 
     /// Delete one file-slot value from the profile, called
     /// from the save-backend shim when the game deletes a slot.
+    /// Build 45: the two global keys are removed too,
+    /// mirroring persistSaveKey above.
     static func removeSaveKey(game: GameInfo, profile: String, key: String) {
-        guard isMapKey(key) else { return }
+        guard isMapKey(key) || key == "RPG Global" || key == "RPG GlobalData" else { return }
         DispatchQueue.global(qos: .utility).async {
             let url = profileDir(for: game, profile: profile).appendingPathComponent(fileName(for: key))
             try? FileManager.default.removeItem(at: url)

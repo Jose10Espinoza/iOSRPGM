@@ -58,6 +58,17 @@ enum GameBootDiagnostics {
     /// runs before the engine it wraps is loaded.
     static let script = """
     (function () {
+      // Build 45 — boot timing. performance.now() at document
+      // start is the zero for every timing below, so the log
+      // measures the real boot cost (server start and the
+      // preload sync are Swift-side, logged there). The title
+      // and map lines are event-driven (the goto wrapper), not
+      // poll-based, so they are precise to the transition.
+      var docStart = 0;
+      try { docStart = performance.now(); } catch (e) {}
+      var titleAtMs = -1;
+      var mapAtMs = -1;
+      var firstFrameAtMs = -1;
       function send(msg) {
         try {
           window.webkit.messageHandlers.rpgConsole.postMessage({
@@ -268,7 +279,13 @@ enum GameBootDiagnostics {
              ' canvas=' + cw + 'x' + ch + ' inner=' + iw + 'x' + ih + ' renderer=' + rendererType());
 
         // Scene transitions, so the log shows Boot -> Title or
-        // the absence of it.
+        // the absence of it. Build 45: the goto wrapper is
+        // also the precise boot clock — the first goto to
+        // Scene_Title and the first goto to Scene_Map after
+        // it each log one timing line (document start ->
+        // title, title -> map), so the next device log
+        // measures the real boot and transition cost instead
+        // of guessing it from the 1 s poll.
         try {
           if (typeof SceneManager.goto === 'function') {
             var origGoto = SceneManager.goto;
@@ -276,6 +293,15 @@ enum GameBootDiagnostics {
               try {
                 var to = (sceneClass && sceneClass.name) ? sceneClass.name : String(sceneClass);
                 send('boot scene: ' + sceneName() + ' -> ' + to);
+                var nowMs = -1;
+                try { nowMs = Math.round(performance.now() - docStart); } catch (e) {}
+                if (to === 'Scene_Title' && titleAtMs < 0 && nowMs >= 0) {
+                  titleAtMs = nowMs;
+                  send('boot timing: title at ' + nowMs + 'ms since document start');
+                } else if (to === 'Scene_Map' && titleAtMs >= 0 && mapAtMs < 0 && nowMs >= 0) {
+                  mapAtMs = nowMs;
+                  send('boot timing: map at ' + nowMs + 'ms (title -> map ' + (nowMs - titleAtMs) + 'ms)');
+                }
               } catch (e) {}
               return origGoto.apply(this, arguments);
             };
@@ -426,6 +452,14 @@ enum GameBootDiagnostics {
             // Scene_Title is deliberately excluded: sitting at
             // the title is a legitimate idle state.
             var fc = frameCount();
+            // Build 45: first frame. The poll is 1 s, so this
+            // is coarse (±1 s), but it separates "the page
+            // loaded and the loop is ticking" from "the scene
+            // reached the title".
+            if (firstFrameAtMs < 0 && fc > 0) {
+              try { firstFrameAtMs = Math.round(performance.now() - docStart); } catch (e) {}
+              if (firstFrameAtMs >= 0) send('boot timing: first frame at ' + firstFrameAtMs + 'ms since document start');
+            }
             if (scene === lastSceneName) {
               sceneStuckTicks++;
             } else {

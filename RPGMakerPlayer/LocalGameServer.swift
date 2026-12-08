@@ -38,6 +38,9 @@ final class LocalGameServer {
     /// first (build 24: a reload after the server died loaded
     /// against a dead listener and failed -1004 every time).
     private var boundPort: UInt16?
+    /// Build 45 — boot timing: when start() was called, so
+    /// finish() can log how long the bind took.
+    private var startTime: Date?
 
     /// True once the listener is ready and not yet stopped.
     var isRunning: Bool { boundPort != nil }
@@ -69,6 +72,9 @@ final class LocalGameServer {
         self.completion = completion
         finished = false
         boundPort = nil
+        // Build 45 — boot timing: the server bind is the first
+        // step of a launch, so its duration is logged in finish.
+        startTime = Date.now
         tryNextPort(at: 0)
     }
 
@@ -191,10 +197,11 @@ final class LocalGameServer {
         guard !finished else { return }
         finished = true
         boundPort = port
+        let startMs = startTime.map { Int(Date.now.timeIntervalSince($0) * 1000) } ?? -1
         if let port {
-            DebugLog.log("http server started port=\(port) root=\"\(root.lastPathComponent)\"")
+            DebugLog.log("http server started port=\(port) root=\"\(root.lastPathComponent)\" in \(startMs) ms")
         } else {
-            DebugLog.log("http server failed to start (no free port)")
+            DebugLog.log("http server failed to start (no free port) after \(startMs) ms")
         }
         let completion = self.completion
         self.completion = nil

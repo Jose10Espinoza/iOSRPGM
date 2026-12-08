@@ -67,17 +67,74 @@ enum GameSaveBackend {
     /// endpoint then answers 503 and the page falls back to
     /// localStorage). Read fresh from disk on every call so a
     /// save persisted mid-session is served on the next load.
+    ///
+    /// Build 45: the two global keys ("RPG Global", "RPG
+    /// GlobalData") ride along, and so does the game title
+    /// under "__iosrpgmTitle". The engine's Continue check
+    /// (DataManager.isAnySavefileExists) reads _globalInfo,
+    /// loaded once at boot from localStorage's global key —
+    /// NOT the slot map — so a profile whose slots are all in
+    /// the map still greys Continue when its global info never
+    /// reaches localStorage. That is exactly Jose's imported
+    /// saves: their headers live in the "Import Saves"
+    /// profile's global file while the game launches with a
+    /// profile whose global file never got them (the 20:25 log:
+    /// continue=true, engine=false, all 36 slots mapOnly).
+    /// Serving the globals here lets the shim mirror them into
+    /// localStorage at document start, before the engine reads
+    /// them — and when a profile has slots but no global file
+    /// at all, the shim synthesises minimal headers from the
+    /// slot list (using the title), so Continue works and the
+    /// exit export heals the profile file. The title is a
+    /// non-slot key: the exit export and the title diagnostic
+    /// both ignore it (they filter by isMapKey / the slot
+    /// regex). `count` is the file-slot count (the log line
+    /// "backend map loaded N file slot(s)").
     static func saveMapJSON(game: GameInfo, profile: String) -> (json: String, count: Int)? {
+        let files = SaveStore.saveFiles(for: game, profile: profile)
+        // Build 45 — cache the built JSON. The map is fetched on
+        // every page load, and building it re-reads every slot
+        // file and re-runs the LZString decompress-verify per
+        // file (a ~5 MB profile costs the better part of a
+        // second in the harness). The JSON is a pure function
+        // of the profile files + the game title, so it is
+        // cached under a fingerprint of (key, size, mtime) per
+        // file: any persist/remove/import/export changes a
+        // file's size or mtime (writes are atomic, so mtime
+        // moves) or the file list, and the fingerprint changes
+        // with it. The sidecar is not in the fingerprint — it
+        // only affects Manage Saves display names, never the
+        // map. Capped at 8 entries so the cache cannot grow
+        // without bound (one entry is ~5 MB of JSON).
+        let fingerprint = files.map {
+            "\($0.key)|\($0.size)|\($0.modified.timeIntervalSince1970)"
+        }.joined(separator: ";") + "|title=\(game.title)"
+        let cacheKey = "\(game.folderName)|\(profile)"
+        if let cached = mapCache[cacheKey], cached.fingerprint == fingerprint {
+            return (cached.json, cached.count)
+        }
         var values: [String: String] = [:]
-        for file in SaveStore.saveFiles(for: game, profile: profile) where SaveStore.isMapKey(file.key) {
+        var slots = 0
+        for file in files {
+            guard SaveStore.isMapKey(file.key)
+                || file.key == "RPG Global" || file.key == "RPG GlobalData" else { continue }
             guard let raw = try? String(contentsOf: file.url, encoding: .utf8) else { continue }
             values[file.key] = SaveStore.normalizedSaveValue(raw).value
+            if SaveStore.isMapKey(file.key) { slots += 1 }
         }
-        guard !values.isEmpty,
-              let data = try? JSONSerialization.data(withJSONObject: values),
+        guard slots > 0 || values["RPG Global"] != nil || values["RPG GlobalData"] != nil else { return nil }
+        values["__iosrpgmTitle"] = game.title
+        guard let data = try? JSONSerialization.data(withJSONObject: values),
               let json = String(data: data, encoding: .utf8) else { return nil }
-        return (json, values.count)
+        if mapCache.count >= 8 { mapCache.removeAll() }
+        mapCache[cacheKey] = (fingerprint: fingerprint, json: json, count: slots)
+        return (json, slots)
     }
+
+    /// Build 45: the save-map JSON cache (see saveMapJSON).
+    /// Process-lifetime; the fingerprint, not the entry's age,
+    /// decides whether it is still valid.
+    private static var mapCache: [String: (fingerprint: String, json: String, count: Int)] = [:]
 
     /// Injected at document start, after the rotation script.
     /// Fetches the backend map, clears its keys from
@@ -104,6 +161,12 @@ enum GameSaveBackend {
       // The backend map: file-slot values ("RPG FileN") only.
       window.__iosrpgmSaveMap = {};
       window.__iosrpgmSaveMapReady = false;
+      // The global keys the map RESPONSE carried (build 45).
+      // The map object itself holds file slots only (the
+      // load/save shim only handles those); the globals are
+      // mirrored to localStorage below. This list lets the
+      // title check report which leg carried the headers.
+      window.__iosrpgmSaveMapGlobals = [];
 
       // Fetch the map BEFORE any game code runs: a synchronous
       // XHR at document start. The game page is served from the
@@ -113,6 +176,7 @@ enum GameSaveBackend {
       try {
         var path = (window.location && window.location.pathname) ? window.location.pathname : '';
         if (path.indexOf('__iosrpgm_preload') === -1) {
+          var fetchStart = Date.now();
           var xhr = new XMLHttpRequest();
           xhr.open('GET', '/__iosrpgm_saves', false);
           xhr.send(null);
@@ -139,7 +203,70 @@ enum GameSaveBackend {
                 }
               }
             } catch (e2) {}
-            send('saves', 'backend map loaded ' + n + ' file slot(s)');
+            var fetchMs = Date.now() - fetchStart;
+            send('saves', 'backend map loaded ' + n + ' file slot(s) in ' + fetchMs + ' ms');
+            // Globals (build 45): the profile's global info
+            // rides in the same response. Mirror it into
+            // localStorage so the engine's loadGlobalInfo
+            // (which reads localStorage's global key, not the
+            // map) and Drill's direct localStorage reads see
+            // the profile's current headers. localStorage is
+            // per-origin and can be empty after a port change
+            // or a fresh install; the map is served from the
+            // profile files and is always current.
+            var globalKeys = ['RPG Global', 'RPG GlobalData'];
+            var mirrored = [];
+            for (var gi = 0; gi < globalKeys.length; gi++) {
+              var gk = globalKeys[gi];
+              if (data[gk] !== undefined && data[gk] !== null && data[gk] !== '') {
+                try { window.localStorage.setItem(gk, data[gk]); mirrored.push(gk); } catch (e3) {}
+              }
+            }
+            if (mirrored.length > 0) send('saves', 'backend globals mirrored to localStorage: ' + mirrored.join(', '));
+            window.__iosrpgmSaveMapGlobals = mirrored;
+            // Headers for map slots that have none (build 45):
+            // the global file may be missing entirely (the
+            // stale-profile state — slots accumulated via exit
+            // exports while the global file never got the
+            // imported headers) or partial. Only missing
+            // entries are added; existing headers are never
+            // overwritten. A header is display data only
+            // (title/playtime) — the save itself loads from
+            // the slot file, untouched. The completed global
+            // info is written back to localStorage so the
+            // engine's loadGlobalInfo sees it, and the exit
+            // export persists it to the profile file.
+            try {
+              var cur = null;
+              try {
+                var gv0 = window.localStorage.getItem('RPG Global');
+                if (gv0) {
+                  var gj0 = (typeof window.LZString !== 'undefined') ? LZString.decompressFromBase64(gv0) : null;
+                  if (gj0) cur = JSON.parse(gj0);
+                }
+              } catch (e7) { cur = null; }
+              if (!cur || !cur.length) { cur = []; for (var ci = 0; ci <= 20; ci++) cur.push(null); }
+              var synthCount = 0;
+              var synthTitle = data['__iosrpgmTitle'] || '';
+              for (var sk in window.__iosrpgmSaveMap) {
+                var sm = /^RPG File(\d+)$/.exec(sk);
+                if (!sm) continue;
+                var sn = parseInt(sm[1], 10);
+                if (sn < 1 || sn > 20) continue;
+                if (!cur[sn]) {
+                  cur[sn] = { title: synthTitle, characters: [], faces: [], playtime: '0:00', timestamp: Date.now() };
+                  synthCount++;
+                }
+              }
+              if (synthCount > 0) {
+                try {
+                  var gjson = JSON.stringify(cur);
+                  var gval = (typeof window.LZString !== 'undefined') ? LZString.compressToBase64(gjson) : gjson;
+                  window.localStorage.setItem('RPG Global', gval);
+                  send('saves', 'backend globals synthesised for ' + synthCount + ' slot(s) (header missing in profile)');
+                } catch (e8) {}
+              }
+            } catch (e9) {}
           } else {
             send('saves', 'backend map unavailable (HTTP ' + xhr.status + ') — saves fall back to localStorage');
           }
@@ -147,6 +274,37 @@ enum GameSaveBackend {
       } catch (e) {
         send('saves', 'backend map fetch failed (' + e + ') — saves fall back to localStorage');
       }
+
+      // The engine warns 'Save data too big!' when a save's
+      // uncompressed JSON is >= 200,000 chars — a localStorage
+      // quota heuristic (build 45: the warning's provenance is
+      // MV's saveGameWithoutRescue; the save still proceeds).
+      // File slots are file-backed here, so the warning is a
+      // false alarm for them; silence exactly that string while
+      // the backend map is ready (globals are small and never
+      // trigger it). When the map is NOT ready the save goes to
+      // localStorage, where the quota is real, so the warning
+      // is left alone. Logged once per session so the log
+      // still shows it was suppressed.
+      var tooBigLogged = false;
+      try {
+        if (typeof console !== 'undefined' && console.warn) {
+          var origWarn = console.warn;
+          console.warn = function () {
+            try {
+              var msg = arguments.length ? String(arguments[0]) : '';
+              if (msg === 'Save data too big!' && window.__iosrpgmSaveMapReady) {
+                if (!tooBigLogged) {
+                  tooBigLogged = true;
+                  send('saves', 'save-data-too-big warning suppressed (backend stores the save)');
+                }
+                return;
+              }
+            } catch (e10) {}
+            return origWarn.apply(console, arguments);
+          };
+        }
+      } catch (e11) {}
 
       // Export helper for the native exit export: the map's
       // entries as JSON. Missing (preload page) means '{}'.
@@ -201,26 +359,39 @@ enum GameSaveBackend {
             } catch (e) {}
           }
           wrappedSave = SM.saveToWebStorage = function (savefileId, json) {
-            try {
-              var key = keyFor(savefileId);
-              // Only when the map loaded: if the fetch failed,
-              // the map is empty and a save must go to the
-              // original (localStorage) so the session stays
-              // consistent — a map save with an unready map
-              // would be invisible to load (which falls back
-              // to localStorage) until the next reload.
-              if (key && isMapKey(key) && window.__iosrpgmSaveMapReady) {
+            var key = null;
+            try { key = keyFor(savefileId); } catch (e) {}
+            // Only when the map loaded: if the fetch failed,
+            // the map is empty and a save must go to the
+            // original (localStorage) so the session stays
+            // consistent — a map save with an unready map
+            // would be invisible to load (which falls back
+            // to localStorage) until the next reload.
+            if (key && isMapKey(key) && window.__iosrpgmSaveMapReady) {
+              try {
                 var value = '';
                 try {
                   value = (typeof window.LZString !== 'undefined')
                     ? LZString.compressToBase64(json) : json;
-                } catch (e) { value = json; }
+                } catch (e2) { value = json; }
                 window.__iosrpgmSaveMap[key] = value;
                 persist('set', key, value);
-                return;
-              }
-            } catch (e) {}
-            return origSave.apply(this, arguments);
+              } catch (e3) {}
+              return;
+            }
+            var result = origSave.apply(this, arguments);
+            // Build 45: a global save (saveGlobalInfo -> save(0))
+            // also persists to the profile file, so the next
+            // launch's map fetch serves the current headers.
+            // Read back from localStorage so the posted value is
+            // exactly what the engine stored.
+            if (key && (key === 'RPG Global' || key === 'RPG GlobalData')) {
+              try {
+                var gv = window.localStorage.getItem(key);
+                if (gv !== null) persist('set', key, gv);
+              } catch (e4) {}
+            }
+            return result;
           };
           wrappedLoad = SM.loadFromWebStorage = function (savefileId) {
             try {
@@ -248,6 +419,12 @@ enum GameSaveBackend {
                 persist('remove', key, '');
               }
             } catch (e) {}
+            // Build 45: a global removal also removes the
+            // profile file, mirroring the save path above.
+            try {
+              var rkey = keyFor(savefileId);
+              if (rkey && (rkey === 'RPG Global' || rkey === 'RPG GlobalData')) persist('remove', rkey, '');
+            } catch (e5) {}
             if (typeof origRemove === 'function') return origRemove.apply(this, arguments);
           };
           SM.exists = function (savefileId) {

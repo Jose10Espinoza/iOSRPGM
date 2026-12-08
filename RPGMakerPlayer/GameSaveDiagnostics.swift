@@ -70,7 +70,8 @@ enum GameSaveDiagnostics {
     /// the engine's own globals there). Returns a JSON string:
     /// { continue: Bool, engine: Bool, slotsInRange: [Int],
     /// slotsAbove: [Int], lsOnly: [Int], mapOnly: [Int],
-    /// bad: ["key (kind)", ...], continueError?: String,
+    /// bad: ["key (kind)", ...], globalInfo: Int,
+    /// lsGlobal: Bool, mapGlobal: Bool, continueError?: String,
     /// error?: String }.
     ///
     /// Build 40: the key/value source is the UNION of
@@ -87,10 +88,23 @@ enum GameSaveDiagnostics {
     /// engine's own check: a slot with a bad value still
     /// counts (its problem is reported in `bad`, not by
     /// hiding the slot).
+    ///
+    /// Build 45: backup keys ("RPG FileNbak") are excluded
+    /// from the slot lists — they are backups, not playable
+    /// saves, and counting one as its slot duplicated slot 5
+    /// in the 20:25 log ("5, 5", lsOnly=[5]) when File5 lived
+    /// in the map and File5bak in localStorage. Slot numbers
+    /// are deduped as well. `globalInfo` is the count of
+    /// truthy entries in DataManager._globalInfo — what the
+    /// engine's Continue check actually sees (-1 when
+    /// unavailable). `lsGlobal` / `mapGlobal` say whether the
+    /// global info reached localStorage / was served by the
+    /// backend map, so the next log shows which leg of the
+    /// build 45 fix carried the headers.
     static let titleCheckScript = """
     (function () {
       try {
-        var out = { continue: false, engine: false, slotsInRange: [], slotsAbove: [], lsOnly: [], mapOnly: [], bad: [] };
+        var out = { continue: false, engine: false, slotsInRange: [], slotsAbove: [], lsOnly: [], mapOnly: [], bad: [], globalInfo: -1, lsGlobal: false, mapGlobal: false };
         try {
           if (typeof window.DataManager !== 'undefined' && DataManager.isAnySavefileExists) {
             out.engine = !!DataManager.isAnySavefileExists();
@@ -102,19 +116,30 @@ enum GameSaveDiagnostics {
           var map = (window.__iosrpgmSaveMapReady && window.__iosrpgmSaveMap) ? window.__iosrpgmSaveMap : {};
           var keys = Object.keys(window.localStorage);
           for (var k2 in map) { if (keys.indexOf(k2) === -1) keys.push(k2); }
+          try {
+            if (typeof window.DataManager !== 'undefined' && DataManager._globalInfo) {
+              var gi = DataManager._globalInfo;
+              var gc = 0;
+              for (var gi2 = 0; gi2 < gi.length; gi2++) { if (gi[gi2]) gc++; }
+              out.globalInfo = gc;
+            }
+          } catch (e3) {}
+          out.lsGlobal = window.localStorage.getItem('RPG Global') !== null || window.localStorage.getItem('RPG GlobalData') !== null;
+          out.mapGlobal = !!(window.__iosrpgmSaveMapGlobals && window.__iosrpgmSaveMapGlobals.length > 0);
           for (var i = 0; i < keys.length; i++) {
             var k = keys[i];
             var m = /^RPG File(\\d+)(bak)?$/.exec(k);
+            if (m && m[2] === 'bak') continue;
             var isSave = !!m || k === 'RPG Global' || k === 'RPG GlobalData';
             if (!isSave) continue;
             if (m) {
               var n = parseInt(m[1], 10);
-              if (n >= 1 && n <= 20) out.slotsInRange.push(n);
-              else if (n > 20) out.slotsAbove.push(n);
+              if (n >= 1 && n <= 20) { if (out.slotsInRange.indexOf(n) === -1) out.slotsInRange.push(n); }
+              else if (n > 20) { if (out.slotsAbove.indexOf(n) === -1) out.slotsAbove.push(n); }
               var inMap = (k in map);
               var inLS = window.localStorage.getItem(k) !== null;
-              if (inLS && !inMap) out.lsOnly.push(n);
-              else if (inMap && !inLS) out.mapOnly.push(n);
+              if (inLS && !inMap) { if (out.lsOnly.indexOf(n) === -1) out.lsOnly.push(n); }
+              else if (inMap && !inLS) { if (out.mapOnly.indexOf(n) === -1) out.mapOnly.push(n); }
             }
             var v = (k in map) ? map[k] : window.localStorage.getItem(k);
             if (v === null || v === undefined || v === '') { out.bad.push(k + ' (empty)'); continue; }
