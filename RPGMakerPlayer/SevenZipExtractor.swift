@@ -71,7 +71,7 @@ enum SevenZipExtractor {
                 errorBuf.withUnsafeMutableBufferPointer { errorPtr in
                     Sz7_Extract(
                         archivePath, destPath, cProgress, ctx,
-                        errorPtr.baseAddress, UInt(errorPtr.count)
+                        errorPtr.baseAddress, errorPtr.count
                     )
                 }
             }
