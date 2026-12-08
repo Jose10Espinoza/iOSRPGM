@@ -85,6 +85,16 @@ enum GameConsole {
         }
         if (msg.length > 2000) msg = msg.slice(0, 2000);
         send('error', msg, ev.filename || '', ev.lineno || 0);
+        // Build 51: uncaught errors never reach
+        // SceneManager.catchException, so fire the on-error
+        // file-lines fetch + drill state here too (the crash
+        // script exposes both; no-op when it hasn't run yet).
+        try {
+          if (ev.error && ev.error.stack) {
+            if (typeof window.__iosrpgmFetchCrashLines === 'function') window.__iosrpgmFetchCrashLines(String(ev.error.stack));
+            if (typeof window.__iosrpgmLogDrillState === 'function') window.__iosrpgmLogDrillState('crashdiag');
+          }
+        } catch (e) {}
       });
       window.addEventListener('unhandledrejection', function (ev) {
         var reason = ev.reason;
@@ -103,7 +113,22 @@ enum GameConsole {
               try { parts.push(typeof a === 'string' ? a : JSON.stringify(a)); }
               catch (e) { parts.push(String(a)); }
             }
-            send(kind, parts.join(' '), '', 0);
+            var joined = parts.join(' ');
+            // Build 51: the catchException wrapper (GameCrashDiagnostics)
+            // already posted this exact stack with its name+message as
+            // kind 'error' — MV's catchException calls console.error
+            // (e.stack) right after, and posting it again would put a
+            // second ~60-line copy in the error ring and evict the
+            // message line (the ring keeps the last 100 lines). Skip
+            // the duplicate; the original console.error still runs.
+            var dup = false;
+            try {
+              dup = (kind === 'console.error' &&
+                typeof window.__iosrpgmCaughtStack === 'string' &&
+                window.__iosrpgmCaughtStack !== '' &&
+                joined === window.__iosrpgmCaughtStack);
+            } catch (e) {}
+            if (!dup) send(kind, joined, '', 0);
           } catch (e) {}
           orig.apply(console, arguments);
         };
@@ -352,11 +377,17 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         // so errors are kept even when the cap is hit; repeats
         // are not re-written (the dedupe above already returned
         // for them). Warnings and diagnostic kinds are not
-        // errors and stay out of the ring.
-        if kind == "error" || kind == "console.error" {
+        // errors and stay out of the ring. Build 51: kind
+        // 'crashdiag' (the on-error plugin lines + Drill state
+        // from the catchException wrapper) rides the ring too —
+        // they belong next to the error — but does NOT count as
+        // an error and never becomes the first-error line.
+        if kind == "error" || kind == "console.error" || kind == "crashdiag" {
             DebugLog.logError(logLine)
-            errorCount += 1
-            if firstErrorLine == nil { firstErrorLine = logLine }
+            if kind != "crashdiag" {
+                errorCount += 1
+                if firstErrorLine == nil { firstErrorLine = logLine }
+            }
         }
         if forwarded >= GameConsole.maxMessagesPerSession {
             if !capLogged {

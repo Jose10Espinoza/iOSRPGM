@@ -58,6 +58,22 @@ enum GameImageCache {
       // Cache stats for the heap poll (and the sweep log):
       // { items, pixels, reserved } — or null when the engine
       // has no image cache yet. Reads only, never mutates.
+      // Build 51 — what `pixels` actually is, verified: the sum
+      // of bitmap.width*height over EVERY item in
+      // `_imageCache._items` — one entry per unique file+hue,
+      // reserved or not (an unloaded bitmap is 0x0, so it adds
+      // nothing). It is NOMINAL decoded size, not RAM: the
+      // browser decodes images lazily and can purge decoded
+      // data, and MV's own 10M-pixel cache limit exempts
+      // reserved bitmaps — which is why the sum can read
+      // 4,278,391,044 (≈17 GB nominal at 4 bytes/px) on a phone
+      // that holds far less, while the process keeps running.
+      // The 2026-12-08 reading that prompted this note is
+      // therefore not a measurement error and not 17 GB of live
+      // memory — it is 3,453 cached bitmaps' nominal size. The
+      // display label is `nominalPx` so the OOM diagnostics are
+      // never read as memory; the JSON field stays `pixels` (the
+      // Swift heap poll reads it by that name).
       window.__iosrpgmCacheStats = function () {
         try {
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
@@ -106,7 +122,7 @@ enum GameImageCache {
           var s = window.__iosrpgmCacheStats();
           if (!s) return 'cache=?';
           var o = JSON.parse(s);
-          return 'cache items=' + o.items + ' pixels=' + o.pixels + ' reserved=' + o.reserved;
+          return 'cache items=' + o.items + ' nominalPx=' + o.pixels + ' reserved=' + o.reserved;
         } catch (e) { return 'cache=?'; }
       }
 

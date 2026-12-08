@@ -80,6 +80,81 @@ import Foundation
 /// 150 in build 35 partly for this: the file-lines diagnostic
 /// alone is ~24 messages, and the crash-context block must
 /// never be dropped by the cap.
+///
+/// Build 51 — REVISED per Claude (2026-12-08 15:47 PST,
+/// file workspace/user/files/Claude_load_walk_crash_for_Muse.md):
+/// the crash is NOT the Drill global-save file. It is a
+/// save-compatibility bug in Drill_EventMutiSwitch, read from
+/// the plugin source itself: line 210 does
+/// `this._drill_EMS.keys = {}` inside
+/// `Game_Event.prototype.drill_EMS_setupMutiSwitch`, and
+/// `_drill_EMS` (with `keys` and `locks`) is created in exactly
+/// one place — `Game_Character.prototype.initialize` — which
+/// JsonEx NEVER calls when restoring a save. A saved Game_Event
+/// serialised before the plugin existed has no `_drill_EMS`, so
+/// the first `setupPage` after load (when EventAutoTrigger flips
+/// a self-switch in a proximity zone) throws
+/// `TypeError: undefined is not an object (evaluating
+/// 'this._drill_EMS.keys=')`. The fix is the small in-memory
+/// guard below (backfill `{ keys: {}, locks: {} }` if missing,
+/// then call the original); game files untouched. The earlier
+/// global-save theory is dropped: COGS reads localStorage via
+/// `drill_COGS_loadFromWebStorage`, a missing value returns
+/// `""` and the caller returns `null`, not a throw.
+/// (1) The error MESSAGE: a poll-installed wrap on
+/// `SceneManager.catchException` posts `e.name + ': ' +
+/// e.message` plus the stack as ONE kind 'error' message (so
+/// the message is the ring's first line — JavaScriptCore's
+/// stack is frames only, no name/message line, which is why
+/// the build 50 ring's first line was a stack frame), then
+/// fires the on-error diagnostics below, then calls the
+/// original — the red error screen still appears exactly as
+/// before. The wrapper records the stack in
+/// `window.__iosrpgmCaughtStack` so the GameConsole
+/// console.error wrapper can skip the duplicate post MV's
+/// original makes a moment later (two ~60-line copies would
+/// evict the message from the 100-line ring).
+/// (2) The plugin-lines diagnostic did NOT survive in the build
+/// 50 log: it fires once at document start and the 2000-line
+/// main-log cap evicted it before Jose sent the log (the log
+/// starts mid-session). It now ALSO fires on every caught error
+/// (and every uncaught error via the GameConsole window.onerror
+/// hook, which calls the exposed
+/// `window.__iosrpgmFetchCrashLines`), parsing the stack's
+/// frames and fetching the exact lines around each one, posted
+/// as kind 'crashdiag' — which the Swift handler writes to the
+/// error ring (build 51), so the lines survive the session. A
+/// repeating identical stack is skipped in JS so the fetch
+/// never runs every frame.
+/// (3) The guard + setupPage wrapper (this build's fix): after
+/// plugins load, `drill_EMS_setupMutiSwitch` is wrapped to
+/// backfill `_drill_EMS` when a loaded event lacks it, and
+/// `Game_Event.prototype.setupPage` is wrapped outermost — on
+/// error it logs event id, map id, page index, `typeof
+/// this._drill_EMS` and the `_drill_EMS*` keys, then rethrows.
+/// No generic backfill (Claude's option B) is built: only if
+/// the guard exposes a second crash.
+/// (4) Load diagnostics: `DataManager.loadGame` is wrapped to
+/// log slot id + header on every Load, and the first
+/// `Game_Map.setup` after a load logs the count of
+/// `$gameMap.events()` with no `_drill_EMS` plus the total —
+/// the on-device check of the old-save theory (imported save:
+/// nonzero; fresh in-app save: zero). The flag is cleared by
+/// a New Game or a return to the title, so a stale load can
+/// never mislabel a later map.
+/// (5) Drill key-shape check — SEPARATE from the crash, not
+/// its fix: stock MV `webStorageKey("RPG drill_global")`
+/// produces `RPG FileRPG drill_global` (the `'RPG File' +
+/// savefileId` branch), which is exactly the key the game
+/// itself wrote into Profile 1 — so the app's preload sync
+/// (which writes profile keys verbatim to localStorage) DOES
+/// write the key Drill reads. The drill-state log below
+/// confirms it on device: every /drill/i localStorage key
+/// with its byte size, whether it decompresses as
+/// LZString-Base64 JSON and whether it parses as plain JSON,
+/// plus an explicit line when the expected key
+/// `RPG FileRPG drill_global` is absent. Runs at document
+/// start (once LZString exists) and on every caught error.
 enum GameCrashDiagnostics {
     /// Injected at document start, after the boot diagnostics.
     /// It waits for DataManager to exist before wrapping, so it
@@ -88,10 +163,11 @@ enum GameCrashDiagnostics {
     /// up — the save-sync preload loaded from it).
     static let script = """
     (function () {
-      function send(msg) {
+      function send(msg) { sendKind('crash', msg); }
+      function sendKind(kind, msg) {
         try {
           window.webkit.messageHandlers.rpgConsole.postMessage({
-            kind: 'crash', message: String(msg), source: '', line: 0
+            kind: kind, message: String(msg), source: '', line: 0
           });
         } catch (e) {}
       }
@@ -157,7 +233,7 @@ enum GameCrashDiagnostics {
         return '?';
       }
 
-      function logFile(name, text, ranges, marks) {
+      function logFile(name, text, ranges, marks, sendFn) {
         try {
           var lines = String(text).split('\\n');
           for (var r = 0; r < ranges.length; r++) {
@@ -169,7 +245,7 @@ enum GameCrashDiagnostics {
                 if (ml >= a && ml <= b) head += ' (L' + ml + ' in ' + enclosingFn(lines, ml - 1) + ')';
               }
             }
-            send(head + ':');
+            sendFn(head + ':');
             for (var s = a; s <= b; s += 6) {
               var e = Math.min(s + 5, b);
               var parts = [];
@@ -177,7 +253,7 @@ enum GameCrashDiagnostics {
                 var t = (ln - 1 < lines.length) ? lines[ln - 1] : '';
                 parts.push(ln + ': ' + trunc(t));
               }
-              send('crash file ' + name + ' L' + s + '-' + e + ': ' + parts.join(' | '));
+              sendFn('crash file ' + name + ' L' + s + '-' + e + ': ' + parts.join(' | '));
             }
           }
         } catch (e) {}
@@ -211,7 +287,7 @@ enum GameCrashDiagnostics {
                 return;
               }
               resp.text().then(function (text) {
-                logFile(f.url, text, f.ranges, f.marks);
+                logFile(f.url, text, f.ranges, f.marks, send);
                 fetchNext(i + 1, failed);
               });
             }).catch(function (err) {
@@ -224,6 +300,404 @@ enum GameCrashDiagnostics {
           }
         })(0, false);
       }
+
+      // ---------- on-error file lines (build 51) ----------
+      // Why: the build 50 log proved the document-start file-lines
+      // diagnostic can be evicted from the 2000-line main log before
+      // Jose sends it (the build 50 log starts mid-session), and the
+      // error MESSAGE was still missing — MV's catchException calls
+      // console.error(e.stack), and JavaScriptCore's stack is frames
+      // only, no name/message line. So on every (distinct) caught
+      // exception this parses the stack, fetches the exact lines
+      // around each frame from the running game, and posts them as
+      // kind 'crashdiag' — which the Swift handler also writes to
+      // the error ring (build 51), so they survive the session.
+      // Fires on EVERY error, not once per session: the
+      // sessionStorage done-flag gates only the document-start
+      // fetch above. A repeating identical stack is skipped in JS
+      // (the Swift dedupe would suppress the re-posts anyway, but
+      // the fetch itself must not run every frame).
+      var lastErrorStackForDiag = null;
+      function parseStackFrames(stack) {
+        var frames = [];
+        try {
+          var re = /(js\/[^\\s:'"]+\\.js):(\\d+):(\\d+)/g;
+          var m, seen = {};
+          while ((m = re.exec(String(stack || ''))) !== null) {
+            var key = m[1] + ':' + m[2];
+            if (seen[key]) continue;
+            seen[key] = true;
+            frames.push({ url: m[1], line: parseInt(m[2], 10) });
+            if (frames.length >= 12) break;
+          }
+        } catch (e) {}
+        return frames;
+      }
+      function fetchCrashLinesForStack(stack) {
+        try {
+          if (!stack || stack === lastErrorStackForDiag) return;
+          lastErrorStackForDiag = stack;
+          var frames = parseStackFrames(stack);
+          if (frames.length === 0) {
+            sendKind('crashdiag', 'crash lines: no js frames parsed from stack');
+            return;
+          }
+          // Group frames by file (first-appearance order, max 4
+          // files); merge each file's frame lines into ±8 ranges.
+          var byFile = [], byUrl = {};
+          for (var i = 0; i < frames.length; i++) {
+            var f = frames[i];
+            if (!byUrl[f.url]) { byUrl[f.url] = { url: f.url, lines: [] }; byFile.push(byUrl[f.url]); }
+            byUrl[f.url].lines.push(f.line);
+          }
+          if (byFile.length > 4) byFile = byFile.slice(0, 4);
+          var sendDiag = function (msg) { sendKind('crashdiag', msg); };
+          (function fetchNextFile(fi) {
+            if (fi >= byFile.length) return;
+            var entry = byFile[fi];
+            var ranges = [], marks = entry.lines.slice();
+            var sorted = entry.lines.slice().sort(function (a, b) { return a - b; });
+            for (var j = 0; j < sorted.length; j++) {
+              var a = Math.max(1, sorted[j] - 8), b = sorted[j] + 8;
+              if (ranges.length && a <= ranges[ranges.length - 1][1] + 1) {
+                ranges[ranges.length - 1][1] = Math.max(ranges[ranges.length - 1][1], b);
+              } else {
+                ranges.push([a, b]);
+              }
+            }
+            try {
+              fetch(entry.url).then(function (resp) {
+                if (!resp || !resp.ok) {
+                  sendDiag('crash file ' + entry.url + ': fetch failed (HTTP ' + (resp ? resp.status : '?') + ')');
+                  fetchNextFile(fi + 1);
+                  return;
+                }
+                resp.text().then(function (text) {
+                  logFile(entry.url, text, ranges, marks, sendDiag);
+                  fetchNextFile(fi + 1);
+                });
+              }).catch(function (err) {
+                sendDiag('crash file ' + entry.url + ': fetch failed (' + (err && err.message ? err.message : String(err)) + ')');
+                fetchNextFile(fi + 1);
+              });
+            } catch (e) {
+              sendDiag('crash file ' + entry.url + ': fetch threw (' + String(e) + ')');
+              fetchNextFile(fi + 1);
+            }
+          })(0);
+        } catch (e) {}
+      }
+
+      // ---------- Drill global-save state (build 51) ----------
+      // Why: the prime suspect for the load+walk error is Drill's
+      // global-save data missing or unreadable in web mode
+      // (Drill_CoreOfGlobalSave ON, save/drill_global.rpgsave,
+      // poll 10). The preload sync writes the profile's drill keys
+      // into localStorage and the exit export writes them back, so
+      // they SHOULD round-trip — but the next log must prove what
+      // Drill actually sees when it throws, not assume it. This
+      // logs every localStorage key matching /drill/i with its byte
+      // size, whether it decompresses as LZString-Base64 JSON
+      // (what the engine's StorageManager produces) and whether it
+      // parses as plain JSON (what a direct JSON.parse reader
+      // expects) — the two encodings are mutually exclusive, and
+      // which one Drill reads decides whether the sync's
+      // plain-JSON -> Base64 normalisation helps or breaks it.
+      // No drill keys at all is itself the answer (data missing).
+      // Runs at document start (once LZString exists) and again on
+      // every caught error, as kind 'crashdiag' so it lands in the
+      // error ring next to the throw.
+      function logDrillState(kind) {
+        try {
+          var keys = [];
+          try {
+            for (var i = 0; i < window.localStorage.length; i++) {
+              var k = window.localStorage.key(i);
+              if (k && /drill/i.test(k)) keys.push(k);
+            }
+          } catch (e) {
+            sendKind(kind, 'crash drill: localStorage unreadable (' + String(e) + ')');
+            return;
+          }
+          // Separate key-shape check (build 51, revised brief):
+          // Drill reads webStorageKey("RPG drill_global") =
+          // "RPG FileRPG drill_global" — the key the game itself
+          // wrote into Profile 1, and the key the preload sync
+          // writes verbatim from the profile file. If it is
+          // absent here, Drill's global data silently never loads.
+          try {
+            if (window.localStorage.getItem('RPG FileRPG drill_global') == null) {
+              sendKind(kind, 'crash drill: expected key "RPG FileRPG drill_global" NOT in localStorage (Drill reads webStorageKey("RPG drill_global"))');
+            }
+          } catch (e) {}
+          if (keys.length === 0) {
+            sendKind(kind, 'crash drill: no drill keys in localStorage (Drill global data MISSING in this session)');
+            return;
+          }
+          var hasLZ = false;
+          try { hasLZ = !!(window.LZString && typeof LZString.decompressFromBase64 === 'function'); } catch (e) {}
+          for (var j = 0; j < keys.length; j++) {
+            var key = keys[j];
+            var raw = '';
+            try { raw = String(window.localStorage.getItem(key) || ''); } catch (e) {}
+            var lz = hasLZ ? '?' : 'no-LZString';
+            if (hasLZ) {
+              try {
+                var dec = LZString.decompressFromBase64(raw);
+                if (dec == null) lz = 'null';
+                else if (dec.charAt(0) === '{' || dec.charAt(0) === '[') lz = 'json';
+                else lz = 'non-json';
+              } catch (e) { lz = 'throw'; }
+            }
+            var js = '?';
+            try { JSON.parse(raw); js = 'json'; } catch (e) { js = 'not-json'; }
+            var head = raw.replace(/[\\r\\n]+/g, ' ').slice(0, 60);
+            sendKind(kind, 'crash drill: key="' + key + '" bytes=' + raw.length +
+              ' lzstring=' + lz + ' jsonparse=' + js + ' head="' + head + '"');
+          }
+        } catch (e) {}
+      }
+      // Document-start call: the engine's lz-string.js loads after
+      // this document-start script, so poll for LZString (bounded
+      // 10 s) before logging — otherwise every value reports
+      // no-LZString and the verdict is unreadable.
+      (function () {
+        var tries = 0;
+        var t = setInterval(function () {
+          tries++;
+          try {
+            if ((window.LZString && typeof LZString.decompressFromBase64 === 'function') || tries >= 100) {
+              clearInterval(t);
+              logDrillState('crash');
+            }
+          } catch (e) { clearInterval(t); }
+        }, 100);
+      })();
+
+      // ---------- SceneManager.catchException wrap (build 51) ----------
+      // Why: MV's catchException calls console.error(e.stack) — and
+      // JavaScriptCore's stack is frames only, no name/message line
+      // — so the build 50 error ring's first line was a stack frame
+      // and the message is still unknown. This wraps catchException
+      // (poll-installed, guarded against double-wrap) and posts
+      // e.name + ': ' + e.message plus the stack as ONE kind
+      // 'error' message, so the message is the ring's first line;
+      // then it fires the on-error file-lines fetch and the Drill
+      // state log, and calls the original — the red error screen
+      // still appears exactly as before. The wrapper also records
+      // the stack in window.__iosrpgmCaughtStack so the
+      // GameConsole console.error wrapper can skip the duplicate
+      // post MV's original makes a moment later (without the skip
+      // the ring would hold two ~60-line copies and the message
+      // line would be evicted — the ring keeps the last 100).
+      var catchTries = 0;
+      var catchTimer = setInterval(function () {
+        catchTries++;
+        try {
+          if (typeof window.SceneManager !== 'undefined' && SceneManager &&
+              typeof SceneManager.catchException === 'function') {
+            clearInterval(catchTimer);
+            if (!SceneManager.catchException.__iosrpgmWrapped) {
+              var origCatch = SceneManager.catchException;
+              var wrappedCatch = function (e) {
+                try {
+                  var name = (e && e.name) ? String(e.name) : 'Error';
+                  var msg = (e && e.message) ? String(e.message) : String(e);
+                  var stack = (e && e.stack) ? String(e.stack) : '';
+                  try { window.__iosrpgmCaughtStack = stack; } catch (e2) {}
+                  try {
+                    window.webkit.messageHandlers.rpgConsole.postMessage({
+                      kind: 'error',
+                      message: name + ': ' + msg + (stack ? '\\n' + stack : ''),
+                      source: '', line: 0
+                    });
+                  } catch (e2) {}
+                  try { fetchCrashLinesForStack(stack); } catch (e2) {}
+                  try { logDrillState('crashdiag'); } catch (e2) {}
+                } catch (e2) {}
+                return origCatch.apply(this, arguments);
+              };
+              wrappedCatch.__iosrpgmWrapped = true;
+              SceneManager.catchException = wrappedCatch;
+              send('crash wrap installed: SceneManager.catchException (name+message first, then on-error lines + drill state)');
+            }
+          } else if (catchTries >= 300) {
+            clearInterval(catchTimer);
+            send('crash wrap: SceneManager.catchException never appeared after 30s — no message wrap installed');
+          }
+        } catch (e) { clearInterval(catchTimer); }
+      }, 100);
+
+      // ---------- Drill _drill_EMS guard + setupPage wrapper (build 51, revised brief) ----------
+      // Root cause (Claude, from the plugin source): line 210 does
+      // `this._drill_EMS.keys = {}` inside
+      // `Game_Event.prototype.drill_EMS_setupMutiSwitch`, and
+      // `_drill_EMS` is created in exactly one place —
+      // `Game_Character.prototype.initialize` — which JsonEx never
+      // calls when restoring a save. A saved Game_Event serialised
+      // before the plugin existed has no `_drill_EMS`, so the first
+      // setupPage after load throws. The guard backfills
+      // `{ keys: {}, locks: {} }` when missing, then calls the
+      // original (which rebuilds `keys` itself; `locks` starts
+      // empty, so the worst case is multi-switch locks resetting
+      // on old saves). Installed only once Drill's own function
+      // exists — polling for it also guarantees the setupPage
+      // wrapper below lands OUTERMOST (after Drill's own wrapper),
+      // so its catch sees the throw. Never touches game files or
+      // saved state: an event that already has `_drill_EMS` is
+      // passed through untouched.
+      var drillGuardTries = 0;
+      var drillGuardTimer = setInterval(function () {
+        drillGuardTries++;
+        try {
+          if (typeof window.Game_Event !== 'undefined' && Game_Event && Game_Event.prototype &&
+              typeof Game_Event.prototype.drill_EMS_setupMutiSwitch === 'function') {
+            clearInterval(drillGuardTimer);
+            if (!Game_Event.prototype.drill_EMS_setupMutiSwitch.__iosrpgmGuarded) {
+              var origSetupMuti = Game_Event.prototype.drill_EMS_setupMutiSwitch;
+              var guardedSetupMuti = function () {
+                try {
+                  if (!this._drill_EMS) this._drill_EMS = { keys: {}, locks: {} };
+                } catch (e2) {}
+                return origSetupMuti.apply(this, arguments);
+              };
+              guardedSetupMuti.__iosrpgmGuarded = true;
+              Game_Event.prototype.drill_EMS_setupMutiSwitch = guardedSetupMuti;
+              send('crash guard installed: drill_EMS_setupMutiSwitch backfills _drill_EMS {keys, locks} when a loaded event lacks it');
+            }
+            if (typeof Game_Event.prototype.setupPage === 'function' &&
+                !Game_Event.prototype.setupPage.__iosrpgmWrapped) {
+              var origSetupPage = Game_Event.prototype.setupPage;
+              var wrappedSetupPage = function () {
+                try {
+                  return origSetupPage.apply(this, arguments);
+                } catch (e) {
+                  try {
+                    var emsKeys = [];
+                    try { for (var k in this) { if (k.indexOf('_drill_EMS') === 0) emsKeys.push(k); } } catch (e2) {}
+                    var mapId = '?';
+                    try { mapId = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap.mapId() : '?'; } catch (e2) {}
+                    var pageIdx = '?', properIdx = '?';
+                    try { pageIdx = (typeof this._pageIndex !== 'undefined') ? this._pageIndex : '?'; } catch (e2) {}
+                    try { properIdx = (typeof this.findProperPageIndex === 'function') ? this.findProperPageIndex() : '?'; } catch (e2) {}
+                    sendKind('crashdiag', 'crash setupPage: eventId=' + this._eventId + ' mapId=' + mapId +
+                      ' pageIndex=' + pageIdx + ' properPageIndex=' + properIdx +
+                      ' typeof _drill_EMS=' + (typeof this._drill_EMS) +
+                      ' _drill_EMS keys=[' + emsKeys.join(',') + ']');
+                  } catch (e2) {}
+                  throw e;
+                }
+              };
+              wrappedSetupPage.__iosrpgmWrapped = true;
+              Game_Event.prototype.setupPage = wrappedSetupPage;
+              send('crash wrap installed: Game_Event.setupPage (logs event/map/page + _drill_EMS state on error, then rethrows)');
+            }
+          } else if (drillGuardTries >= 300) {
+            clearInterval(drillGuardTimer);
+            send('crash guard: drill_EMS_setupMutiSwitch never appeared after 30s — no Drill guard installed (game has no Drill_EventMutiSwitch?)');
+          }
+        } catch (e) { clearInterval(drillGuardTimer); }
+      }, 100);
+
+      // ---------- load + _drill_EMS count diagnostics (build 51, revised brief) ----------
+      // The old-save theory needs an on-device check: on every Load,
+      // log the slot id + header; at the first Game_Map.setup after
+      // a load, log how many $gameMap.events() lack _drill_EMS and
+      // the total (imported save: nonzero; fresh in-app save: zero).
+      // The flag is set by the loadGame wrap and consumed by the
+      // setup wrap; a New Game or a return to the title clears it,
+      // so a stale load can never mislabel a later map.
+      var lastLoadSlot = null;
+      function clearLoadFlag() { lastLoadSlot = null; }
+      var loadDiagTries = 0;
+      var loadDiagTimer = setInterval(function () {
+        loadDiagTries++;
+        try {
+          if (typeof window.DataManager !== 'undefined' && DataManager &&
+              typeof DataManager.loadGame === 'function' &&
+              typeof DataManager.setupNewGame === 'function' &&
+              typeof window.Game_Map !== 'undefined' && Game_Map && Game_Map.prototype &&
+              typeof Game_Map.prototype.setup === 'function' &&
+              typeof window.Scene_Title !== 'undefined' && Scene_Title && Scene_Title.prototype &&
+              typeof Scene_Title.prototype.start === 'function') {
+            clearInterval(loadDiagTimer);
+            if (!DataManager.loadGame.__iosrpgmWrapped) {
+              var origLoadGame = DataManager.loadGame;
+              var wrappedLoadGame = function (savefileId) {
+                try {
+                  var header = null;
+                  try {
+                    var gi = DataManager._globalInfo || null;
+                    if (gi && gi[savefileId]) header = gi[savefileId];
+                  } catch (e2) {}
+                  var hText = '(none)';
+                  try { hText = header ? JSON.stringify(header).slice(0, 200) : '(none)'; } catch (e2) {}
+                  send('crash load: slot=' + savefileId + ' header=' + hText);
+                  lastLoadSlot = savefileId;
+                } catch (e2) {}
+                return origLoadGame.apply(this, arguments);
+              };
+              wrappedLoadGame.__iosrpgmWrapped = true;
+              DataManager.loadGame = wrappedLoadGame;
+            }
+            if (!DataManager.setupNewGame.__iosrpgmWrapped) {
+              var origNewGame = DataManager.setupNewGame;
+              var wrappedNewGame = function () {
+                try { clearLoadFlag(); } catch (e2) {}
+                return origNewGame.apply(this, arguments);
+              };
+              wrappedNewGame.__iosrpgmWrapped = true;
+              DataManager.setupNewGame = wrappedNewGame;
+            }
+            if (!Game_Map.prototype.setup.__iosrpgmWrapped) {
+              var origMapSetup = Game_Map.prototype.setup;
+              var wrappedMapSetup = function () {
+                var r = origMapSetup.apply(this, arguments);
+                try {
+                  if (lastLoadSlot !== null && lastLoadSlot !== undefined) {
+                    var slot = lastLoadSlot;
+                    lastLoadSlot = null;
+                    var total = 0, missing = 0, ok = true;
+                    try {
+                      var evs = (typeof this.events === 'function') ? this.events() : null;
+                      if (evs) {
+                        total = evs.length;
+                        for (var i = 0; i < evs.length; i++) {
+                          if (!evs[i] || !evs[i]._drill_EMS) missing++;
+                        }
+                      } else { ok = false; }
+                    } catch (e2) { ok = false; }
+                    send('crash load: slot=' + slot + ' map setup: _drill_EMS missing=' + missing + '/' + total +
+                      (ok ? '' : ' (events unreadable)') + ' — imported save should show nonzero, fresh in-app save zero');
+                  }
+                } catch (e2) {}
+                return r;
+              };
+              wrappedMapSetup.__iosrpgmWrapped = true;
+              Game_Map.prototype.setup = wrappedMapSetup;
+            }
+            if (!Scene_Title.prototype.start.__iosrpgmWrapped) {
+              var origTitleStart = Scene_Title.prototype.start;
+              var wrappedTitleStart = function () {
+                try { clearLoadFlag(); } catch (e2) {}
+                return origTitleStart.apply(this, arguments);
+              };
+              wrappedTitleStart.__iosrpgmWrapped = true;
+              Scene_Title.prototype.start = wrappedTitleStart;
+            }
+            send('crash wrap installed: loadGame + Game_Map.setup _drill_EMS count + New Game/title flag clear');
+          } else if (loadDiagTries >= 300) {
+            clearInterval(loadDiagTimer);
+            send('crash wrap: DataManager.loadGame / Game_Map.setup never appeared after 30s — no load diagnostics installed');
+          }
+        } catch (e) { clearInterval(loadDiagTimer); }
+      }, 100);
+
+      // Expose the on-error diagnostics for the GameConsole
+      // window.onerror hook (uncaught errors never reach
+      // SceneManager.catchException): guarded, never throws.
+      try { window.__iosrpgmFetchCrashLines = fetchCrashLinesForStack; } catch (e) {}
+      try { window.__iosrpgmLogDrillState = logDrillState; } catch (e) {}
 
       // ---------- log-and-rethrow wraps ----------
       var DATA_NAMES = ['Actors', 'Classes', 'Skills', 'Items', 'Weapons', 'Armors',

@@ -64,10 +64,13 @@ enum GameMemoryDiagnostics {
     /// script now prefers `window.__iosrpgmCacheStats()`
     /// (installed by GameImageCache), then reads
     /// `_imageCache._items` directly, then the old `_cache`
-    /// shape. Cache pixels (sum of bitmap width*height) is the
-    /// number that proves whether the build 40 sweeper bounds
-    /// the growth. It never writes, clears, deletes, or calls
-    /// any mutating method on any game object, and never touches
+    /// shape. Cache pixels (sum of bitmap width*height — see
+    /// GameImageCache for what it is: NOMINAL decoded size,
+    /// not RAM, relabelled `cacheNominalPx` in the log lines
+    /// in build 51 after a 4.28B reading) is the number that
+    /// proves whether the build 40 sweeper bounds the growth.
+    /// It never writes, clears, deletes, or calls any mutating
+    /// method on any game object, and never touches
     /// localStorage or any save data. Returns a JSON string so
     /// the Swift side can parse it without bridging numbers
     /// through evaluateJavaScript's result type.
@@ -187,7 +190,7 @@ enum GameMemoryDiagnostics {
         var parts: [String] = []
         if let images = reading.images { parts.append("document.images=\(images)") }
         if let cache = reading.imageCache { parts.append("imageCache=\(cache)") }
-        if let pixels = reading.cachePixels { parts.append("cachePixels=\(pixels)") }
+        if let pixels = reading.cachePixels { parts.append("cacheNominalPx=\(pixels)") }
         if let reserved = reading.cacheReserved { parts.append("cacheReserved=\(reserved)") }
         return parts.isEmpty ? "no heap data" : parts.joined(separator: " ") + " (performance.memory unavailable)"
     }
