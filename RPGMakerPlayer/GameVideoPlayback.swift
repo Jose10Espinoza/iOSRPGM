@@ -70,6 +70,14 @@ import Foundation
 /// which Swift calls at player exit — one line at the END of
 /// the file (src kind, readyState, seconds played, error,
 /// whether the .mp4 was served) that cannot be evicted.
+///
+/// Build 35: the _onTouchEnd guard (MV blindly plays the empty
+/// Graphics._video on first touch) and the movie-request hooks
+/// (playVideo / videoFileExt / canPlayVideoType /
+/// getVideoFileExt / setVideoPictureName) — see the section at
+/// the end of `script`. The title movie has never been attempted
+/// by the game in any logged session, so the hooks exist to
+/// NAME the trigger when it finally fires.
 enum GameVideoPlayback {
     /// Freeze the obsolete inline-video polyfill as a no-op.
     /// Injected FIRST (before GameConsole), at document start:
@@ -369,6 +377,201 @@ enum GameVideoPlayback {
           return p;
         };
       } catch (e) {}
+
+      // ---- movie-request hooks (build 35) ----
+      // Evidence from Jose's 2026-12-08 log: the ONLY play ever
+      // seen was MV's Graphics._onTouchEnd blindly playing the
+      // EMPTY Graphics._video on first touch (src=(no src),
+      // readyState=0, AbortError) — Jose tapped during boot and
+      // MV plays the video element whether or not a movie was
+      // ever requested. Across ALL logs, no `video src set` line
+      // has EVER appeared: the title movie has never been
+      // attempted by the game in any logged session. There is
+      // also NO title-video plugin in the game (278 plugins, 202
+      // on); the only movie plugin is MoviePicture (triacontane,
+      // ON), which plays movies as PICTURES via plugin commands
+      // in map events, not at the title. MV's own Play Movie
+      // (command 261) picks '.mp4' on mobile already, and
+      // MoviePicture asks for the .mp4 on iOS too (webm probes
+      // false) — so IF an event ever plays the movie, the .mp4
+      // sibling (which exists) is what gets asked for. The
+      // trigger is still unknown: most likely an event on a path
+      // Jose hasn't taken in a logged session (e.g. New Game
+      // intro), not the title screen itself.
+      //
+      // Two changes, both exception-safe and behaviour-preserving:
+      // 1. _onTouchEnd guard: MV plays Graphics._video on first
+      //    touch when !_videoUnlocked, with no src check. The
+      //    guard only plays when the video actually has a src;
+      //    otherwise it sets _videoUnlocked = true WITHOUT
+      //    playing (the unlock is what the tap was for) and logs
+      //    once per session. Real videos keep the original
+      //    unlock behaviour.
+      // 2. Movie-request hooks: wrap only if the function exists,
+      //    and log the exact requested name + caller, so the log
+      //    NAMES the trigger when it finally fires. The existing
+      //    .webm -> .mp4 rewrite at src-set/fetch/XHR already
+      //    covers any .webm request — these hooks do not
+      //    duplicate it. Installed by a 100 ms poll (up to 30 s):
+      //    the script runs at document start, before the engine
+      //    objects exist. Game_Screen is wrapped at the prototype
+      //    when the plugin defined it there, so a new $gameScreen
+      //    (New Game / load) keeps the hook; the instance is the
+      //    fallback when it only exists there.
+      var touchSkipLogged = false;
+      function stackFrames(max) {
+        var frames = [];
+        try {
+          var st = new Error().stack || '';
+          var lines = st.split('\\n');
+          for (var i = 0; i < lines.length && frames.length < max; i++) {
+            var m = lines[i].match(/([A-Za-z0-9_$-]+\\.js):(\\d+)/);
+            if (m) frames.push(m[1] + ':' + m[2]);
+          }
+        } catch (e) {}
+        return frames;
+      }
+      var hookTries = 0;
+      var hookTimer = setInterval(function () {
+        hookTries++;
+        try {
+          if (typeof window.Graphics !== 'undefined' && Graphics) {
+            if (typeof Graphics._onTouchEnd === 'function' && !Graphics._onTouchEnd.__iosrpgmWrapped) {
+              var origTouchEnd = Graphics._onTouchEnd;
+              Graphics._onTouchEnd = function () {
+                try {
+                  var v = Graphics._video;
+                  var src = '';
+                  try { src = (v && (v.currentSrc || v.src)) || ''; } catch (e) {}
+                  if (src) return origTouchEnd.apply(this, arguments);
+                  try { Graphics._videoUnlocked = true; } catch (e) {}
+                  if (!touchSkipLogged) {
+                    touchSkipLogged = true;
+                    send('video touch unlock skipped: no src');
+                  }
+                  return;
+                } catch (e) {
+                  try { return origTouchEnd.apply(this, arguments); } catch (e2) {}
+                }
+              };
+              Graphics._onTouchEnd.__iosrpgmWrapped = true;
+            }
+            if (typeof Graphics.playVideo === 'function' && !Graphics.playVideo.__iosrpgmWrapped) {
+              var origPlayVideo = Graphics.playVideo;
+              Graphics.playVideo = function (src) {
+                try {
+                  var fr = stackFrames(6);
+                  send('video playVideo: src=' + shortSrc(src) + ' from ' + (fr.length ? fr.join(' <- ') : '?'));
+                } catch (e) {}
+                return origPlayVideo.apply(this, arguments);
+              };
+              Graphics.playVideo.__iosrpgmWrapped = true;
+            }
+            if (typeof Graphics.canPlayVideoType === 'function' && !Graphics.canPlayVideoType.__iosrpgmWrapped) {
+              var origCanPlay = Graphics.canPlayVideoType;
+              var canPlaySeen = {};
+              Graphics.canPlayVideoType = function (type) {
+                var r = origCanPlay.apply(this, arguments);
+                try {
+                  if (!canPlaySeen[type]) {
+                    canPlaySeen[type] = true;
+                    send('video canPlayVideoType: ' + type + ' -> ' + r);
+                  }
+                } catch (e) {}
+                return r;
+              };
+              Graphics.canPlayVideoType.__iosrpgmWrapped = true;
+            }
+          }
+          if (typeof window.Game_Interpreter !== 'undefined' && Game_Interpreter.prototype &&
+              typeof Game_Interpreter.prototype.videoFileExt === 'function' &&
+              !Game_Interpreter.prototype.videoFileExt.__iosrpgmWrapped) {
+            var origVFE = Game_Interpreter.prototype.videoFileExt;
+            Game_Interpreter.prototype.videoFileExt = function () {
+              var r = origVFE.apply(this, arguments);
+              try {
+                var webm = '?';
+                try { webm = String(Graphics.canPlayVideoType('video/webm')); } catch (e) {}
+                var mob = '?';
+                try { mob = String(Utils.isMobileDevice()); } catch (e) {}
+                send('video videoFileExt: -> ' + r + ' canPlay webm=' + webm + ' isMobileDevice=' + mob);
+              } catch (e) {}
+              return r;
+            };
+            Game_Interpreter.prototype.videoFileExt.__iosrpgmWrapped = true;
+          }
+          if (typeof window.ImageManager !== 'undefined' && ImageManager &&
+              typeof ImageManager.getVideoFileExt === 'function' &&
+              !ImageManager.getVideoFileExt.__iosrpgmWrapped) {
+            var origIVFE = ImageManager.getVideoFileExt;
+            ImageManager.getVideoFileExt = function () {
+              var r = origIVFE.apply(this, arguments);
+              try { send('video ImageManager.getVideoFileExt: -> ' + r); } catch (e) {}
+              return r;
+            };
+            ImageManager.getVideoFileExt.__iosrpgmWrapped = true;
+          }
+          // $gameScreen.setVideoPictureName (MoviePicture): the
+          // prototype when the plugin defined it there (survives
+          // a new $gameScreen), else the live instance.
+          if (typeof window.Game_Screen !== 'undefined' && Game_Screen.prototype &&
+              typeof Game_Screen.prototype.setVideoPictureName === 'function' &&
+              !Game_Screen.prototype.setVideoPictureName.__iosrpgmWrapped) {
+            var origSVPNp = Game_Screen.prototype.setVideoPictureName;
+            Game_Screen.prototype.setVideoPictureName = function (name) {
+              try { send('video setVideoPictureName: ' + String(name)); } catch (e) {}
+              return origSVPNp.apply(this, arguments);
+            };
+            Game_Screen.prototype.setVideoPictureName.__iosrpgmWrapped = true;
+          } else if (typeof window.$gameScreen !== 'undefined' && $gameScreen &&
+              typeof $gameScreen.setVideoPictureName === 'function' &&
+              !$gameScreen.setVideoPictureName.__iosrpgmWrapped) {
+            var origSVPN = $gameScreen.setVideoPictureName;
+            $gameScreen.setVideoPictureName = function (name) {
+              try { send('video setVideoPictureName: ' + String(name)); } catch (e) {}
+              return origSVPN.apply(this, arguments);
+            };
+            $gameScreen.setVideoPictureName.__iosrpgmWrapped = true;
+          }
+          // Completion: a hook counts as done when its target
+          // object exists and the function is either wrapped or
+          // genuinely absent (some engines lack one). A target
+          // object that hasn't loaded yet is NOT done — the poll
+          // must keep waiting for it, or the wrap would never
+          // land. $gameScreen may never exist (no New Game /
+          // load yet) — that is not a failure, and the prototype
+          // path above covers the plugin case, so svpn never
+          // blocks completion.
+          var allDone = true;
+          var missing = [];
+          if (typeof window.Graphics === 'undefined' || !Graphics) {
+            allDone = false; missing.push('Graphics');
+          } else {
+            if (typeof Graphics._onTouchEnd === 'function' && !Graphics._onTouchEnd.__iosrpgmWrapped) { allDone = false; missing.push('_onTouchEnd'); }
+            if (typeof Graphics.playVideo === 'function' && !Graphics.playVideo.__iosrpgmWrapped) { allDone = false; missing.push('playVideo'); }
+            if (typeof Graphics.canPlayVideoType === 'function' && !Graphics.canPlayVideoType.__iosrpgmWrapped) { allDone = false; missing.push('canPlayVideoType'); }
+          }
+          if (typeof window.Game_Interpreter === 'undefined' || !Game_Interpreter.prototype) {
+            allDone = false; if (missing.indexOf('Game_Interpreter') < 0) missing.push('Game_Interpreter');
+          } else if (typeof Game_Interpreter.prototype.videoFileExt === 'function' &&
+              !Game_Interpreter.prototype.videoFileExt.__iosrpgmWrapped) {
+            allDone = false; missing.push('videoFileExt');
+          }
+          if (typeof window.ImageManager === 'undefined' || !ImageManager) {
+            allDone = false; if (missing.indexOf('ImageManager') < 0) missing.push('ImageManager');
+          } else if (typeof ImageManager.getVideoFileExt === 'function' &&
+              !ImageManager.getVideoFileExt.__iosrpgmWrapped) {
+            allDone = false; missing.push('getVideoFileExt');
+          }
+          if (allDone) {
+            clearInterval(hookTimer);
+            send('video hooks installed: _onTouchEnd guard + playVideo + canPlayVideoType + videoFileExt + getVideoFileExt + setVideoPictureName');
+          } else if (hookTries >= 300) {
+            clearInterval(hookTimer);
+            send('video hooks: install timed out after 30s (missing: ' + (missing.length ? missing.join(', ') : 'none — engine objects never appeared') + ')');
+          }
+        } catch (e) { clearInterval(hookTimer); }
+      }, 100);
 
       // ---- periodic scan: sync drivers on lib-wrapped videos
       // whose src changed since the last scan (the src setter

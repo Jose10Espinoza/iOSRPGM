@@ -229,6 +229,24 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 35: crash diagnostics. The game dies in
+        // Scene_Boot with an empty error message and top frame
+        // JB_YEP_BattleAICore_AutoBattleActors.js:27:32, reached
+        // through the DataManager.isDatabaseLoaded alias chain.
+        // This shim fetches the live game files and logs the
+        // exact lines (JB lines 1-60, the rpg_managers.js
+        // windows around 1907 / 1973 / 2018, rpg_scenes.js
+        // 360-385, rpg_core.js 1-5), and wraps isDatabaseLoaded
+        // + extractMetadata log-and-rethrow so the next crash
+        // logs which $data* globals were loaded and the active
+        // profile before the game's red error screen appears.
+        // Diagnosis only: it never blocks boot, never changes
+        // game behaviour, never patches game files.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameCrashDiagnostics.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // Build 33: video playback repair (GameVideoPlayback).
         // The .mp4-sibling map tells the fetch/XHR rewrite which
         // .webm movies actually have a converted .mp4 next to
@@ -246,6 +264,18 @@ final class GamePlayer: ObservableObject {
            let mapJSON = String(data: mapData, encoding: .utf8) {
             config.userContentController.addUserScript(WKUserScript(
                 source: "window.__iosrpgmMp4Movies = \(mapJSON);",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        }
+        // Build 35: the active save profile, for the crash
+        // diagnostics (the crash-context block names the profile
+        // the crashing session used). Same pattern as the .mp4
+        // map above.
+        if let profileData = try? JSONSerialization.data(withJSONObject: profile, options: []),
+           let profileJSON = String(data: profileData, encoding: .utf8) {
+            config.userContentController.addUserScript(WKUserScript(
+                source: "window.__iosrpgmProfile = \(profileJSON);",
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
             ))

@@ -17,6 +17,7 @@
 		7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */; };
 		BF16C18C07D74D6CB8B13FC0 /* GameBootDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */; };
 		EB0A3427D37427289C871AE5 /* GameVideoPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB3BA909136AB2E02AF2B9B0 /* GameVideoPlayback.swift */; };
+		A4DAC673D3BFAD6C9CF84C9F /* GameCrashDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E257970D1F9F569AA54C805 /* GameCrashDiagnostics.swift */; };
 		22D525B715A449039A9F92C4 /* GameBootCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF792A4FDCCE4D27A155D7D9 /* GameBootCheck.swift */; };
 		089F08CC55B8F0D5729E146A /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F54860190A92FE4624FF862 /* PlayerView.swift */; };
 		698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */; };
@@ -154,6 +155,7 @@
 		9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameChoiceFallback.swift; sourceTree = "<group>"; };
 		1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameBootDiagnostics.swift; sourceTree = "<group>"; };
 		EB3BA909136AB2E02AF2B9B0 /* GameVideoPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameVideoPlayback.swift; sourceTree = "<group>"; };
+		8E257970D1F9F569AA54C805 /* GameCrashDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameCrashDiagnostics.swift; sourceTree = "<group>"; };
 		AF792A4FDCCE4D27A155D7D9 /* GameBootCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameBootCheck.swift; sourceTree = "<group>"; };
 		4F54860190A92FE4624FF862 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadOverlay.swift; sourceTree = "<group>"; };
@@ -363,6 +365,7 @@
 			9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */,
 			1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */,
 			EB3BA909136AB2E02AF2B9B0 /* GameVideoPlayback.swift */,
+			8E257970D1F9F569AA54C805 /* GameCrashDiagnostics.swift */,
 			AF792A4FDCCE4D27A155D7D9 /* GameBootCheck.swift */,
 			4F54860190A92FE4624FF862 /* PlayerView.swift */,
 			EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */,
@@ -801,6 +804,7 @@
 			7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */,
 			BF16C18C07D74D6CB8B13FC0 /* GameBootDiagnostics.swift in Sources */,
 			EB0A3427D37427289C871AE5 /* GameVideoPlayback.swift in Sources */,
+			A4DAC673D3BFAD6C9CF84C9F /* GameCrashDiagnostics.swift in Sources */,
 			22D525B715A449039A9F92C4 /* GameBootCheck.swift in Sources */,
 			089F08CC55B8F0D5729E146A /* PlayerView.swift in Sources */,
 			698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */,

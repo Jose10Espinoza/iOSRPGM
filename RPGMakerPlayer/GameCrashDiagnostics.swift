@@ -1,0 +1,316 @@
+import Foundation
+
+/// Crash diagnostics (build 35).
+///
+/// The problem, read from Jose's 2026-12-08 log
+/// (workspace/user/files/Pasted_text.txt) — not guessed:
+/// - The game dies in Scene_Boot with RPG Maker's red error
+///   screen. The error MESSAGE is empty (both console.error
+///   entries go straight to the stack, no message line before
+///   them) and the top frame is
+///   JB_YEP_BattleAICore_AutoBattleActors.js:27:32, reached
+///   through the DataManager.isDatabaseLoaded alias chain
+///   (XdRs_GlobalData -> the YEP notetag-processing aliases ->
+///   JB:27), called from Scene_Boot.update via the Drill
+///   aliases. dbLoaded stays null; the title is never reached.
+/// - It crashed in BOTH launches in that log (05:29:41Z and
+///   05:29:52Z, build 34), but the 05:13 session the same day
+///   (build 33) loaded fine and reached Scene_Title ->
+///   Scene_Map. So it is timing/order-dependent, NOT a pure
+///   always-throws data bug. Both crashing sessions used save
+///   profile "Import Saves"; the working session's profile is
+///   unknown — an open question, not a conclusion.
+/// - The JB plugin is Yanfly's Actor Auto Battle A.I. (YEP),
+///   renamed with a JB_ prefix; the game's file has a DIFFERENT
+///   layout from Yanfly's original (whose line 27 would be a
+///   help comment), so nothing about line 27 can be guessed from
+///   the original. The real file has to be read from the running
+///   game — which is what this shim does.
+/// - The app's own injected scripts do NOT touch
+///   DataManager.isDatabaseLoaded or extractMetadata, and the
+///   server serves data/*.json from disk (a truncated file
+///   would throw a JSON SyntaxError in onLoad, not in JB:27).
+///   An app-side cause is unlikely, but this shim must prove it
+///   either way — it never assumes it.
+///
+/// What the shim does (diagnosis only — it NEVER blocks boot,
+/// NEVER changes game behaviour, NEVER patches game files):
+/// 1. File-lines diagnostic: at document start it fetches the
+///    live game files and logs the exact lines — the JB file's
+///    lines 1-60 (reveals line 27 exactly), the
+///    rpg_managers.js windows around 1907 / 1973 / 2018 with
+///    their enclosing function names, rpg_scenes.js 360-385
+///    (line 374 + context), and the first 5 lines of
+///    rpg_core.js (MV version, to map line numbers). A fetch
+///    failure is itself logged as a line. Runs once per player
+///    session (sessionStorage flag) so a reload doesn't re-eat
+///    the JS-message budget.
+/// 2. Log-and-RETHROW wraps on DataManager.isDatabaseLoaded
+///    and DataManager.extractMetadata (outermost, guarded
+///    against double-wrap). On a throw it logs ONE context
+///    block — the error name + message, which $data* globals
+///    are null vs loaded, $dataClasses length, and the active
+///    save profile — then re-throws, so the game's red error
+///    screen still appears exactly as before. This settles
+///    data vs race: some $data* null at throw time = the chain
+///    ran before the database was ready (a race — some alias
+///    processed early); all loaded = a specific data entry
+///    (then the file-lines diagnostic names it). It also logs
+///    the FIRST isDatabaseLoaded call and whenever the
+///    loaded-set changes (a few lines max, not per frame).
+///
+/// What it deliberately does NOT do: no try/catch that
+/// swallows the crash and lets boot continue with partial
+/// notetags. Diagnosis first; the remedy decision comes from
+/// what the diagnostics show. The remedy for Jose RIGHT NOW
+/// (no build needed) is the Plugins manager: turn OFF
+/// JB_YEP_BattleAICore_AutoBattleActors and relaunch — it only
+/// reads class notetags at boot and drives auto-battle actor
+/// decisions in battle, writes NOTHING to saves, and actors
+/// with the Auto Battle trait fall back to MV's default
+/// auto-battle. See the build 35 report for the full reasoning.
+///
+/// Posts via the existing `rpgConsole` handler (kind `crash`),
+/// so lines appear as `js crash: …` in the debug log. The
+/// 50-message-per-session cap in GameConsole was raised to
+/// 150 in build 35 partly for this: the file-lines diagnostic
+/// alone is ~24 messages, and the crash-context block must
+/// never be dropped by the cap.
+enum GameCrashDiagnostics {
+    /// Injected at document start, after the boot diagnostics.
+    /// It waits for DataManager to exist before wrapping, so it
+    /// never runs before the engine it wraps is loaded. The
+    /// file-lines fetch runs immediately (the server is already
+    /// up — the save-sync preload loaded from it).
+    static let script = """
+    (function () {
+      function send(msg) {
+        try {
+          window.webkit.messageHandlers.rpgConsole.postMessage({
+            kind: 'crash', message: String(msg), source: '', line: 0
+          });
+        } catch (e) {}
+      }
+
+      // The save-sync preload page is a blank document from the
+      // same origin: diagnostics belong on the game page only.
+      var isPreload = false;
+      try {
+        var p = (window.location && window.location.pathname) || '';
+        isPreload = String(p).indexOf('__iosrpgm_preload') >= 0;
+      } catch (e) {}
+      if (isPreload) return;
+
+      // ---------- file-lines diagnostic ----------
+      var FILES = [
+        { url: 'js/plugins/JB_YEP_BattleAICore_AutoBattleActors.js', ranges: [[1, 60]] },
+        { url: 'js/rpg_managers.js', ranges: [[1899, 1915], [1965, 1981], [2010, 2026]], marks: [1907, 1973, 2018] },
+        { url: 'js/rpg_scenes.js', ranges: [[360, 385]] },
+        { url: 'js/rpg_core.js', ranges: [[1, 5]] }
+      ];
+
+      function trunc(s) {
+        try {
+          s = String(s == null ? '' : s);
+          if (s.length > 140) return s.slice(0, 137) + '...';
+          return s;
+        } catch (e) { return ''; }
+      }
+
+      // Nearest enclosing function above line idx (0-based),
+      // scanning back up to 60 lines: DataManager.foo = function,
+      // function foo(, or Foo.bar = function.
+      function enclosingFn(lines, idx) {
+        try {
+          for (var i = idx; i >= 0 && i > idx - 60; i--) {
+            var l = lines[i] || '';
+            var m = l.match(/(DataManager\\.[A-Za-z0-9_$]+)\\s*=\\s*function/);
+            if (m) return m[1];
+            var m2 = l.match(/function\\s+([A-Za-z0-9_$]+)\\s*\\(/);
+            if (m2) return m2[1];
+            var m3 = l.match(/([A-Za-z0-9_$]+\\.[A-Za-z0-9_$]+)\\s*[:=]\\s*function/);
+            if (m3) return m3[1];
+          }
+        } catch (e) {}
+        return '?';
+      }
+
+      function logFile(name, text, ranges, marks) {
+        try {
+          var lines = String(text).split('\\n');
+          for (var r = 0; r < ranges.length; r++) {
+            var a = ranges[r][0], b = ranges[r][1];
+            var head = 'crash file ' + name + ' L' + a + '-' + b;
+            if (marks) {
+              for (var mi = 0; mi < marks.length; mi++) {
+                var ml = marks[mi];
+                if (ml >= a && ml <= b) head += ' (L' + ml + ' in ' + enclosingFn(lines, ml - 1) + ')';
+              }
+            }
+            send(head + ':');
+            for (var s = a; s <= b; s += 6) {
+              var e = Math.min(s + 5, b);
+              var parts = [];
+              for (var ln = s; ln <= e; ln++) {
+                var t = (ln - 1 < lines.length) ? lines[ln - 1] : '';
+                parts.push(ln + ': ' + trunc(t));
+              }
+              send('crash file ' + name + ' L' + s + '-' + e + ': ' + parts.join(' | '));
+            }
+          }
+        } catch (e) {}
+      }
+
+      function diagDone() {
+        try {
+          if (window.sessionStorage) {
+            return window.sessionStorage.getItem('__iosrpgmCrashDiagDone') === '1';
+          }
+        } catch (e) {}
+        return false;
+      }
+      function markDiagDone() {
+        try { if (window.sessionStorage) window.sessionStorage.setItem('__iosrpgmCrashDiagDone', '1'); } catch (e) {}
+      }
+
+      // Fetch the files in order; a failure is logged as a line
+      // (that itself is diagnostic) and the rest still run. The
+      // done flag is set only when every file came back, so a
+      // reload retries a failed fetch.
+      if (!diagDone()) {
+        (function fetchNext(i, failed) {
+          if (i >= FILES.length) { if (!failed) markDiagDone(); return; }
+          var f = FILES[i];
+          try {
+            fetch(f.url).then(function (resp) {
+              if (!resp || !resp.ok) {
+                send('crash file ' + f.url + ': fetch failed (HTTP ' + (resp ? resp.status : '?') + ')');
+                fetchNext(i + 1, true);
+                return;
+              }
+              resp.text().then(function (text) {
+                logFile(f.url, text, f.ranges, f.marks);
+                fetchNext(i + 1, failed);
+              });
+            }).catch(function (err) {
+              send('crash file ' + f.url + ': fetch failed (' + (err && err.message ? err.message : String(err)) + ')');
+              fetchNext(i + 1, true);
+            });
+          } catch (e) {
+            send('crash file ' + f.url + ': fetch threw (' + String(e) + ')');
+            fetchNext(i + 1, true);
+          }
+        })(0, false);
+      }
+
+      // ---------- log-and-rethrow wraps ----------
+      var DATA_NAMES = ['Actors', 'Classes', 'Skills', 'Items', 'Weapons', 'Armors',
+        'Enemies', 'States', 'System', 'MapInfos', 'Map', 'Tilesets',
+        'CommonEvents', 'Troops', 'Animations'];
+
+      // Which $data* globals are loaded right now, plus the
+      // active save profile (set by native at player creation,
+      // same pattern as window.__iosrpgmMp4Movies).
+      function dataState() {
+        var parts = [];
+        for (var i = 0; i < DATA_NAMES.length; i++) {
+          var n = DATA_NAMES[i];
+          var v = null;
+          try { v = window['$data' + n]; } catch (e) {}
+          parts.push(n + '=' + (v == null ? 'null' : 'ok'));
+        }
+        var clsLen = '?';
+        try { if (window.$dataClasses) clsLen = String(window.$dataClasses.length); } catch (e) {}
+        var profile = '(none)';
+        try { if (window.__iosrpgmProfile) profile = String(window.__iosrpgmProfile); } catch (e) {}
+        return parts.join(' ') + ' | $dataClasses.length=' + clsLen + ' | profile=' + profile;
+      }
+
+      // Short signature of the loaded-set, for change detection.
+      function loadedSig() {
+        var bits = '';
+        for (var i = 0; i < DATA_NAMES.length; i++) {
+          var v = null;
+          try { v = window['$data' + DATA_NAMES[i]]; } catch (e) {}
+          bits += (v == null ? '0' : '1');
+        }
+        return bits;
+      }
+
+      function crashLine(e, where) {
+        var name = '?', msg = '';
+        try { name = (e && e.name) ? e.name : 'Error'; } catch (e2) {}
+        try { msg = (e && e.message) ? String(e.message) : String(e); } catch (e2) { msg = String(e); }
+        return 'crash context: ' + name + ': ' + msg + ' in ' + where + ' | ' + dataState();
+      }
+
+      // Install once the engine exists. The shim is injected at
+      // document start, long before any game script runs; the
+      // first isDatabaseLoaded call happens after all scripts
+      // load, so the 100 ms poll lands the wrap in time.
+      var wrapTries = 0;
+      var wrapInstalled = false;
+      var wrapTimer = setInterval(function () {
+        wrapTries++;
+        try {
+          if (typeof window.DataManager !== 'undefined' && DataManager &&
+              typeof DataManager.isDatabaseLoaded === 'function') {
+            clearInterval(wrapTimer);
+            if (wrapInstalled) return;
+            wrapInstalled = true;
+            installWraps();
+          } else if (wrapTries >= 300) {
+            clearInterval(wrapTimer);
+            send('crash wrap: DataManager never appeared after 30s — no wraps installed');
+          }
+        } catch (e) { clearInterval(wrapTimer); }
+      }, 100);
+
+      function installWraps() {
+        var firstLogged = false;
+        var lastSig = null;
+        try {
+          if (!DataManager.isDatabaseLoaded.__iosrpgmWrapped) {
+            var origIsDb = DataManager.isDatabaseLoaded;
+            var wrappedIsDb = function () {
+              try {
+                var result = origIsDb.apply(this, arguments);
+                var sig = loadedSig();
+                if (!firstLogged || sig !== lastSig) {
+                  firstLogged = true;
+                  lastSig = sig;
+                  send('crash db: isDatabaseLoaded -> ' + result + ' loaded=' + sig);
+                }
+                return result;
+              } catch (e) {
+                // Log ONE context block, then re-throw: the
+                // game's red error screen must still appear.
+                send(crashLine(e, 'isDatabaseLoaded'));
+                throw e;
+              }
+            };
+            wrappedIsDb.__iosrpgmWrapped = true;
+            DataManager.isDatabaseLoaded = wrappedIsDb;
+          }
+        } catch (e) {}
+        try {
+          if (typeof DataManager.extractMetadata === 'function' &&
+              !DataManager.extractMetadata.__iosrpgmWrapped) {
+            var origExtract = DataManager.extractMetadata;
+            var wrappedExtract = function () {
+              try {
+                return origExtract.apply(this, arguments);
+              } catch (e) {
+                send(crashLine(e, 'extractMetadata'));
+                throw e;
+              }
+            };
+            wrappedExtract.__iosrpgmWrapped = true;
+            DataManager.extractMetadata = wrappedExtract;
+          }
+        } catch (e) {}
+        send('crash wrap installed: isDatabaseLoaded + extractMetadata (log-and-rethrow only; game behaviour unchanged)');
+      }
+    })();
+    """
+}

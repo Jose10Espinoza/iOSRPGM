@@ -200,11 +200,14 @@ enum GameConsole {
     """
 
     /// The Swift side of the "rpgConsole" message handler. Only logs
-    /// to DebugLog — it never touches the game. Capped at 50 forwarded
+    /// to DebugLog — it never touches the game. Capped at 150 forwarded
     /// messages per player session so a chatty game cannot flood the
-    /// (200-line) log; when the cap is hit it says so once and then
-    /// stays silent.
-    static let maxMessagesPerSession = 50
+    /// log; when the cap is hit it says so once and then stays silent.
+    /// (Build 35: raised from 50 — the crash file-lines diagnostic
+    /// alone is ~24 messages, and the crash-context block must never
+    /// be dropped by the cap. The debug log itself holds 2000 lines,
+    /// so 150 JS messages still leaves ample room.)
+    static let maxMessagesPerSession = 150
 }
 
 final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {

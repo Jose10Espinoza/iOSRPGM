@@ -107,6 +107,27 @@ final class GameLibrary: ObservableObject {
         // GamePlayer.init, so a crash before that left no log file
         // at all — which is why Jose "cant find a log".
         DebugLog.log("app launched — Documents ready")
+        // Build 35: the app disappeared from the Files app even
+        // though build 34's IPA was verified to contain
+        // UIFileSharingEnabled=true. Prove the flags at RUNTIME
+        // instead of assuming: if they are present in the
+        // running app's own Info.plist, the cause is iOS Files
+        // not re-indexing after the reinstall (Jose-side fix:
+        // force-quit Files, reopen, Browse → On My iPhone →
+        // iOSRPGM; or restart the phone), and the in-app View
+        // Logs share is the workaround. If a flag is absent
+        // here despite being in the IPA, the project.pbxproj
+        // PlistBuddy Run Script phase ("Inject
+        // UIFileSharingEnabled") is the suspect — Xcode 26 is
+        // known to strip UIFileSharingEnabled from the generated
+        // plist, and that phase is the existing countermeasure.
+        let info = Bundle.main.infoDictionary ?? [:]
+        func plistFlag(_ key: String) -> String {
+            if let value = info[key] as? Bool { return value ? "true" : "false" }
+            if let value = info[key] as? NSNumber { return value.boolValue ? "true" : "false" }
+            return "missing"
+        }
+        DebugLog.log("files keys: UIFileSharingEnabled=\(plistFlag("UIFileSharingEnabled")) LSSupportsOpeningDocumentsInPlace=\(plistFlag("LSSupportsOpeningDocumentsInPlace")) Documents=\(Self.documentsDirectory.path)")
         let readme = Self.documentsDirectory.appendingPathComponent("README.txt")
         guard !fm.fileExists(atPath: readme.path) else { return }
         let text = """
