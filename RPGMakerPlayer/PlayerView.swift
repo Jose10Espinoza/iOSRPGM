@@ -442,6 +442,21 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 43: splash watchdog (GameSplashWatchdog). Solgante
+        // stalls on its image splash screen: the scene is reached,
+        // no error is raised, and it never advances (the video
+        // element in the log is MZ's empty gameVideo, played by
+        // Video._onUserGesture on Jose's tap — not a movie the
+        // splash waits for; the splash itself is image logos on a
+        // frame timer). The watchdog forces Splash_Screen to
+        // Scene_Title after a 20 s / 1200-frame budget and logs
+        // the loop state, so the next log proves whether the loop
+        // was ticking. It never touches any other scene.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameSplashWatchdog.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // NO private-API KVC calls on WKPreferences here. The old
         // code set allowFileAccessFromFileURLs /
         // allowUniversalAccessFromFileURLs via setValue(forKey:);

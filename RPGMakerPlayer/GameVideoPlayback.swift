@@ -88,6 +88,22 @@ import Foundation
 /// A MutationObserver + first-seen scan logging + setAttribute /
 /// <source> hooks + playback-event listeners now record ANY video
 /// element's appearance, src, and playback, logging only.
+/// Build 43 — the _onTouchEnd guard never fired on MZ. Read from
+/// the game's own rmmz_core.js v1.7.0 (extracted from the release
+/// archive on the VM): MZ has no Graphics._onTouchEnd at all — the
+/// only _onTouchEnd in the file is TouchInput's. MZ's video unlock
+/// is Video._onUserGesture, bound to keydown/mousedown/touchend
+/// on document, and it calls element.play() on the empty
+/// gameVideo element whenever it has no src — the AbortError on
+/// every tap in the Solgante logs (2026-12-08T08:32:27Z). The
+/// hook poll now also wraps Video._onUserGesture (MZ only; MV
+/// has no Video class, so the poll still completes there) with
+/// the same rule: a src keeps the original unlock, no src skips
+/// the play. The splash itself is NOT a video wait — the game's
+/// splash.js shows image logos on a frame timer and never
+/// touches video — so this guard only removes the rejected
+/// play() on every tap; the splash advance is the watchdog's
+/// job (GameSplashWatchdog.swift).
 enum GameVideoPlayback {
     /// Freeze the obsolete inline-video polyfill as a no-op.
     /// Injected FIRST (before GameConsole), at document start:
@@ -594,6 +610,7 @@ enum GameVideoPlayback {
       //    (New Game / load) keeps the hook; the instance is the
       //    fallback when it only exists there.
       var touchSkipLogged = false;
+      var gestureSkipLogged = false;
       function stackFrames(max) {
         var frames = [];
         try {
@@ -657,6 +674,45 @@ enum GameVideoPlayback {
               };
               Graphics.canPlayVideoType.__iosrpgmWrapped = true;
             }
+          }
+          // Build 43 — MZ's REAL touch-unlock gesture handler.
+          // The build 35 guard above wraps Graphics._onTouchEnd,
+          // which exists in MV but NOT in MZ 1.7.0 (rmmz_core.js
+          // has no Graphics._onTouchEnd at all — the only
+          // _onTouchEnd in the file is TouchInput's). MZ's video
+          // unlock lives in Video._onUserGesture, bound to
+          // keydown/mousedown/touchend on document: on ANY tap it
+          // calls element.play() on the empty gameVideo element
+          // whenever it has no src — the AbortError in every
+          // Solgante log (2026-12-08T08:32:27Z: Jose tapped to
+          // skip the splash -> play() on a src-less video). The
+          // build 35 guard therefore never fired on MZ; the
+          // "hooks installed" line was true of the targets it
+          // checked, not of this one. Wrap it the same way: a
+          // video WITH a src keeps the original unlock
+          // behaviour; a video with no src is skipped (the
+          // unlock is meaningless without a source) and logged
+          // once per session.
+          if (typeof window.Video !== 'undefined' && Video &&
+              typeof Video._onUserGesture === 'function' &&
+              !Video._onUserGesture.__iosrpgmWrapped) {
+            var origGesture = Video._onUserGesture;
+            Video._onUserGesture = function () {
+              try {
+                var el = Video._element;
+                var gsrc = '';
+                try { gsrc = (el && (el.currentSrc || el.src)) || ''; } catch (e) {}
+                if (gsrc) return origGesture.apply(this, arguments);
+                if (!gestureSkipLogged) {
+                  gestureSkipLogged = true;
+                  send('video gesture unlock skipped: no src (MZ Video._onUserGesture)');
+                }
+                return;
+              } catch (e) {
+                try { return origGesture.apply(this, arguments); } catch (e2) {}
+              }
+            };
+            Video._onUserGesture.__iosrpgmWrapped = true;
           }
           if (typeof window.Game_Interpreter !== 'undefined' && Game_Interpreter.prototype &&
               typeof Game_Interpreter.prototype.videoFileExt === 'function' &&
@@ -726,6 +782,13 @@ enum GameVideoPlayback {
             if (typeof Graphics.playVideo === 'function' && !Graphics.playVideo.__iosrpgmWrapped) { allDone = false; missing.push('playVideo'); }
             if (typeof Graphics.canPlayVideoType === 'function' && !Graphics.canPlayVideoType.__iosrpgmWrapped) { allDone = false; missing.push('canPlayVideoType'); }
           }
+          // Build 43 — MZ only: Video exists in MZ, not in MV. On
+          // MV this block is skipped entirely (Video undefined)
+          // so the poll still completes; on MZ the gesture guard
+          // must land before the poll reports installed.
+          if (typeof window.Video !== 'undefined' && Video) {
+            if (typeof Video._onUserGesture === 'function' && !Video._onUserGesture.__iosrpgmWrapped) { allDone = false; missing.push('_onUserGesture'); }
+          }
           if (typeof window.Game_Interpreter === 'undefined' || !Game_Interpreter.prototype) {
             allDone = false; if (missing.indexOf('Game_Interpreter') < 0) missing.push('Game_Interpreter');
           } else if (typeof Game_Interpreter.prototype.videoFileExt === 'function' &&
@@ -740,7 +803,7 @@ enum GameVideoPlayback {
           }
           if (allDone) {
             clearInterval(hookTimer);
-            send('video hooks installed: _onTouchEnd guard + playVideo + canPlayVideoType + videoFileExt + getVideoFileExt + setVideoPictureName');
+            send('video hooks installed: _onTouchEnd guard + playVideo + canPlayVideoType + videoFileExt + getVideoFileExt + setVideoPictureName + _onUserGesture (MZ)');
           } else if (hookTries >= 300) {
             clearInterval(hookTimer);
             send('video hooks: install timed out after 30s (missing: ' + (missing.length ? missing.join(', ') : 'none — engine objects never appeared') + ')');

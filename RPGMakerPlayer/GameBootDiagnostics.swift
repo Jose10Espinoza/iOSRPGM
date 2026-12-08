@@ -39,6 +39,19 @@ import Foundation
 /// Posts via the existing `rpgConsole` handler (kind `boot`), so
 /// lines appear as `js boot: …` in the debug log, under the same
 /// 50-message cap and dedupe as the other JS lines.
+/// Build 43 — stuck-scene proof. The Solgante splash sits at
+/// Splash_Screen for 37 s with no error and no advance, and the
+/// old poll only logged "still waiting" for Scene_Boot, so the
+/// log stayed silent about the stall. A boot-adjacent scene
+/// (Scene_Boot, Scene_Base, Splash_Screen) unchanged for 10 s now
+/// logs one line every 10 s with Graphics.frameCount (+delta,
+/// which proves the rAF/PIXI loop ticks), document.hasFocus(),
+/// whether the scene started, the ImageManager/EffectManager/
+/// FontManager readiness gate, and — for Splash_Screen — the
+/// splash plugin's own counters plus the font states. Scene_Title
+/// is excluded: sitting at the title is legitimate idle. The
+/// force-advance itself lives in GameSplashWatchdog.swift; this
+/// file only proves what is stuck.
 enum GameBootDiagnostics {
     /// Injected at document start, after the choice fallback. It
     /// waits for the game to exist before installing, so it never
@@ -291,6 +304,79 @@ enum GameBootDiagnostics {
           }
         } catch (e) {}
 
+        // Build 43 helpers — loop / focus / readiness proof for a
+        // stuck scene (see the stuck-scene block in the poll).
+        // frameCount proves the rAF/PIXI loop ticks (it is NOT in
+        // the change sig — it moves every second and would flood
+        // the log). The Scene_Base.isReady gate is ImageManager &&
+        // EffectManager && FontManager; a font stuck "loading"
+        // holds every scene at the start gate with no error, so
+        // the font states are reported whenever a scene is stuck.
+        function frameCount() {
+          try {
+            if (typeof window.Graphics !== 'undefined' && Graphics && typeof Graphics.frameCount === 'number') return Graphics.frameCount;
+          } catch (e) {}
+          return -1;
+        }
+        function hasFocus() {
+          try { return !!document.hasFocus(); } catch (e) { return null; }
+        }
+        function sceneStarted() {
+          try {
+            if (typeof window.SceneManager !== 'undefined' && SceneManager._scene) return !!SceneManager._scene._started;
+          } catch (e) {}
+          return null;
+        }
+        function readiness() {
+          var parts = [];
+          try {
+            if (typeof window.ImageManager !== 'undefined' && typeof ImageManager.isReady === 'function') {
+              try { parts.push('img=' + (ImageManager.isReady() ? 'ready' : 'not-ready')); } catch (e) { parts.push('img=threw'); }
+            }
+          } catch (e) {}
+          try {
+            if (typeof window.EffectManager !== 'undefined' && typeof EffectManager.isReady === 'function') {
+              try { parts.push('eff=' + (EffectManager.isReady() ? 'ready' : 'not-ready')); } catch (e) { parts.push('eff=threw'); }
+            }
+          } catch (e) {}
+          try {
+            if (typeof window.FontManager !== 'undefined' && typeof FontManager.isReady === 'function') {
+              try { parts.push('font=' + (FontManager.isReady() ? 'ready' : 'not-ready')); } catch (e) { parts.push('font=threw'); }
+            }
+          } catch (e) {}
+          return parts.join(' ');
+        }
+        function fontStates() {
+          try {
+            if (typeof window.FontManager !== 'undefined' && FontManager._states) {
+              var ps = [];
+              for (var f in FontManager._states) { try { ps.push(f + ':' + FontManager._states[f]); } catch (e) {} }
+              return ps.length ? ps.join(',') : '(none)';
+            }
+          } catch (e) {}
+          return '?';
+        }
+        function splashState() {
+          try {
+            if (typeof window.SceneManager !== 'undefined' && SceneManager._scene &&
+                SceneManager._scene.constructor && SceneManager._scene.constructor.name === 'Splash_Screen') {
+              var s = SceneManager._scene;
+              var ps = [];
+              try { ps.push('screen=' + (typeof window.CURRENT_SCREEN !== 'undefined' ? window.CURRENT_SCREEN : '?')); } catch (e) {}
+              try { ps.push('fadeIn=' + !!s.fadeInDone + ' fadeOut=' + !!s.fadeOutDone + ' wait=' + s.waitTime + ' done=' + !!s.done); } catch (e) {}
+              try {
+                if (s.splashImg) {
+                  var br = '?';
+                  try { if (s.splashImg.bitmap && typeof s.splashImg.bitmap.isReady === 'function') br = s.splashImg.bitmap.isReady() ? 'ready' : 'not-ready'; } catch (e) {}
+                  ps.push('imgOp=' + s.splashImg.opacity + ' bmp=' + br);
+                }
+              } catch (e) {}
+              return ps.join(' ');
+            }
+          } catch (e) {}
+          return '';
+        }
+
         // One-second poll: log only on change, plus a "still
         // waiting" line every 10 ticks while stuck in the boot
         // scene. Ticks, not wall clock: the interval is 1 s, and
@@ -299,6 +385,11 @@ enum GameBootDiagnostics {
         var ticks = 0;
         var lastSig = null;
         var lastWaitingTick = 0;
+        var lastSceneName = null;
+        var sceneStuckTicks = 0;
+        var sceneSinceTick = 0;
+        var lastFrameCount = -1;
+        var lastStuckSceneTick = 0;
         setInterval(function () {
           try {
             ticks++;
@@ -322,6 +413,39 @@ enum GameBootDiagnostics {
               if (nr.length) w += ' notReady[' + nr.length + ']: ' + nr.slice(0, 5).join(', ') + (nr.length > 5 ? ' …' : '');
               if (pa.length) w += ' audioPending[' + pa.length + ']: ' + pa.slice(0, 5).join(', ') + (pa.length > 5 ? ' …' : '');
               send(w);
+            }
+            // Build 43 — stuck-scene proof. The Solgante splash
+            // sits at Splash_Screen for 37 s with no error and
+            // no advance, and the old poll only logged "still
+            // waiting" for Scene_Boot. A boot-adjacent scene
+            // (Scene_Boot, Scene_Base, Splash_Screen) that has
+            // not changed in 10 s gets one line every 10 s with
+            // the loop state, focus, whether the scene started,
+            // and the readiness gate — so the next black-screen
+            // log names the cause instead of staying silent.
+            // Scene_Title is deliberately excluded: sitting at
+            // the title is a legitimate idle state.
+            var fc = frameCount();
+            if (scene === lastSceneName) {
+              sceneStuckTicks++;
+            } else {
+              lastSceneName = scene;
+              sceneStuckTicks = 0;
+              sceneSinceTick = ticks;
+              lastFrameCount = fc;
+            }
+            var isBootScene = (scene === 'Scene_Boot' || scene === 'Scene_Base' || scene === 'Splash_Screen');
+            if (isBootScene && sceneStuckTicks >= 10 && ticks - lastStuckSceneTick >= 10) {
+              lastStuckSceneTick = ticks;
+              var stuckDetail = 'boot scene stuck ' + scene + ' ' + (ticks - sceneSinceTick) + 's: frameCount=' + fc +
+                ' (+' + (fc >= 0 && lastFrameCount >= 0 ? (fc - lastFrameCount) : '?') + ' in 10s)' +
+                ' hasFocus=' + hasFocus() + ' started=' + sceneStarted() + ' ' + readiness();
+              var ss = splashState();
+              if (ss) stuckDetail += ' splash[' + ss + ']';
+              var fs = fontStates();
+              if (fs && fs !== '(none)' && fs !== '?') stuckDetail += ' fonts[' + fs + ']';
+              send(stuckDetail);
+              lastFrameCount = fc;
             }
           } catch (e) {}
         }, 1000);

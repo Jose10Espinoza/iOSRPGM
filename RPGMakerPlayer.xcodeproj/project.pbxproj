@@ -17,6 +17,7 @@
 		7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */; };
 		BF16C18C07D74D6CB8B13FC0 /* GameBootDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */; };
 		EB0A3427D37427289C871AE5 /* GameVideoPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB3BA909136AB2E02AF2B9B0 /* GameVideoPlayback.swift */; };
+		7B5945E9EC8249FAA201BC8C /* GameSplashWatchdog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68C1F64D2FBF45B3B576CCD7 /* GameSplashWatchdog.swift */; };
 		A4DAC673D3BFAD6C9CF84C9F /* GameCrashDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E257970D1F9F569AA54C805 /* GameCrashDiagnostics.swift */; };
 		9FEF21F956BE32FCE0C8BA16 /* GameMemoryDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61F135D18F688E461A28D513 /* GameMemoryDiagnostics.swift */; };
 		D55EEE501373401AA2AAD3A1 /* GameRotationFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 114191BF5B0F4A0D9D273914 /* GameRotationFit.swift */; };
@@ -191,6 +192,7 @@
 		9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameChoiceFallback.swift; sourceTree = "<group>"; };
 		1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameBootDiagnostics.swift; sourceTree = "<group>"; };
 		EB3BA909136AB2E02AF2B9B0 /* GameVideoPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameVideoPlayback.swift; sourceTree = "<group>"; };
+		68C1F64D2FBF45B3B576CCD7 /* GameSplashWatchdog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameSplashWatchdog.swift; sourceTree = "<group>"; };
 		8E257970D1F9F569AA54C805 /* GameCrashDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameCrashDiagnostics.swift; sourceTree = "<group>"; };
 		61F135D18F688E461A28D513 /* GameMemoryDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameMemoryDiagnostics.swift; sourceTree = "<group>"; };
 		114191BF5B0F4A0D9D273914 /* GameRotationFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameRotationFit.swift; sourceTree = "<group>"; };
@@ -455,6 +457,7 @@
 			9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */,
 			1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */,
 			EB3BA909136AB2E02AF2B9B0 /* GameVideoPlayback.swift */,
+			68C1F64D2FBF45B3B576CCD7 /* GameSplashWatchdog.swift */,
 			8E257970D1F9F569AA54C805 /* GameCrashDiagnostics.swift */,
 			61F135D18F688E461A28D513 /* GameMemoryDiagnostics.swift */,
 			114191BF5B0F4A0D9D273914 /* GameRotationFit.swift */,
@@ -968,6 +971,7 @@
 			7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */,
 			BF16C18C07D74D6CB8B13FC0 /* GameBootDiagnostics.swift in Sources */,
 			EB0A3427D37427289C871AE5 /* GameVideoPlayback.swift in Sources */,
+			7B5945E9EC8249FAA201BC8C /* GameSplashWatchdog.swift in Sources */,
 			A4DAC673D3BFAD6C9CF84C9F /* GameCrashDiagnostics.swift in Sources */,
 			9FEF21F956BE32FCE0C8BA16 /* GameMemoryDiagnostics.swift in Sources */,
 			D55EEE501373401AA2AAD3A1 /* GameRotationFit.swift in Sources */,
