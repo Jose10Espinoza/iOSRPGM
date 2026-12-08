@@ -107,6 +107,17 @@ final class LocalGameServer {
     /// requested a hundred times logs once.
     private var servedImagePaths: Set<String> = []
 
+    /// Build 38: every image response served this server session
+    /// (repeats counted — a tileset requested a hundred times is
+    /// a hundred serves into the web process). The termination
+    /// report reads it, so the next log says how much image
+    /// traffic the process had served before it died. Serialized
+    /// on the server queue with the rest of respond().
+    private(set) var imageServeCount = 0
+
+    /// Unique image paths served (the first-occurrence log set).
+    var uniqueImageCount: Int { servedImagePaths.count }
+
     /// Build 36: database files already logged once with their
     /// 200 status (see below). The boot log never showed whether
     /// DataManager.loadDatabase ever runs — the server only
@@ -385,10 +396,15 @@ final class LocalGameServer {
         // .ogg→.m4a and .webm→.mp4 swaps above already log their
         // own lines.
         let ext = fileURL.pathExtension.lowercased()
-        if ["png", "jpg", "jpeg", "gif", "webp"].contains(ext),
-           !servedImagePaths.contains(relative) {
-            servedImagePaths.insert(relative)
-            DebugLog.log("http 200 \"\(relative)\"")
+        if ["png", "jpg", "jpeg", "gif", "webp"].contains(ext) {
+            // Build 38: count every image serve, not just the
+            // first occurrence (the log line below stays
+            // first-occurrence only).
+            imageServeCount += 1
+            if !servedImagePaths.contains(relative) {
+                servedImagePaths.insert(relative)
+                DebugLog.log("http 200 \"\(relative)\"")
+            }
         }
         // Served database files, first occurrence only (build
         // 36): the same idea for data/*.json, so the next log

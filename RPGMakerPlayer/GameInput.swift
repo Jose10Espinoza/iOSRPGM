@@ -221,6 +221,32 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// dedupe/cap below, so the first occurrence of each error is
     /// always seen even when the log is full.
     var onPluginError: ((String, String) -> Void)?
+    /// Called for boot-diagnostic messages that name the current
+    /// scene ("boot state: scene=..." / "boot scene: ... -> ..."),
+    /// with the scene name and the raw message text — build 38's
+    /// memory diagnostics need the last scene (and last boot-state
+    /// lines) when the web content process dies, and a dead process
+    /// cannot be asked. The player records them; the handler itself
+    /// never touches the game. Fired before the dedupe/cap below,
+    /// so the latest scene is always seen even when the log is full.
+    var onBootState: ((String, String) -> Void)?
+
+    /// The scene named by a boot-diagnostic line, or nil when the
+    /// line names none. "boot state: scene=Scene_Map ..." →
+    /// "Scene_Map"; "boot scene: Scene_Title -> Scene_Map" →
+    /// "Scene_Map" (the target). "boot still waiting ..." and
+    /// "boot scene push: ... + ..." name no scene and return nil.
+    private static func scene(fromBootLine text: String) -> String? {
+        if let range = text.range(of: "scene=") {
+            let rest = text[range.upperBound...]
+            return rest.split(separator: " ", maxSplits: 1).first.map(String.init)
+        }
+        if text.hasPrefix("boot scene: "), let arrow = text.range(of: " -> ") {
+            let target = String(text[arrow.upperBound...]).trimmingCharacters(in: .whitespaces)
+            return target.isEmpty ? nil : target
+        }
+        return nil
+    }
     /// Identical JS messages already logged once this session, with
     /// the log line they produced and how many times each repeated.
     /// A game can throw the same error every frame — without this,
@@ -263,6 +289,11 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         // Irina_ActionCutins.js. Only real errors, never warnings.
         if kind == "error", let file = Self.pluginFileName(from: source) {
             onPluginError?(file, text)
+        }
+        // Build 38: boot-diagnostic scene lines feed the memory
+        // diagnostics' last-scene record (see onBootState above).
+        if kind == "boot", let scene = Self.scene(fromBootLine: text) {
+            onBootState?(scene, text)
         }
         var location = ""
         if !source.isEmpty {

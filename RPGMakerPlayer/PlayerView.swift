@@ -110,6 +110,34 @@ final class GamePlayer: ObservableObject {
     /// gameplay errors, not load crashes, and never auto-off.
     var loadWindowEnd: Date?
 
+    /// Build 38: memory diagnostics. The web content process was
+    /// killed mid-play after ~4.5 min (2026-12-08T06:33:59Z) and
+    /// whether the growth is JS heap or native image memory is
+    /// unknown — this state is what the next log answers with.
+    /// All of it is recorded while the game is alive; the
+    /// termination block reads it back, because a dead process
+    /// cannot be asked anything. Main thread only (the heap timer
+    /// and the console handler both run there).
+    /// When this player was created (uptime in the termination
+    /// report is measured from here).
+    let playerOpenedAt = Date()
+    /// The 10 s heap poll timer (nil when stopped).
+    private var heapTimer: Timer?
+    /// Last heap reading from any poll, and the last one that was
+    /// actually worth logging (the throttle compares against the
+    /// logged one, so a slow climb still shows).
+    private var lastHeapReading: GameMemoryDiagnostics.Reading?
+    private var lastLoggedHeapReading: GameMemoryDiagnostics.Reading?
+    /// Logged once when performance.memory turns out to be
+    /// undefined in this web view (then the fallback counts are
+    /// used instead).
+    private var perfMemoryUnavailableLogged = false
+    /// Last scene the boot diagnostics saw, and the last three
+    /// boot-state lines verbatim (the log file's copies are
+    /// deduped and may be stale, so these live in memory).
+    private var lastScene: String?
+    private var lastBootStates: [String] = []
+
     /// True while a plugin-file error still counts as a load crash.
     var loadWindowOpen: Bool {
         isLoading || (loadWindowEnd.map { Date() < $0 } ?? false)
@@ -395,7 +423,21 @@ final class GamePlayer: ObservableObject {
             guard let self, self.loadWindowOpen else { return }
             self.crashRecorder.record(file: file, message: message)
         }
+        // Build 38: remember the last scene and boot-state lines
+        // for the termination report (a dead process cannot be
+        // asked what scene it was in).
+        consoleHandler.onBootState = { [weak self] scene, line in
+            guard let self else { return }
+            self.lastScene = scene
+            self.lastBootStates.append(line)
+            if self.lastBootStates.count > 3 { self.lastBootStates.removeFirst() }
+        }
         startServer()
+        startHeapPolling()
+    }
+
+    deinit {
+        heapTimer?.invalidate()
     }
 
     /// Whether the localhost server is actually listening right
@@ -440,6 +482,7 @@ final class GamePlayer: ObservableObject {
         serverStopped = true
         baseURL = nil
         preloadURL = nil
+        stopHeapPolling()
         consoleHandler.flushRepeatSummary()
         DebugLog.log("http server stopping game=\"\(game.title)\"")
         server.stop()
@@ -465,6 +508,81 @@ final class GamePlayer: ObservableObject {
                 DebugLog.log("video summary: unavailable (web view gone)")
             }
         }
+    }
+
+    /// Build 38: one heap line at player exit. Called first in
+    /// onDisappear next to logVideoSummary, while the web view is
+    /// still alive; the evaluate is async, so the line lands at
+    /// the end of the log.
+    func logHeapAtExit() {
+        webView.evaluateJavaScript(GameMemoryDiagnostics.heapScript) { result, _ in
+            guard let text = result as? String,
+                  let reading = GameMemoryDiagnostics.parse(text, at: Date()) else {
+                DebugLog.log("memory heap at exit: unavailable (web view gone)")
+                return
+            }
+            DebugLog.log("memory heap at exit: \(GameMemoryDiagnostics.describe(reading))")
+        }
+    }
+
+    /// Build 38: poll the JS heap every 10 s while the player is
+    /// open. The script only reads (see GameMemoryDiagnostics) —
+    /// the game is never touched. Readings before the game page
+    /// has loaded are not recorded: the preload page has a heap
+    /// too, but logging it would be noise. A poll against a dead
+    /// process returns nothing and is silently skipped.
+    private func startHeapPolling() {
+        heapTimer?.invalidate()
+        heapTimer = Timer.scheduledTimer(withTimeInterval: GameMemoryDiagnostics.pollInterval, repeats: true) { [weak self] _ in
+            self?.pollHeap()
+        }
+    }
+
+    /// Stop the poll (the process died, or the player is going
+    /// away). The last reading is kept — the termination report
+    /// and the exit line read it.
+    func stopHeapPolling() {
+        heapTimer?.invalidate()
+        heapTimer = nil
+    }
+
+    private func pollHeap() {
+        guard didLoadGame else { return }
+        webView.evaluateJavaScript(GameMemoryDiagnostics.heapScript) { [weak self] result, _ in
+            guard let self, let text = result as? String,
+                  let reading = GameMemoryDiagnostics.parse(text, at: Date()) else { return }
+            self.lastHeapReading = reading
+            if !reading.hasPerfMemory, !self.perfMemoryUnavailableLogged {
+                self.perfMemoryUnavailableLogged = true
+                DebugLog.log("memory heap: performance.memory unavailable in this web view — falling back to image counts")
+            }
+            if GameMemoryDiagnostics.shouldLog(reading, lastLogged: self.lastLoggedHeapReading) {
+                self.lastLoggedHeapReading = reading
+                DebugLog.log(GameMemoryDiagnostics.line(for: reading))
+            }
+        }
+    }
+
+    /// Build 38: when the web content process dies, the existing
+    /// one-line log and error UI stay exactly as they are — this
+    /// only ADDS a block with what the next diagnosis needs:
+    /// uptime, the last heap reading and its age, the last scene
+    /// the boot diagnostics saw, how many images the server had
+    /// served, and the last boot-state lines. Everything here is
+    /// state recorded while the game was alive.
+    func logTerminationReport() {
+        let uptime = Int(Date().timeIntervalSince(playerOpenedAt))
+        let age = lastHeapReading.map { Int(Date().timeIntervalSince($0.at)) }
+        let lines = GameMemoryDiagnostics.terminationLines(
+            uptimeSeconds: uptime,
+            lastReading: lastHeapReading,
+            lastReadingAgeSeconds: age,
+            scene: lastScene,
+            lastBootStates: lastBootStates,
+            imageServeCount: server.imageServeCount,
+            uniqueImageCount: server.uniqueImageCount
+        )
+        for line in lines { DebugLog.log(line) }
     }
 
     /// One-line summary of what is actually on disk for the two
@@ -539,6 +657,9 @@ final class GamePlayer: ObservableObject {
         isLoading = true
         preloadDone = false
         DebugLog.log("reload tapped game=\"\(game.title)\"")
+        // Build 38: the poll stops when the process dies — restart
+        // it for the reloaded page (idempotent when already running).
+        startHeapPolling()
         if serverIsRunning, let preloadURL {
             // Re-run the save sync first (it may have changed while
             // the player was open — e.g. a profile import), then the
@@ -772,6 +893,13 @@ struct GameWebView: UIViewRepresentable {
         /// be diagnosed from the debug log.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             DebugLog.log("webContentProcessDidTerminate — game process stopped (often out of memory)")
+            // Build 38: the termination report (uptime, last heap
+            // reading + age, last scene, image serves, last boot
+            // states). The line and error text above are unchanged,
+            // and there is still no auto-reload. Stop the heap poll
+            // — the process is dead; reload() restarts it.
+            player.logTerminationReport()
+            player.stopHeapPolling()
             Task { @MainActor in
                 self.player.isLoading = false
                 self.player.loadError = "The game process stopped — this usually means it ran out of memory. Try reloading, and if it keeps happening, tell Kairi at what point it stops."
@@ -1038,6 +1166,9 @@ struct PlayerView: View {
             // async and must start while the web view is still
             // alive; its line lands at the end of the log.
             player.logVideoSummary()
+            // Build 38: same pattern for the heap — one final
+            // reading at exit, while the web view is still alive.
+            player.logHeapAtExit()
             if let started = sessionStartedAt {
                 AppSettings.addPlayTime(Date().timeIntervalSince(started), for: game.folderName)
                 sessionStartedAt = nil
