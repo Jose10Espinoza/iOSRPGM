@@ -31,6 +31,29 @@ import Foundation
 /// crash-off will turn it off again — the finding stays visible as
 /// "you turned it back on", but the app respects the choice.
 ///
+/// Build 37 — the scan FALSE-POSITIVELY flagged Yanfly plugins
+/// (read from the evidence, not guessed): Yanfly's shared
+/// `Yanfly.Util.displayError` helper — copy-pasted into
+/// YEP_BattleAICore, YEP_BattleEngineCore and most other Yanfly
+/// plugins — calls `require('nw.gui')` to open the dev tools, but
+/// ONLY inside `if (Utils.isNwjs() && Utils.isOptionValid('test'))`.
+/// On iOS that branch is unreachable dead code: the game never runs
+/// under NW.js, so the require can never execute, throw, or break
+/// boot. The scan flagged it anyway (the bare-`require(` rule —
+/// the named-module rule can never fire on a real call, because
+/// stripping removes the string literal) and at 05:15:24Z on
+/// 2026-12-08 turned off 21 plugins, including YEP_BattleAICore
+/// and YEP_BattleEngineCore; JB's boot code then called
+/// `DataManager.processCoreAINotetags1`, which BattleAICore
+/// defines, and the game died at boot. Turning BattleAICore back
+/// on fixed the boot (Jose, 2026-12-07). The fix is in
+/// `blankEnvironmentGuardedBlocks` below: code that can only run
+/// under NW.js / Node is blanked before the rules see it, so a
+/// guarded require no longer flags, while an unguarded one still
+/// does. A fresh scan that finds nothing also clears a stale
+/// incompatible/review record, so a plugin the fixed scan now
+/// passes stops showing the old label.
+///
 /// Records live in Documents/PluginStatus/<folder>.json — outside the
 /// game folder, next to Covers/ and Saves/. Restoring plugins.js from
 /// backup clears them (the file is back to its original state).
@@ -427,13 +450,113 @@ enum PluginCompatibilityChecker {
         return out
     }
 
+    // MARK: NW.js / Node-guarded blocks (build 37)
+
+    /// Blank the bodies of `if` blocks whose condition can only be
+    /// true under NW.js / Node — code that can never execute in the
+    /// iOS web view — before the incompatible rules see it. The
+    /// false positive that broke the game (see the header): Yanfly's
+    /// `require('nw.gui')` dev-tools call, guarded by
+    /// `Utils.isNwjs() && Utils.isOptionValid('test')`.
+    ///
+    /// A block is blanked when its condition contains `isNwjs`,
+    /// `typeof require`, or `typeof nw`. Only the BODY is blanked,
+    /// never the condition itself (a require in the condition still
+    /// executes on iOS and still flags) and never an `else` branch
+    /// (it runs precisely when the guard is false). Blanked
+    /// characters become spaces, newlines kept, so line numbers for
+    /// other matches survive. If the block cannot be parsed cleanly
+    /// (unbalanced braces, no closing paren/semicolon within the
+    /// bound), it is left alone — the safe direction: a possible
+    /// false positive, never a false negative. Runs on the
+    /// already-stripped code, so strings/comments cannot fake a
+    /// guard (their contents are spaces by then).
+    static func blankEnvironmentGuardedBlocks(_ code: String) -> String {
+        var chars = Array(code)
+        let n = chars.count
+        func isIdentChar(_ c: Character) -> Bool {
+            c.isLetter || c.isNumber || c == "_" || c == "$"
+        }
+        func isSpace(_ c: Character) -> Bool {
+            c == " " || c == "\t" || c == "\n" || c == "\r"
+        }
+        var i = 0
+        while i < n {
+            guard chars[i] == "i", i + 1 < n, chars[i + 1] == "f" else { i += 1; continue }
+            let beforeOK = i == 0 || !isIdentChar(chars[i - 1])
+            let afterOK = i + 2 >= n || !isIdentChar(chars[i + 2])
+            guard beforeOK && afterOK else { i += 1; continue }
+            var j = i + 2
+            while j < n && isSpace(chars[j]) { j += 1 }
+            guard j < n, chars[j] == "(" else { i += 1; continue }
+            var depth = 0
+            var k = j
+            var condEnd = -1
+            while k < n && k - j < 1000 {
+                if chars[k] == "(" { depth += 1 }
+                else if chars[k] == ")" {
+                    depth -= 1
+                    if depth == 0 { condEnd = k; break }
+                }
+                k += 1
+            }
+            guard condEnd > 0 else { i += 1; continue }
+            let cond = String(chars[(j + 1)..<condEnd])
+            let guarded = cond.contains("isNwjs") || cond.contains("typeof require") || cond.contains("typeof nw")
+            guard guarded else { i = condEnd + 1; continue }
+            var m = condEnd + 1
+            while m < n && isSpace(chars[m]) { m += 1 }
+            if m < n && chars[m] == "{" {
+                var bdepth = 0
+                var p = m
+                var blockEnd = -1
+                while p < n {
+                    if chars[p] == "{" { bdepth += 1 }
+                    else if chars[p] == "}" {
+                        bdepth -= 1
+                        if bdepth == 0 { blockEnd = p; break }
+                    }
+                    p += 1
+                }
+                guard blockEnd > 0 else { i = m + 1; continue }
+                for q in (m + 1)..<blockEnd where chars[q] != "\n" && chars[q] != "\r" {
+                    chars[q] = " "
+                }
+                i = blockEnd + 1
+            } else {
+                var p = m
+                var semi = -1
+                while p < n && p - m < 500 {
+                    if chars[p] == ";" { semi = p; break }
+                    p += 1
+                }
+                guard semi > 0 else { i = m + 1; continue }
+                for q in m...semi where chars[q] != "\n" && chars[q] != "\r" {
+                    chars[q] = " "
+                }
+                i = semi + 1
+            }
+        }
+        return String(chars)
+    }
+
     // MARK: Findings for one plugin file
 
     /// The findings for one plugin's source: at most one
     /// incompatible reason (first matching rule wins) plus any
     /// review findings. Empty when the plugin looks clean.
+    ///
+    /// Build 37: the incompatible rules run on the code AFTER
+    /// NW.js/Node-guarded blocks are blanked (see
+    /// `blankEnvironmentGuardedBlocks`) — a require that can only
+    /// execute on desktop is dead code on iOS and must not flag.
+    /// Note the named-module rule above can only match a module
+    /// name that survives stripping: a real `require('nw.gui')`
+    /// call has its string literal stripped, so the bare-require
+    /// rule is the one that fires on it — the blanking is what
+    /// keeps a guarded call from reaching that rule.
     static func findings(for source: String, pluginName: String) -> [PluginCompatFinding] {
-        let code = strip(source, keepStrings: false)
+        let code = blankEnvironmentGuardedBlocks(strip(source, keepStrings: false))
         let range = NSRange(code.startIndex..., in: code)
         // The require() rule must not fire on a plugin that defines
         // its own require().
@@ -513,6 +636,18 @@ enum PluginCompatibilityChecker {
             guard let source = pluginSource(for: entry.name, game: game) else { continue }
             checked += 1
             let findings = findings(for: source, pluginName: entry.name)
+            if findings.isEmpty,
+               let existing = records[entry.name],
+               existing.kind != .crashed {
+                // Build 37: the fresh scan finds nothing, so a
+                // scan-owned label (incompatible/review) is stale
+                // — e.g. YEP_BattleAICore after the guarded-require
+                // fix. Drop it so the Plugins sheet stops showing
+                // the old reason. A crash record is never touched
+                // by the scan: it is load history, not a scan
+                // verdict.
+                PluginCompatibilityStore.removeRecord(game: game, plugin: entry.name)
+            }
             for finding in findings {
                 switch finding.kind {
                 case .incompatible:

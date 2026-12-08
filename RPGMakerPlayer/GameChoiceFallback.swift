@@ -187,8 +187,52 @@ import Foundation
 ///   fallback, so a future plugin update does not re-break
 ///   detection. Verified in the Node harness: Drill rendering
 ///   -> standard window untouched; Drill absent -> clamped;
-///   Drill appearing late -> switched, window returned
-///   off-screen; Drill never rendering -> fallback + clamped.
+/// Build 37 — the fade is frame-driven and slow, and the
+/// "rendering" bar was too low (read from Jose's
+/// 2026-12-08T06:10:09Z log, iOSRPGM-debug-5d1c0985.log, + Drill's
+/// own source, DrillUp/drill_plugins — not guessed):
+/// - The volume choice decided "drill ok" 530 ms after open with
+///   button [0] at opacity 6/255 and the rest at 0 — opacity 6 is
+///   invisible to the eye, yet it counted as "rendering", so the
+///   standard window stayed hidden (y=2016) and Jose saw nothing.
+///   The Yes/No choice did the same (1/2, op=6/0) and Jose waited
+///   ~11 s before answering; the Asuna questions repeat it.
+/// - The fade code (Drill_CoreOfSelectableButton.js,
+///   drill_sprite_updateButtonStartMove): each frame while the
+///   window is open-and-active, foldTime += 1; the button's
+///   opacity is recomputed as selected_opacity_default *
+///   clamp(foldTime - delay, 0, slideTime) / slideTime. The game's
+///   style (DCB style 1 -> COSB style 12, "对话选项-简单按钮"):
+///   slideTime = 20 frames, per-button stagger 5 frames
+///   (button i's delay = i*5), unselected target = 120
+///   (selected_opacity_default), selected button ramps 120 -> 255
+///   over 20 frames. So a button reaches full opacity after 20
+///   frames (button 0) to 40 frames (button 4) — and the log's
+///   op=6 at 530 ms / op=114 at 2.15 s is consistent with the game
+///   running at roughly 12-15 fps on the phone, i.e. a full fade
+///   takes ~1.5-3.5 s of wall clock, LONGER than the shim's 2 s
+///   deadline. Deciding "ok" on the first frame with opacity > 0
+///   is deciding on a button that has barely started fading.
+/// - The fix, therefore: a button counts as rendering only when
+///   its opacity is actually visible — >= 60, half the style's
+///   120 unselected target (NOT 128: unselected buttons max out
+///   at 120, so 128 could never be reached by them; only the
+///   selected button reaches 255) — AND the layer and button-group
+///   opacities are also >= 60. Drill counts as OK only when EVERY
+///   button is visibly rendering (all options must be seen, not
+///   just one). No early decision: wait until all-visible OR the
+///   ~2 s deadline; at the deadline, SHOW the standard window
+///   (build 33 behaviour — invisible choices are a functional
+///   break, double UI is cosmetic, so visibility wins) and KEEP
+///   watching Drill until ~6 s; if Drill later becomes fully
+///   visible, hide the standard window again and restore Drill.
+///   Opacity is logged over time per choice (0 / 500 ms / 1 s /
+///   2 s / 3 s) so the next log proves whether the fade completes
+///   or stalls. The fallback now HIDES the group instead of
+///   destroying it — Drill's own rebuild
+///   (drill_sprite_rebuild) destroys the old layer before
+///   building a fresh one per choice, so hiding is safe and lets
+///   the hidden buttons keep fading for the late switch.
 enum GameChoiceFallback {
     /// Injected at document start, after the input bridge. It waits
     /// for the choice-window class to exist before installing, so it
@@ -261,6 +305,27 @@ enum GameChoiceFallback {
         // being watched); called when the choice closes so a
         // fallback can never reopen a window already answered.
         var stopEval = null;
+        // Stop for the standard-window watch started by a Drill
+        // fallback (subordinate to the Drill evaluation — the
+        // Drill finish() calls it). Null when no such watch runs.
+        var stopStandardWatch = null;
+        // Build 37 — the visibility bar, grounded in Drill's own
+        // source (see the header): the game's COSB style 12 fades
+        // unselected buttons to 120 over 20 frames with a 5-frame
+        // per-button stagger, and the selected button to 255.
+        // 60 is half the unselected target: a button at 60 is
+        // unmistakably visible, a button at 6 (the old bar, any
+        // opacity > 0) is not. 128 would be wrong for this game —
+        // unselected buttons max out at 120 and could never reach
+        // it. The same bar applies to the layer and button-group
+        // opacities (they sit at 255 — no ramp in COSB — but the
+        // check is the safety net if Drill ever fades them).
+        var VIS_OP = 60;
+        // Phase-1 deadline: show the standard window if Drill is
+        // not fully visible by now. Phase-2 bound: stop watching
+        // for a late Drill appearance after this long.
+        var DRILL_DEADLINE_MS = 2000;
+        var DRILL_GIVEUP_MS = 6000;
         // A fallback that flipped Drill off for one choice, and
         // which flag name it flipped (build 34: v1.2 DCB vs v1.4
         // DCBu — the restore must write the same field).
@@ -393,17 +458,29 @@ enum GameChoiceFallback {
         }
 
         // One inspection of the group right now. rendering counts
-        // buttons that are actually on screen; allResolved is true
-        // once every bitmap has loaded or errored (no more waiting
-        // will change the picture); allErrored is true when every
-        // bitmap failed - no ramp-in can save those.
+        // buttons that are actually VISIBLE on screen (build 37:
+        // opacity >= VIS_OP, not merely > 0 — the old bar decided
+        // "drill ok" on a button at opacity 6, invisible to the
+        // eye, 530 ms after open); allVisible is true only when
+        // EVERY button is visibly rendering, so a choice with one
+        // faded-in option and four invisible ones still falls
+        // back. allResolved is true once every bitmap has loaded
+        // or errored (no more waiting will change the picture);
+        // allErrored is true when every bitmap failed - no ramp-in
+        // can save those. layerOp/btnOp are the layer and
+        // button-group opacities (255 when Drill does not fade
+        // them); a button only counts when they are visible too.
         function describeGroup(g, gw, gh) {
-          var out = { total: 0, rendering: 0, allResolved: true, allErrored: false, allOutOfBounds: false, detail: '' };
+          var out = { total: 0, rendering: 0, allResolved: true, allErrored: false, allOutOfBounds: false,
+                      allVisible: false, layerOp: 255, btnOp: 255, ops: '', detail: '' };
           if (!g || !g.layer) {
             out.detail = 'no Drill layer sprite (group not built yet)';
             out.allResolved = false;
             return out;
           }
+          try { if (typeof g.layer.opacity === 'number') out.layerOp = g.layer.opacity; } catch (e) {}
+          try { if (g.btn && typeof g.btn.opacity === 'number') out.btnOp = g.btn.opacity; } catch (e) {}
+          var layerVisible = out.layerOp >= VIS_OP && out.btnOp >= VIS_OP;
           var tank = g.layer._drill_button_spriteTank || [];
           // Button positions are relative to the COSB content
           // layer: `._layer_context` in COSB v1.7 (this game),
@@ -416,6 +493,7 @@ enum GameChoiceFallback {
           var cx = ctx ? ctx.x : 0, cy = ctx ? ctx.y : 0;
           try { cx += (g.layer.x || 0) + (g.btn.x || 0); cy += (g.layer.y || 0) + (g.btn.y || 0); } catch (e) {}
           var parts = [];
+          var opsArr = [];
           var outCount = 0, errCount = 0;
           for (var i = 0; i < tank.length; i++) {
             var s = tank[i];
@@ -426,7 +504,9 @@ enum GameChoiceFallback {
             var inBounds = gw > 0 && ax >= 0 && ay >= 0 && ax < gw && ay < gh;
             if (!inBounds) outCount++;
             if (st.errored) errCount++;
-            var rendering = !!s.visible && (s.opacity || 0) > 0 && st.ready && inBounds;
+            var op = (typeof s.opacity === 'number') ? s.opacity : 0;
+            opsArr.push(Math.round(op));
+            var rendering = !!s.visible && op >= VIS_OP && st.ready && inBounds && layerVisible;
             if (rendering) out.rendering++;
             if (!st.ready && !st.errored) out.allResolved = false;
             parts.push('[' + i + '] (' + Math.round(ax) + ',' + Math.round(ay) + ') ' + st.w + 'x' + st.h +
@@ -435,8 +515,11 @@ enum GameChoiceFallback {
           }
           out.allErrored = out.total > 0 && errCount === out.total;
           out.allOutOfBounds = out.total > 0 && outCount === out.total;
+          out.allVisible = out.total > 0 && out.rendering === out.total;
+          out.ops = opsArr.join(',');
           out.detail = 'group at (' + cx + ',' + cy + ') layerVis=' + !!g.layer.visible +
-            ' btnVis=' + !!g.btn.visible + ' | ' + parts.join(' ; ');
+            ' btnVis=' + !!g.btn.visible + ' layerOp=' + Math.round(out.layerOp) + ' btnOp=' + Math.round(out.btnOp) +
+            ' | ' + parts.join(' ; ');
           return out;
         }
 
@@ -504,127 +587,204 @@ enum GameChoiceFallback {
           if (drillCandidate) {
             evaluateDrill(win, gw, gh, texts, null);
           } else {
-            try { watchStandard(win, flag, texts, gw, gh); }
+            try { stopEval = watchStandard(win, flag, texts, gw, gh, false, function () { evaluating = false; }); }
             catch (e) { evaluating = false; }
           }
           return;
         }
 
-        // ---- Drill evaluation (build 32, fixed in build 34) ----
-        // Runs when Drill is the renderer for this choice. One
-        // decision within ~2 s: buttons rendering -> log and
-        // touch nothing (the standard window stays where Drill
-        // put it, off-screen); buttons never rendering ->
-        // fall back to the standard window (which is then handed
-        // to the standard watch so it gets clamped into view).
+        // ---- Drill evaluation (build 32, fixed in build 34, reworked in build 37) ----
+        // Runs when Drill is the renderer for this choice. Two phases:
+        // Phase 1 (until the ~2 s deadline): wait for EVERY button to
+        // become visibly rendering (opacity >= VIS_OP + layer visible).
+        // All-visible -> log 'choice drill ok' and touch nothing.
+        // Phase 2 (deadline -> ~6 s): the standard window was shown at
+        // the deadline — invisible choices are a functional break,
+        // double UI is cosmetic, so visibility wins — and the shim
+        // KEEPS watching Drill; if it becomes fully visible, restore
+        // it (un-hide the group, flag back on, standard window back
+        // off-screen) and stop. All bitmaps errored decides at once
+        // in either phase (no ramp-in can save those). Nothing else
+        // decides early: the fade is frame-driven and slow on this
+        // phone (~12-15 fps, 20-frame slide + 5-frame stagger, so a
+        // full fade takes ~1.5-3.5 s), so a resolved-but-still-fading
+        // group is healthy, not broken. Opacity is logged over time
+        // (0 / 500 ms / 1 s / 2 s / 3 s) so the next log proves
+        // whether the fade completes or stalls.
         // `restoreStandard`, when given, undoes a standard-watch
         // clamp that already happened before Drill was detected
         // (late-appearing group) — it returns the window to
         // Drill's own hiding spot, y = boxHeight*2.
         function evaluateDrill(win, gw, gh, texts, restoreStandard) {
           var frame = 0;
-          var decided = false;
+          var drillDone = false;
           var clamped = false;
+          var phase = 1;
           var startMs = Date.now();
-          var deadlineMs = startMs + 2000;
+          var deadlineMs = startMs + DRILL_DEADLINE_MS;
+          var giveUpMs = startMs + DRILL_GIVEUP_MS;
           var deadlineTimer = null;
+          var fadeMarks = [0, 500, 1000, 2000, 3000];
+          var nextFadeMark = 0;
 
-          function stopTimers() {
+          function stopDrillTimers() {
+            drillDone = true;
             try { if (deadlineTimer) { clearInterval(deadlineTimer); deadlineTimer = null; } } catch (e) {}
           }
+          // Full cleanup: Drill timers + the subordinate standard
+          // watch (if a fallback started one) + the evaluating
+          // flag. This is the stopEval slot, so the choice-close
+          // path stops everything.
           function finish() {
-            decided = true; evaluating = false; stopTimers(); stopEval = null;
+            stopDrillTimers();
+            evaluating = false;
+            try { if (stopStandardWatch) { var s = stopStandardWatch; stopStandardWatch = null; s(); } } catch (e) {}
+            if (stopEval === finish) stopEval = null;
           }
           stopEval = finish;
 
+          function logFade(report) {
+            try {
+              send('choice drill fade: t=' + (Date.now() - startMs) + 'ms phase=' + phase +
+                ' layerOp=' + Math.round(report.layerOp) + ' btnOp=' + Math.round(report.btnOp) +
+                ' ops=[' + report.ops + '] rendering=' + report.rendering + '/' + report.total);
+            } catch (e) {}
+          }
+
+          function flagAndGroupSnapshot() {
+            var flag2 = drillFlag();
+            var g2 = drillGroup();
+            return 'drillEnabled=' + flag2.value + ' group=' + (g2 ? (g2.layer ? 'built' : 'sprite-no-layer') : 'missing') +
+              ' buttons=' + buttonCount(g2) + ' win[' + winState(win) + ']';
+          }
+
           function evaluate() {
-            if (decided) return;
+            if (drillDone) return;
+            // Answered while watching: stop silently — a fallback
+            // now would reopen a closed window. The 200 ms grace
+            // covers the open transient (the window starts closed).
+            var stillOpen = false;
+            try { stillOpen = !!win.visible && !!win.active; } catch (e) {}
+            if (!stillOpen && (Date.now() - startMs) > 200) { finish(); return; }
             var g = drillGroup();
             var report = describeGroup(g, gw, gh);
-            // Drill OK: at least one button is actually rendering.
-            if (report.rendering > 0) {
+            var now = Date.now();
+            var el = now - startMs;
+            if (nextFadeMark < fadeMarks.length && el >= fadeMarks[nextFadeMark]) {
+              logFade(report);
+              nextFadeMark++;
+            }
+            // Drill fully visible: EVERY button actually rendering.
+            if (report.allVisible) {
+              if (phase === 2) {
+                // Late switch: Drill faded in after the standard
+                // window was shown. Restore it — un-hide the group,
+                // flag back on, standard window back off-screen.
+                // finish() (below) stops the standard watch, so it
+                // cannot clamp the window back into view.
+                try {
+                  var g2 = drillGroup();
+                  if (g2 && g2.btn) g2.btn.visible = true;
+                } catch (e) {}
+                try {
+                  var f2 = drillFlag();
+                  if (f2.name && window.$gameSystem) $gameSystem[f2.name] = true;
+                } catch (e) {}
+                fallbackArmed = false; fallbackFlagName = null;
+                try {
+                  var by = 2016;
+                  try { if (window.Graphics && Graphics.boxHeight) by = Graphics.boxHeight * 2; } catch (e2) {}
+                  win.y = by;
+                } catch (e) {}
+                finish();
+                send('choice drill late: Drill became fully visible at t=' + el + 'ms - standard window hidden again, Drill restored - ' + report.detail);
+                return;
+              }
               try { if (restoreStandard) restoreStandard(); } catch (e) {}
               finish();
               send('choice drill ok: ' + report.rendering + '/' + report.total + ' buttons rendering - standard window left as the game left it - ' + report.detail);
               return;
             }
-            // Decide when to stop waiting. Healthy buttons ramp
-            // their opacity in over ~15 frames after their bitmaps
-            // resolve, so a resolved-but-still-invisible group gets
-            // 45 frames before it counts as broken - deciding on
-            // frame 1 would false-positive on every healthy choice.
-            // All bitmaps errored can never ramp in, so that decides
-            // at once. A group that never builds, and anything
-            // still undecided at the 2 s wall-clock deadline,
-            // decides then: the deadline is what closes the hole
-            // build 30 left, where "not detected" logged and did
-            // nothing. Never-built is a fallback, not a log line.
-            var now = Date.now();
-            var failNow = false;
-            var failReason = '';
-            if (report.allErrored) { failNow = true; failReason = 'all button images failed to load'; }
-            else if (report.allResolved && frame >= 45) { failNow = true; failReason = 'buttons never became visible'; }
-            else if (frame >= 90) { failNow = true; failReason = 'button images never resolved'; }
-            else if (now >= deadlineMs) { failNow = true; failReason = 'no rendering buttons within 2s'; }
-            if (!failNow) return;
-            // Every button is outside the game area but its image
-            // is fine: pull the group back on screen once, through
-            // the core's own setPosition (the frame update
-            // re-applies data x/y, so writing the context layer
-            // directly would be overwritten). Then re-evaluate
-            // against the same deadline.
-            if (report.allOutOfBounds && !clamped && g && g.layer) {
-              try {
-                var ctx = g.layer._drill_contextLayer;
-                var data = g.layer._drill_data;
-                if (ctx && data && typeof g.layer.drill_COSB_setPosition === 'function') {
-                  var minX = 0, minY = 0, maxX = 0, maxY = 0, first = true;
-                  var tank = g.layer._drill_button_spriteTank || [];
-                  for (var i = 0; i < tank.length; i++) {
-                    var s = tank[i]; if (!s) continue;
-                    var st = bitmapState(s.bitmap);
-                    var hw = (st.w || 100) / 2, hh = (st.h || 100) / 2;
-                    var x0 = ctx.x + (s.x || 0) - hw, x1 = ctx.x + (s.x || 0) + hw;
-                    var y0 = ctx.y + (s.y || 0) - hh, y1 = ctx.y + (s.y || 0) + hh;
-                    if (first) { minX = x0; maxX = x1; minY = y0; maxY = y1; first = false; }
-                    else { minX = Math.min(minX, x0); maxX = Math.max(maxX, x1); minY = Math.min(minY, y0); maxY = Math.max(maxY, y1); }
-                  }
-                  var dx = 0, dy = 0;
-                  if (minX < 0) dx = -minX; else if (maxX > gw) dx = gw - maxX;
-                  if (minY < 0) dy = -minY; else if (maxY > gh) dy = gh - maxY;
-                  if (dx !== 0 || dy !== 0) {
-                    clamped = true;
-                    g.layer.drill_COSB_setPosition(ctx.x + dx, ctx.y + dy);
-                    send('choice clamp: group was out of bounds, moved by (' + dx + ',' + dy + ') - re-checking');
-                    frame = 0;
-                    return;
-                  }
-                }
-              } catch (e) {}
+            // All bitmaps errored: no ramp-in can save these. In
+            // phase 1 the standard window takes over (Drill eval
+            // ends, standard watch runs on); in phase 2 the
+            // standard window simply stays.
+            if (report.allErrored) {
+              if (phase === 1) {
+                stopDrillTimers();
+                send('choice drill not rendering after ' + frame + ' frames (all button images failed to load): ' + flagAndGroupSnapshot() + ' - ' + report.detail);
+                fallbackToStandardWindow(win, 'all button images failed to load', gw, gh, texts);
+              } else {
+                finish();
+                send('choice drill late: bitmaps errored, standard window stays - ' + report.detail);
+              }
+              return;
             }
-            var flag2 = drillFlag();
-            var g2 = drillGroup();
-            var snapshot = 'drillEnabled=' + flag2.value + ' group=' + (g2 ? (g2.layer ? 'built' : 'sprite-no-layer') : 'missing') +
-              ' buttons=' + buttonCount(g2) + ' win[' + winState(win) + ']';
-            finish();
-            if (report.total === 0) {
-              send('choice drill missing: no button group/buttons found after ' + frame + ' frames (' + failReason + ') ' + snapshot + ' - ' + report.detail);
-            } else {
-              send('choice drill not rendering after ' + frame + ' frames (' + failReason + '): ' + snapshot + ' - ' + report.detail);
+            if (phase === 1) {
+              // Every button is outside the game area but its image
+              // is fine: pull the group back on screen once, through
+              // the core's own setPosition (the frame update
+              // re-applies data x/y, so writing the context layer
+              // directly would be overwritten). Then re-evaluate
+              // against the same deadline — the fade does not
+              // restart, only the position changed.
+              if (report.allOutOfBounds && !clamped && g && g.layer) {
+                try {
+                  var ctx = g.layer._drill_contextLayer;
+                  var data = g.layer._drill_data;
+                  if (ctx && data && typeof g.layer.drill_COSB_setPosition === 'function') {
+                    var minX = 0, minY = 0, maxX = 0, maxY = 0, first = true;
+                    var tank = g.layer._drill_button_spriteTank || [];
+                    for (var i = 0; i < tank.length; i++) {
+                      var s = tank[i]; if (!s) continue;
+                      var st = bitmapState(s.bitmap);
+                      var hw = (st.w || 100) / 2, hh = (st.h || 100) / 2;
+                      var x0 = ctx.x + (s.x || 0) - hw, x1 = ctx.x + (s.x || 0) + hw;
+                      var y0 = ctx.y + (s.y || 0) - hh, y1 = ctx.y + (s.y || 0) + hh;
+                      if (first) { minX = x0; maxX = x1; minY = y0; maxY = y1; first = false; }
+                      else { minX = Math.min(minX, x0); maxX = Math.max(maxX, x1); minY = Math.min(minY, y0); maxY = Math.max(maxY, y1); }
+                    }
+                    var dx = 0, dy = 0;
+                    if (minX < 0) dx = -minX; else if (maxX > gw) dx = gw - maxX;
+                    if (minY < 0) dy = -minY; else if (maxY > gh) dy = gh - maxY;
+                    if (dx !== 0 || dy !== 0) {
+                      clamped = true;
+                      g.layer.drill_COSB_setPosition(ctx.x + dx, ctx.y + dy);
+                      send('choice clamp: group was out of bounds, moved by (' + dx + ',' + dy + ') - re-checking');
+                      return;
+                    }
+                  }
+                } catch (e) {}
+              }
+              // Deadline: not fully visible yet. Show the standard
+              // window (visibility wins over double UI) and keep
+              // watching Drill in phase 2 — do NOT finish.
+              if (now >= deadlineMs) {
+                phase = 2;
+                send('choice drill deadline: not fully visible after ' + DRILL_DEADLINE_MS + 'ms (' + report.rendering + '/' + report.total + ' rendering) - showing standard window, still watching Drill - ' + report.detail);
+                fallbackToStandardWindow(win, 'not fully visible within 2s', gw, gh, texts);
+                return;
+              }
+              return;
             }
-            fallbackToStandardWindow(win, failReason, gw, gh, texts);
+            // Phase 2: keep watching until the give-up bound.
+            if (now >= giveUpMs) {
+              finish();
+              send('choice drill: Drill never became fully visible within ' + DRILL_GIVEUP_MS + 'ms - standard window stays - ' + report.detail);
+              return;
+            }
           }
 
           function rafTick() {
-            if (decided) return;
+            if (drillDone) return;
             frame++;
             evaluate();
-            if (!decided) requestAnimationFrame(rafTick);
+            if (!drillDone) requestAnimationFrame(rafTick);
           }
           // Wall-clock enforcement: if requestAnimationFrame stalls
           // (throttled webview), the interval still drives the
-          // 2 s deadline decision. Both paths call the same
-          // evaluate(); the decided flag makes them idempotent.
+          // deadline decisions. Both paths call the same
+          // evaluate(); the drillDone flag makes them idempotent.
           deadlineTimer = setInterval(function () { evaluate(); }, 100);
           requestAnimationFrame(rafTick);
         }
@@ -694,8 +854,15 @@ enum GameChoiceFallback {
           return v;
         }
 
-        function watchStandard(win, flag, texts, gw, gh) {
-          evaluating = true;
+        // Returns its stop function: the CALLER owns the choice
+        // lifetime (evaluating / stopEval) — this watch is a
+        // subordinate that only stops its own timer and calls
+        // onStop. `skipDrillRecheck` is true when the watch was
+        // started by a Drill fallback (build 37): the Drill
+        // evaluation is already watching for a late Drill
+        // appearance in phase 2, and this watch must not fight it
+        // by switching back to a fresh Drill evaluation.
+        function watchStandard(win, flag, texts, gw, gh, skipDrillRecheck, onStop) {
           try { win.__iosrpgm_updateCount = 0; } catch (e) {}
           var startMs = Date.now();
           var stopped = false;
@@ -764,13 +931,12 @@ enum GameChoiceFallback {
             }
           }
 
-          function stop() {
+          function stopWatch() {
+            if (stopped) return;
             stopped = true;
-            evaluating = false;
-            stopEval = null;
             try { clearInterval(pollTimer); } catch (e) {}
+            if (onStop) { try { onStop(); } catch (e) {} }
           }
-          stopEval = stop;
           var pollTimer = null;
           send(snapshot('choice standard state'));
           pollTimer = setInterval(function () {
@@ -781,7 +947,7 @@ enum GameChoiceFallback {
               // closed/inactive — stop, never reopen it.
               var stillOpen = false;
               try { stillOpen = !!win.visible && !!win.active; } catch (e) {}
-              if (!stillOpen && t > 200) { stop(); return; }
+              if (!stillOpen && t > 200) { stopWatch(); return; }
               // Drill appeared after start (flag flipped / layer
               // built late — e.g. the group was still building
               // when the choice opened): stop the standard watch
@@ -792,13 +958,15 @@ enum GameChoiceFallback {
               // the first 500 ms: a Drill group is built within
               // a frame or two of the flag flipping true, which
               // happens before a choice opens — later than that
-              // it is a standard choice, full stop.
-              if (t < 500) {
+              // it is a standard choice, full stop. Skipped when
+              // this watch was started by a Drill fallback: the
+              // phase-2 Drill watch owns the late switch there.
+              if (!skipDrillRecheck && t < 500) {
                 var dg = drillGroup();
                 var df = drillFlag();
                 if (df.value === true || (dg && dg.layer) || buttonCount(dg) > 0) {
                   var wasClamped = clamped;
-                  stop();
+                  stopWatch();
                   evaluating = true;
                   evaluateDrill(win, gw, gh, texts, wasClamped ? function () {
                     try {
@@ -813,27 +981,31 @@ enum GameChoiceFallback {
               }
               if (t >= 3000) {
                 send(snapshot('choice standard final'));
-                stop();
+                stopWatch();
                 return;
               }
               rescue();
               if (t === 500 || (t >= 500 && t < 650) || (t >= 1900 && t < 2100)) send(snapshot('choice standard state'));
-            } catch (e) { stop(); }
+            } catch (e) { stopWatch(); }
           }, 100);
+          return stopWatch;
         }
 
         function fallbackToStandardWindow(win, reason, gw, gh, texts) {
-          // 1. Hide the Drill group for this choice.
+          // 1. Hide the Drill group for this choice — hide ONLY,
+          //    do not destroy it (build 37). The hidden buttons
+          //    keep fading underneath (MV updates children
+          //    regardless of visibility, and the foldTime gate is
+          //    the window being open-and-active, which the shown
+          //    standard window is), so the phase-2 watch can still
+          //    see Drill become fully visible and switch back.
+          //    Drill's own rebuild (drill_sprite_rebuild) destroys
+          //    the old layer before building a fresh one per
+          //    choice, so leaving it in place cannot leak a stale
+          //    layer into the next choice.
           try {
             var g = drillGroup();
-            if (g && g.btn) {
-              g.btn.visible = false;
-              if (g.layer) {
-                try { g.layer.drill_COSB_destroy(); } catch (e) {}
-                try { if ('_drill_layer_sprite' in g.btn) g.btn._drill_layer_sprite = null; } catch (e) {}
-                try { if ('_drill_layerSprite' in g.btn) g.btn._drill_layerSprite = null; } catch (e) {}
-              }
-            }
+            if (g && g.btn) g.btn.visible = false;
           } catch (e) {}
           // 2. Flip Drill off so the standard window's visibility
           //    check (drill_DCBo_isVisible) passes, then refresh it
@@ -862,10 +1034,14 @@ enum GameChoiceFallback {
           // 3. The window sits where Drill left it (y =
           //    boxHeight*2, off-screen) — hand it to the standard
           //    watch so it gets clamped into view like any
-          //    standard choice, instead of showing nothing.
-          //    The watch's Drill re-check sees the flag off and
-          //    the layer destroyed, so it stays a standard watch.
-          try { watchStandard(win, { value: false }, texts || [], gw || 0, gh || 0); }
+          //    standard choice, instead of showing nothing. The
+          //    watch is subordinate to the Drill evaluation (its
+          //    stop is kept in stopStandardWatch for the Drill
+          //    finish / late switch), and its Drill re-check is
+          //    skipped — the phase-2 Drill watch owns the late
+          //    switch, and this watch must not start a second
+          //    Drill evaluation.
+          try { stopStandardWatch = watchStandard(win, { value: false }, texts || [], gw || 0, gh || 0, true, null); }
           catch (e) { evaluating = false; }
           // Re-assert for a few frames in case a per-frame
           // visibility hook races the one-time show; stops the
@@ -891,7 +1067,19 @@ enum GameChoiceFallback {
           try { if (stopEval) { var s = stopEval; stopEval = null; s(); } } catch (e) {}
           if (!fallbackArmed) return;
           fallbackArmed = false;
-          try { if (window.$gameSystem) $gameSystem._drill_DCBu_enable = true; } catch (e) {}
+          // Restore the SAME flag name the fallback flipped
+          // (build 37: the old code hardcoded the v1.4 name
+          // `_drill_DCBu_enable`, which does not exist in this
+          // game — the game runs v1.2 `_drill_DCB_enable` — so
+          // the restore was a no-op and only the next choice's
+          // start restored it).
+          try {
+            if (window.$gameSystem) {
+              var rfn2 = fallbackFlagName || '_drill_DCB_enable';
+              $gameSystem[rfn2] = true;
+              fallbackFlagName = null;
+            }
+          } catch (e) {}
         }
 
         try {

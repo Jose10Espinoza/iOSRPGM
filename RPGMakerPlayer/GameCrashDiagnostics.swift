@@ -274,6 +274,11 @@ enum GameCrashDiagnostics {
             var origIsDb = DataManager.isDatabaseLoaded;
             var wrappedIsDb = function () {
               try {
+                // Build 37: the plugin probe also runs here as a
+                // fallback if the goto hook was missed — the first
+                // isDatabaseLoaded call happens at Scene_Boot,
+                // after every plugin has executed.
+                runPluginProbe('isDatabaseLoaded');
                 var result = origIsDb.apply(this, arguments);
                 var sig = loadedSig();
                 if (!firstLogged || sig !== lastSig) {
@@ -398,7 +403,7 @@ enum GameCrashDiagnostics {
             SceneManager.goto = function (sceneClass) {
               try {
                 var nm = (sceneClass && sceneClass.name) ? String(sceneClass.name) : '';
-                if (nm === 'Scene_Boot') installDbGuard();
+                if (nm === 'Scene_Boot') { installDbGuard(); runPluginProbe('goto-Scene_Boot'); }
               } catch (e) {}
               return origGoto.apply(this, arguments);
             };
@@ -408,6 +413,64 @@ enum GameCrashDiagnostics {
           }
         } catch (e) { clearInterval(gotoTimer); }
       }, 100);
+
+      // ---------- plugin probe (build 37) ----------
+      // Diagnosis only: logs the LIVE plugin state at boot — what
+      // the phone's actual js/plugins.js says is on, whether
+      // YEP_BattleAICore's file executed (Imported flag + the
+      // DataManager functions it defines), and what the
+      // PluginStatus records say — so the next log proves the
+      // false-positive fix holds on device, instead of assuming
+      // it. Runs once, at goto(Scene_Boot) (after every plugin has
+      // executed) or, if goto was missed, on the first
+      // isDatabaseLoaded call. Read-only typeof checks + the
+      // native payload (window.__iosrpgmPluginProbe); it never
+      // changes anything. The verdict line names the remedy if
+      // the boot is still broken: BattleAICore OFF -> turn it back
+      // on in Plugins & Settings; ON but the function missing ->
+      // version mismatch, try the JB toggle instead.
+      var probeDone = false;
+      function runPluginProbe(where) {
+        if (probeDone) return;
+        probeDone = true;
+        try {
+          var p = window.__iosrpgmPluginProbe || null;
+          var fn1 = '?', fn2 = '?';
+          try { fn1 = typeof DataManager.processCoreAINotetags1; } catch (e) {}
+          try { fn2 = typeof DataManager.processCoreAINotetags2; } catch (e) {}
+          var yanfly = '?', battleAI = '?', imported = '?';
+          try { yanfly = typeof Yanfly; } catch (e) {}
+          try { battleAI = (typeof Yanfly !== 'undefined' && Yanfly) ? typeof Yanfly.BattleAI : '?'; } catch (e) {}
+          try { imported = (typeof Imported !== 'undefined' && Imported) ? String(!!Imported.YEP_BattleAICore) : '?'; } catch (e) {}
+          var jbAlias = '?';
+          try { jbAlias = (typeof JB !== 'undefined' && JB && JB.CoreAIAutoBattleActors) ? typeof JB.CoreAIAutoBattleActors.DataManager_isDatabaseLoaded : '?'; } catch (e) {}
+          send('plugin probe (' + where + '): DataManager.processCoreAINotetags1=' + fn1 +
+            ' processCoreAINotetags2=' + fn2 + ' Yanfly=' + yanfly + ' Yanfly.BattleAI=' + battleAI +
+            ' Imported.YEP_BattleAICore=' + imported + ' JB alias=' + jbAlias);
+          if (p && p.plugins) {
+            var names = ['YEP_BattleAICore', 'YEP_BattleEngineCore', 'JB_YEP_BattleAICore_AutoBattleActors'];
+            for (var i = 0; i < names.length; i++) {
+              var n = names[i];
+              var rec = p.plugins[n] || null;
+              if (!rec) { send('plugin probe: ' + n + ' — not in payload (not in plugins.js?)'); continue; }
+              send('plugin probe: ' + n + ' status=' + (rec.status ? 'ON' : 'OFF') + ' fileExists=' + !!rec.fileExists +
+                ' record=' + (rec.kind ? rec.kind + ' autoDisabled=' + !!rec.autoDisabled + ' userOverridden=' + !!rec.userOverridden : 'none') +
+                (rec.reason ? ' reason=' + String(rec.reason).slice(0, 120) : ''));
+            }
+            var verdict = 'unknown';
+            try {
+              var ba = p.plugins['YEP_BattleAICore'];
+              if (ba && ba.status && fn1 === 'function') verdict = 'OK: BattleAICore ON and its function exists — boot should proceed';
+              else if (ba && !ba.status) verdict = 'BROKEN: BattleAICore OFF on the phone — turn it back on in Plugins & Settings';
+              else if (ba && ba.status && fn1 !== 'function') verdict = 'MISMATCH: BattleAICore ON but processCoreAINotetags1 is ' + fn1 + ' — version mismatch, try the JB toggle instead';
+            } catch (e) {}
+            send('plugin probe verdict: ' + verdict + ' | onCount=' + (p.onCount != null ? p.onCount : '?') +
+              ' autoDisabled=' + ((p.autoDisabled && p.autoDisabled.length) ? p.autoDisabled.join(', ') : '(none)'));
+          } else {
+            send('plugin probe: no native payload (window.__iosrpgmPluginProbe missing)');
+          }
+        } catch (e) {}
+      }
     })();
     """
 }

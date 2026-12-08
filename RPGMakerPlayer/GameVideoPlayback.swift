@@ -78,6 +78,16 @@ import Foundation
 /// the end of `script`. The title movie has never been attempted
 /// by the game in any logged session, so the hooks exist to
 /// NAME the trigger when it finally fires.
+///
+/// Build 37 — the catch-all video observer (see the section in
+/// `script`): Jose reports the title movie DID play, yet no log
+/// has ever shown a video src/play line for a session where it
+/// played. The standard-path hooks DO install, so the movie must
+/// play through a path they do not cover — setAttribute src,
+/// <source> children, innerHTML+autoplay, or a detached element.
+/// A MutationObserver + first-seen scan logging + setAttribute /
+/// <source> hooks + playback-event listeners now record ANY video
+/// element's appearance, src, and playback, logging only.
 enum GameVideoPlayback {
     /// Freeze the obsolete inline-video polyfill as a no-op.
     /// Injected FIRST (before GameConsole), at document start:
@@ -185,7 +195,7 @@ enum GameVideoPlayback {
       // did this session, for the one-line exit summary. src is
       // stored as scheme+extension only (e.g. 'http:.mp4',
       // 'data:video/mp4') — never the full URL or file name.
-      var videoState = { seen: false, src: '', readyState: 0, played: 0, duration: 0, paused: true,
+      var videoState = { seen: false, observed: false, src: '', readyState: 0, played: 0, duration: 0, paused: true,
                          error: '', mp4Served: false, rewrites: 0, plays: 0, lastReject: '' };
       function srcKind(s) {
         try {
@@ -209,12 +219,13 @@ enum GameVideoPlayback {
       // it the way it evicted the title-screen lines.
       window.__iosrpgmVideoSummary = function () {
         try {
-          if (!videoState.seen) return 'video summary: no video element seen this session (title movie never played)';
+          if (!videoState.seen && !videoState.observed) return 'video summary: no video element seen this session (title movie never played)';
+          if (!videoState.seen) return 'video summary: video element seen but never given a src (movie never started) observed=true';
           return 'video summary: src=' + videoState.src + ' readyState=' + videoState.readyState +
             ' played=' + videoState.played.toFixed(1) + 's/' + (videoState.duration ? videoState.duration.toFixed(1) + 's' : '?') +
             ' paused=' + videoState.paused + ' error=' + (videoState.error || 'none') +
             ' mp4Served=' + videoState.mp4Served + ' rewrites=' + videoState.rewrites +
-            ' plays=' + videoState.plays + (videoState.lastReject ? ' lastReject=' + videoState.lastReject : '');
+            ' plays=' + videoState.plays + ' observed=' + videoState.observed + (videoState.lastReject ? ' lastReject=' + videoState.lastReject : '');
         } catch (e) { return 'video summary: error building summary'; }
       };
 
@@ -376,6 +387,170 @@ enum GameVideoPlayback {
           }
           return p;
         };
+      } catch (e) {}
+
+      // ---- catch-all video observer (build 37) ----
+      // Why it exists, read from the evidence (not guessed): Jose
+      // reports the title movie DID play, yet no log has ever shown
+      // a `video src set` / `video play:` / `video playVideo:` line
+      // for a session where it played, and every exit summary said
+      // "no video element seen". The hooks above cover MV's standard
+      // path (Graphics.playVideo -> _video.src property -> play()),
+      // and they DO install (the 2026-12-08T06:01:31Z log shows
+      // "video hooks installed"). But a movie can reach the screen
+      // without touching any of them: src assigned via
+      // setAttribute('src', ...) instead of the property, a <source>
+      // child element carrying the URL (video.src stays empty), an
+      // element built by innerHTML with autoplay (no play() call at
+      // all), or a detached element (the 500 ms scan only sees
+      // elements in the document). The scan below only UPDATES
+      // videoState — it never logs a line when it first sees a
+      // video, so even a video it spotted leaves no trace except
+      // the exit summary (which build 33 lacked). This section
+      // closes all of those holes with logging only — it never
+      // touches playback: a MutationObserver logs any <video> (or
+      // <source> inside one) added to the document or given a src,
+      // the scan logs the first time it sees a video with a src,
+      // setAttribute and <source> src assignments are logged, and
+      // loadeddata/playing/pause/ended/error listeners (attached
+      // once per element) log playback events — so autoplay without
+      // a play() call is recorded too, with seconds played via the
+      // scan's currentTime tracking. `seen` means a video with a
+      // src was observed; `observed` means any video element
+      // existed at all (even MV's empty Graphics._video).
+      function videoDesc(el) {
+        try {
+          var src = '';
+          try { src = el.currentSrc || el.src || ''; } catch (e) {}
+          var sources = '';
+          try {
+            var ss = el.querySelectorAll ? el.querySelectorAll('source') : [];
+            var parts = [];
+            for (var i = 0; i < ss.length; i++) parts.push(ss[i].src || ss[i].getAttribute('src') || '');
+            sources = parts.join(',');
+          } catch (e) {}
+          return 'src=' + shortSrc(src) + ' sources=[' + sources + '] autoplay=' + !!el.autoplay + ' loop=' + !!el.loop +
+            ' muted=' + !!el.muted + ' inDOM=' + !!el.isConnected +
+            ' readyState=' + (el.readyState || 0) + ' paused=' + !!el.paused;
+        } catch (e) { return '?'; }
+      }
+      function noteVideo(el, how) {
+        try {
+          if (!el || el.tagName !== 'VIDEO') return;
+          if (el.__iosrpgmObserved) return;
+          el.__iosrpgmObserved = true;
+          videoState.observed = true;
+          var hasSrc = false;
+          try { hasSrc = !!(el.currentSrc || el.src); } catch (e) {}
+          try {
+            if (!hasSrc && el.querySelectorAll) {
+              var ss = el.querySelectorAll('source');
+              for (var i = 0; i < ss.length; i++) {
+                if (ss[i].src || ss[i].getAttribute('src')) { hasSrc = true; break; }
+              }
+            }
+          } catch (e) {}
+          if (hasSrc) {
+            videoState.seen = true;
+            try { videoState.src = srcKind(el.currentSrc || el.src); } catch (e) {}
+          }
+          send('video observed (' + how + '): ' + videoDesc(el));
+          try {
+            ['loadeddata', 'playing', 'pause', 'ended', 'error'].forEach(function (ev) {
+              el.addEventListener(ev, function () {
+                try {
+                  videoState.seen = true;
+                  var cs = el.currentSrc || el.src || '';
+                  if (cs) videoState.src = srcKind(cs);
+                  send('video event ' + ev + ': src=' + shortSrc(cs) +
+                    ' currentTime=' + ((typeof el.currentTime === 'number') ? el.currentTime.toFixed(1) : '?') +
+                    ' readyState=' + (el.readyState || 0) + ' paused=' + !!el.paused);
+                } catch (e) {}
+              });
+            });
+          } catch (e) {}
+        } catch (e) {}
+      }
+      try {
+        if (window.MutationObserver && document.documentElement) {
+          var mo = new MutationObserver(function (mutations) {
+            try {
+              for (var i = 0; i < mutations.length; i++) {
+                var m = mutations[i];
+                if (m.type === 'attributes' && m.target && m.target.tagName === 'VIDEO' && m.attributeName === 'src') {
+                  noteVideo(m.target, 'src-attr');
+                  continue;
+                }
+                if (m.type === 'attributes' && m.target && m.target.tagName === 'SOURCE') {
+                  try {
+                    var v = m.target.parentNode;
+                    if (v && v.tagName === 'VIDEO') noteVideo(v, 'source-attr');
+                  } catch (e) {}
+                  continue;
+                }
+                if (m.type !== 'childList') continue;
+                var added = m.addedNodes || [];
+                for (var j = 0; j < added.length; j++) {
+                  var n = added[j];
+                  if (!n) continue;
+                  if (n.tagName === 'VIDEO') noteVideo(n, 'added');
+                  else if (n.querySelectorAll) {
+                    var vs = n.querySelectorAll('video');
+                    for (var k = 0; k < vs.length; k++) noteVideo(vs[k], 'added-nested');
+                  }
+                }
+              }
+            } catch (e) {}
+          });
+          mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+        }
+      } catch (e) {}
+      // setAttribute('src') bypasses the property setter above —
+      // log it (video elements and <source> children), then let it
+      // through unchanged.
+      try {
+        if (window.Element && Element.prototype && Element.prototype.setAttribute) {
+          var _setAttr = Element.prototype.setAttribute;
+          if (!_setAttr.__iosrpgmWrapped) {
+            var wrappedSetAttr = function (name, value) {
+              try {
+                if (this && this.tagName === 'VIDEO' && String(name).toLowerCase() === 'src') {
+                  send('video src setAttribute: ' + shortSrc(value));
+                  try {
+                    videoState.seen = true; videoState.src = srcKind(value);
+                    if (/\\.mp4([?#]|$)/i.test(String(value))) videoState.mp4Served = true;
+                  } catch (e) {}
+                } else if (this && this.tagName === 'SOURCE' && String(name).toLowerCase() === 'src') {
+                  send('video source src setAttribute: ' + shortSrc(value));
+                  try { var pv = this.parentNode; if (pv && pv.tagName === 'VIDEO') noteVideo(pv, 'source-attr'); } catch (e) {}
+                }
+              } catch (e) {}
+              return _setAttr.apply(this, arguments);
+            };
+            wrappedSetAttr.__iosrpgmWrapped = true;
+            Element.prototype.setAttribute = wrappedSetAttr;
+          }
+        }
+      } catch (e) {}
+      // <source> src property assignments (same bypass as above).
+      try {
+        var sProto = window.HTMLSourceElement && HTMLSourceElement.prototype;
+        var sDesc = sProto && Object.getOwnPropertyDescriptor(sProto, 'src');
+        if (sDesc && sDesc.set) {
+          var sOrigSet = sDesc.set;
+          Object.defineProperty(sProto, 'src', {
+            configurable: true,
+            enumerable: sDesc.enumerable,
+            get: sDesc.get,
+            set: function (v) {
+              try {
+                send('video source src set: ' + shortSrc(v));
+                try { var pv2 = this.parentNode; if (pv2 && pv2.tagName === 'VIDEO') noteVideo(pv2, 'source-set'); } catch (e) {}
+              } catch (e) {}
+              return sOrigSet.call(this, v);
+            }
+          });
+        }
       } catch (e) {}
 
       // ---- movie-request hooks (build 35) ----
@@ -586,6 +761,13 @@ enum GameVideoPlayback {
             var vs = document.querySelectorAll ? document.querySelectorAll('video') : [];
             for (var i = 0; i < vs.length; i++) {
               syncDriver(vs[i]);
+              // Build 37: first-seen logging — a video that plays
+              // without ever hitting the src setter or play() hooks
+              // (setAttribute src, <source> children, autoplay)
+              // still produces a line the first time the scan sees
+              // it with a src. Only videos WITH a src: MV's empty
+              // Graphics._video must not count as "seen".
+              try { var v0 = vs[i]; if (v0 && (v0.currentSrc || v0.src)) noteVideo(v0, 'scan'); } catch (e) {}
               try {
                 var v = vs[i];
                 var cs = v.currentSrc || v.src || '';

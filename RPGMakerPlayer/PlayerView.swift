@@ -301,6 +301,63 @@ final class GamePlayer: ObservableObject {
                 forMainFrameOnly: true
             ))
         }
+        // Build 37: the plugin probe payload (see
+        // GameCrashDiagnostics.script). The build 36 diagnostics
+        // proved the boot crash was `processCoreAINotetags1 is not
+        // a function` — YEP_BattleAICore defines it — and the
+        // 05:15:24Z scan had auto-turned BattleAICore off. This
+        // payload gives the JS probe the LIVE statuses from the
+        // phone's actual js/plugins.js plus the PluginStatus
+        // records, so the next log proves (rather than assumes)
+        // what is on and what the app auto-turned-off. Encoded
+        // with JSONEncoder (build 36 lesson — never
+        // JSONSerialization on a fragment).
+        struct PluginProbePlugin: Codable {
+            let status: Bool
+            let fileExists: Bool
+            let kind: String?
+            let reason: String?
+            let autoDisabled: Bool
+            let userOverridden: Bool
+        }
+        struct PluginProbePayload: Codable {
+            let plugins: [String: PluginProbePlugin]
+            let onCount: Int
+            let autoDisabled: [String]
+        }
+        let probeNames = ["YEP_BattleAICore", "YEP_BattleEngineCore", "JB_YEP_BattleAICore_AutoBattleActors"]
+        var probePlugins: [String: PluginProbePlugin] = [:]
+        var probeOnCount = 0
+        var probeAutoDisabled: [String] = []
+        let probeRecords = PluginCompatibilityStore.records(for: game)
+        for (name, record) in probeRecords where record.autoDisabled {
+            probeAutoDisabled.append(name)
+        }
+        if case .loaded(let probeEntries) = PluginManager.load(game: game) {
+            probeOnCount = probeEntries.filter { $0.status }.count
+            for entry in probeEntries {
+                let base = entry.name.hasSuffix(".js") ? String(entry.name.dropLast(3)) : entry.name
+                guard probeNames.contains(base) || probeRecords[entry.name] != nil || probeRecords[base] != nil else { continue }
+                let fileExists = FileManager.default.fileExists(
+                    atPath: game.rootURL.appendingPathComponent("js/plugins/\(base).js").path)
+                let record = probeRecords[entry.name] ?? probeRecords[base]
+                probePlugins[entry.name] = PluginProbePlugin(
+                    status: entry.status, fileExists: fileExists,
+                    kind: record?.kind.rawValue, reason: record?.reason,
+                    autoDisabled: record?.autoDisabled ?? false,
+                    userOverridden: record?.userOverridden ?? false
+                )
+            }
+        }
+        let probePayload = PluginProbePayload(plugins: probePlugins, onCount: probeOnCount, autoDisabled: probeAutoDisabled.sorted())
+        if let probeData = try? JSONEncoder().encode(probePayload),
+           let probeJSON = String(data: probeData, encoding: .utf8) {
+            config.userContentController.addUserScript(WKUserScript(
+                source: "window.__iosrpgmPluginProbe = \(probeJSON);",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        }
         config.userContentController.addUserScript(WKUserScript(
             source: GameVideoPlayback.script,
             injectionTime: .atDocumentStart,
