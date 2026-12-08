@@ -309,6 +309,24 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 46: the viewport/safe-area probe
+        // (GameViewportFit.swift). Logs one `viewport:` line per
+        // geometry settle — layout viewport, visual viewport,
+        // canvas rect + style + backing store, and the four
+        // env(safe-area-inset-*) values — plus the native
+        // webView frame + safeAreaInsets in
+        // refitCanvasAfterRotation. The build 44 log proved the
+        // canvas is full-height (722x451) while the photo shows
+        // a ~21 CSS px black strip at the bottom; the probe
+        // proves whether that strip is the landscape bottom
+        // safe-area inset (home indicator) and whether the
+        // viewport-fit=cover rewrite below closed it. Guarded
+        // no-op on failure; it never touches the game.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameViewportFit.probeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // Build 40: the file-backed save backend (GameSaveBackend)
         // and the image-cache sweeper (GameImageCache). The
         // backend fetches the profile's file slots from the
@@ -794,6 +812,21 @@ final class GamePlayer: ObservableObject {
         refitWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            // Build 46: the native half of the viewport probe —
+            // the web view's rect in window coordinates, its
+            // safe-area insets, the window's insets, and the
+            // screen size. The build 44 log proved the canvas is
+            // full-height (722x451) while the photo shows a ~21
+            // CSS px black strip at the bottom; if
+            // safeAreaInsets.bottom is 21 here, the strip is the
+            // landscape home-indicator inset and the
+            // viewport-fit=cover rewrite is the fix. One line per
+            // geometry change, debounced by this work item.
+            let frame = webView.convert(webView.bounds, to: nil)
+            let insets = webView.safeAreaInsets
+            let windowInsets = webView.window?.safeAreaInsets ?? .zero
+            let screen = UIScreen.main.bounds
+            DebugLog.log("viewport native: webView frame=[\(Int(frame.origin.x)),\(Int(frame.origin.y)) \(Int(frame.width))x\(Int(frame.height))] safeAreaInsets=t:\(Int(insets.top)) b:\(Int(insets.bottom)) l:\(Int(insets.left)) r:\(Int(insets.right)) windowInsets=t:\(Int(windowInsets.top)) b:\(Int(windowInsets.bottom)) l:\(Int(windowInsets.left)) r:\(Int(windowInsets.right)) screen=\(Int(screen.width))x\(Int(screen.height)) scale=\(UIScreen.main.scale)")
             self.webView.evaluateJavaScript("window.dispatchEvent(new Event('resize'));") { _, _ in }
             self.webView.evaluateJavaScript(GameRotationFit.fillMeasureScript) { [weak self] result, _ in
                 guard let self,

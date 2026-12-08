@@ -143,6 +143,12 @@ final class LocalGameServer {
     /// simply never logged them.
     private var servedDataPaths: Set<String> = []
 
+    /// Build 46: HTML paths whose viewport-rewrite outcome has
+    /// already been logged this server session (first occurrence
+    /// only — index.html is requested once per launch, but a
+    /// game's other HTML pages must not spam the log either).
+    private var loggedViewportRewritePaths: Set<String> = []
+
     /// Build 30 audit note: the request path IS percent-decoded
     /// before lookup (`removingPercentEncoding` below), and the
     /// device logs prove it works — a Chinese-named audio request
@@ -455,6 +461,26 @@ final class LocalGameServer {
             servedDataPaths.insert(relative)
             DebugLog.log("http 200 \"\(relative)\"")
         }
+        // Build 46: the bottom black strip — viewport-fit=cover.
+        // The game's index.html ships a viewport meta with no
+        // viewport-fit value, so iOS keeps the page's composited
+        // layers (the WebGL canvas) inside the safe area and the
+        // bottom ~21 CSS px under the home indicator stay black,
+        // even though the DOM layout is full-height (the build 44
+        // log proves the canvas is 722x451). The server adds
+        // viewport-fit=cover to the served bytes; the files on
+        // disk are never touched, and a document with no viewport
+        // meta is served unchanged (a meta is never invented —
+        // adding one with a width= value would change the 980 px
+        // layout viewport the engine's fit math depends on).
+        if ext == "html" || ext == "htm" {
+            if serveRewrittenHTML(fileURL, relativePath: relative, method: method, headers: headerLines(lines), on: connection) {
+                return
+            }
+            // Any failure (unreadable, not UTF-8, over the 1 MB
+            // cap) falls through to the plain serveFile below —
+            // the game is never left without its page.
+        }
         serveFile(fileURL, method: method, headers: headerLines(lines), on: connection)
     }
 
@@ -467,6 +493,84 @@ final class LocalGameServer {
             result[key] = value
         }
         return result
+    }
+
+    /// Build 46: serve an HTML file with `viewport-fit=cover`
+    /// added to its viewport meta (see ViewportMetaRewrite in
+    /// GameViewportFit.swift). Returns true when the (possibly
+    /// rewritten) bytes were served, false when the caller should
+    /// fall back to the plain serveFile path (unreadable file,
+    /// not UTF-8, over the 1 MB cap — an HTML file that big is
+    /// not a game page). Only serves via the Data path when the
+    /// rewrite actually changed the bytes; an unchanged document
+    /// (already has a viewport-fit value, or no viewport meta at
+    /// all) falls through to serveFile so its streaming/Range
+    /// behaviour is byte-identical to before this build. The
+    /// outcome is logged once per path per session, so the next
+    /// device log proves the rewrite ran for the game's index.
+    private func serveRewrittenHTML(_ fileURL: URL, relativePath: String, method: String, headers: [String: String], on connection: NWConnection) -> Bool {
+        guard let data = try? Data(contentsOf: fileURL),
+              data.count <= 1_048_576,
+              let html = String(data: data, encoding: .utf8) else { return false }
+        let (rewritten, outcome) = ViewportMetaRewrite.rewrite(html: html)
+        if !loggedViewportRewritePaths.contains(relativePath) {
+            loggedViewportRewritePaths.insert(relativePath)
+            DebugLog.log("viewport rewrite \"\(relativePath)\": \(outcome.rawValue)")
+        }
+        guard rewritten != html, let body = rewritten.data(using: .utf8) else { return false }
+        serveData(body, contentType: "text/html", method: method, headers: headers, on: connection)
+        return true
+    }
+
+    /// Serve a small in-memory body (build 46: rewritten HTML)
+    /// with the same Range/Content-Length behaviour as
+    /// serveFile. The body is sent in one sendBytes — HTML
+    /// files are kilobytes, so no streaming is needed. Range
+    /// requests on HTML are essentially never made, but the
+    /// slicing is implemented anyway so a ranged request gets a
+    /// correct 206 instead of a wrong 200.
+    private func serveData(_ data: Data, contentType: String, method: String, headers: [String: String], on connection: NWConnection) {
+        let fileSize = UInt64(data.count)
+        if fileSize == 0 {
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            sendBytes(connection, Data(header.utf8)) { connection.cancel() }
+            return
+        }
+        var range: (start: UInt64, end: UInt64)? = nil
+        var statusLine = "200 OK"
+        if let rangeHeader = headers["range"], rangeHeader.hasPrefix("bytes=") {
+            let spec = String(rangeHeader.dropFirst("bytes=".count))
+            let bounds = spec.split(separator: "-", omittingEmptySubsequences: false)
+            if bounds.count == 2 {
+                if let start = UInt64(bounds[0]), bounds[1].isEmpty {
+                    range = (start, fileSize - 1)
+                } else if let end = UInt64(bounds[1]), bounds[0].isEmpty {
+                    let suffix = min(end, fileSize)
+                    range = (fileSize - suffix, fileSize - 1)
+                } else if let start = UInt64(bounds[0]), let end = UInt64(bounds[1]) {
+                    range = (start, min(end, fileSize - 1))
+                }
+                if let range, range.start >= fileSize || range.start > range.end {
+                    let header = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(fileSize)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    sendBytes(connection, Data(header.utf8)) { connection.cancel() }
+                    return
+                }
+                if range != nil { statusLine = "206 Partial Content" }
+            }
+        }
+        let start = range?.start ?? 0
+        let end = range?.end ?? (fileSize - 1)
+        let length = end - start + 1
+        var header = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(length)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+        if let range {
+            header += "Content-Range: bytes \(range.start)-\(range.end)/\(fileSize)\r\n"
+        }
+        header += "\r\n"
+        var response = Data(header.utf8)
+        if method != "HEAD" {
+            response.append(data[Int(start)...Int(end)])
+        }
+        sendBytes(connection, response) { connection.cancel() }
     }
 
     private func serveFile(_ fileURL: URL, method: String, headers: [String: String], on connection: NWConnection) {
