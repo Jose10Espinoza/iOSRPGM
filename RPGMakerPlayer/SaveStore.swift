@@ -166,6 +166,38 @@ enum SaveStore {
         return key
     }
 
+    /// The engine's global-info key: MV stores it as "RPG
+    /// Global" (rpg_managers.js `webStorageKey(0)`), MZ as "RPG
+    /// GlobalData". Distinct from "RPG GlobalData" on MV, which
+    /// is a Drill/XdRs plugin key this game also writes — the
+    /// two must never be merged (rule 1 of keyForImportedName
+    /// keeps them apart by matching existing keys first).
+    static func engineGlobalKey(game: GameInfo) -> String {
+        game.engine == .mz ? "RPG GlobalData" : "RPG Global"
+    }
+
+    /// "RPG File5" → 5, "RPG File5bak" → 5, anything else → nil.
+    /// Used for the read-back slot lists and the stale-duplicate
+    /// cleanup. The "RPGMV FileN" shape is deliberately NOT
+    /// parsed here — it is a misnaming, handled by the repair.
+    static func slotNumber(of key: String) -> Int? {
+        guard key.hasPrefix("RPG File") else { return nil }
+        var rest = String(key.dropFirst("RPG File".count))
+        if rest.lowercased().hasSuffix("bak") { rest = String(rest.dropLast(3)) }
+        guard !rest.isEmpty, rest.allSatisfy(\.isNumber), let num = Int(rest) else { return nil }
+        return num
+    }
+
+    /// The lowest save slot 1-20 whose "RPG FileN" key is not in
+    /// `taken` (the game's existing keys plus the ones placed
+    /// earlier in this import). Nil when all 20 are taken — the
+    /// engine only ever checks slots 1-20, so a 21st save has
+    /// nowhere playable to go.
+    private static func freeFileSlot(excluding taken: Set<String>) -> Int? {
+        for n in 1...20 where !taken.contains("RPG File\(n)") { return n }
+        return nil
+    }
+
     /// The file a save key lives in inside a profile folder.
     static func fileName(for key: String) -> String { "\(key).json" }
 
@@ -191,7 +223,12 @@ enum SaveStore {
         var id: String { key }
     }
 
-    /// The save files in a profile, newest first.
+    /// The save files in a profile, newest first. A file whose
+    /// slot was remapped at import (an above-20 slot moved into
+    /// a free slot 1-20) shows its original number — "File 7
+    /// (was File 67)" — from the sidecar (see
+    /// importedSlotNames), so Jose can tell the remapped saves
+    /// apart in Manage Saves.
     static func saveFiles(for game: GameInfo, profile: String) -> [SaveFile] {
         let fm = FileManager.default
         let dir = profileDir(for: game, profile: profile)
@@ -199,15 +236,22 @@ enum SaveStore {
             at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
+        let remapped = importedSlotNames(for: game, profile: profile)
         var out: [SaveFile] = []
         for url in urls {
             guard let key = key(fromFileName: url.lastPathComponent),
                   let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
                   let size = values.fileSize,
                   let modified = values.contentModificationDate else { continue }
+            let name: String
+            if let orig = remapped[key], let slot = slotNumber(of: key) {
+                name = "File \(slot) (was File \(orig))"
+            } else {
+                name = displayName(for: key)
+            }
             out.append(SaveFile(
                 key: key,
-                name: displayName(for: key),
+                name: name,
                 url: url,
                 size: UInt64(size),
                 modified: modified
@@ -216,9 +260,65 @@ enum SaveStore {
         return out.sorted { $0.modified > $1.modified }
     }
 
+    /// The remap sidecar: `__iosrpgm_imported_slots` (no
+    /// extension, so saveFiles never lists it as a save) in a
+    /// profile folder, a JSON object mapping a remapped key to
+    /// its original slot number — {"RPG File7": 67}. Written at
+    /// import when an above-20 slot is moved into a free slot
+    /// 1-20; read by saveFiles for the display name; travels
+    /// with the profile in backup zips (zipDirectory zips the
+    /// whole folder). A stale entry (the file was deleted) is
+    /// inert — saveFiles only applies it when the key exists —
+    /// but deleteSaveFiles and placeSaveFile clear entries they
+    /// supersede, so a reused slot is never mislabelled.
+    private static func importedSlotSidecarURL(for dir: URL) -> URL {
+        dir.appendingPathComponent("__iosrpgm_imported_slots")
+    }
+
+    /// Remapped key → original slot number, for one profile.
+    /// Empty when the profile has no remapped saves.
+    static func importedSlotNames(for game: GameInfo, profile: String) -> [String: Int] {
+        let url = importedSlotSidecarURL(for: profileDir(for: game, profile: profile))
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Int] else { return [:] }
+        return dict
+    }
+
+    /// Record that `remappedKey` ("RPG File7") holds the save
+    /// originally from slot `originalSlot` (67).
+    private static func noteImportedSlot(originalSlot: Int, remappedKey: String, dir: URL) {
+        let url = importedSlotSidecarURL(for: dir)
+        var dict: [String: Int] = [:]
+        if let data = try? Data(contentsOf: url),
+           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Int] {
+            dict = existing
+        }
+        dict[remappedKey] = originalSlot
+        if let data = try? JSONSerialization.data(withJSONObject: dict) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Drop the sidecar entry for `key` — it is a genuine slot
+    /// again (a fresh import placed it, or the file was
+    /// deleted), so an old "was File N" label must not survive.
+    private static func clearImportedSlot(forKey key: String, dir: URL) {
+        let url = importedSlotSidecarURL(for: dir)
+        guard var dict = (try? Data(contentsOf: url)).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Int] }),
+              dict.removeValue(forKey: key) != nil else { return }
+        if dict.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+        } else if let data = try? JSONSerialization.data(withJSONObject: dict) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
     static func deleteSaveFiles(_ files: [SaveFile]) {
         for file in files {
             try? FileManager.default.removeItem(at: file.url)
+            // A deleted remapped save must not leave its "was
+            // File N" label behind for whatever reuses the slot.
+            clearImportedSlot(forKey: file.key, dir: file.url.deletingLastPathComponent())
         }
         if !files.isEmpty {
             DebugLog.log("saves: deleted \(files.count) save file(s): \(files.map(\.name).joined(separator: ", "))")
@@ -241,30 +341,104 @@ enum SaveStore {
         return out
     }
 
-    /// Write save values into a web view's localStorage: first
-    /// remove the save keys already there (the options keys stay),
-    /// then set the given ones. The values travel as one base64
-    /// JSON blob so no escaping can corrupt them. Returns false
-    /// when the write did not report the expected count.
+    /// Write save values into a web view's localStorage, in
+    /// chunks, playable slots first. The values travel as base64
+    /// JSON blobs so no escaping can corrupt them. Returns false
+    /// when the write did not land every key.
+    ///
+    /// Why chunks, and why this order: localStorage holds ~5 MB
+    /// per origin, and a 43-save profile is ~13 MB (saves run
+    /// 240-472 KB each) — so a big profile's write WILL fail
+    /// partway with QuotaExceededError, and the old single
+    /// evaluate left the game with a random subset (a Swift
+    /// dictionary iterates in an arbitrary order) and a bare
+    /// ok=false. Now the keys the title screen actually checks
+    /// land first (the globals, then slots 1-20 in order), each
+    /// chunk is at most ~1 MB of JSON, and a failed chunk logs
+    /// its error name and stops — the read-back in
+    /// syncBeforeLaunch then names exactly which keys did not
+    /// fit. A quota failure still leaves Continue working.
     @MainActor
     static func writeLocalStorage(_ values: [String: String], into webView: WKWebView) async -> Bool {
-        guard let data = try? JSONSerialization.data(withJSONObject: values) else { return false }
-        let base64 = data.base64EncodedString()
-        let script = """
-        (function(){
-          var data = JSON.parse(atob('\(base64)'));
-          var keys = Object.keys(window.localStorage);
-          for (var i = 0; i < keys.length; i++) {
-            var k = keys[i];
-            if (k !== 'RPGMV_config' && k !== 'MZ_config' && k !== 'RPGMV Config' && k !== 'RPG Config') { window.localStorage.removeItem(k); }
-          }
-          var count = 0;
-          for (var k in data) { window.localStorage.setItem(k, data[k]); count++; }
-          return count;
-        })()
-        """
-        guard let result = try? await webView.evaluateJavaScript(script) as? NSNumber else { return false }
-        return result.intValue == values.count
+        let orderedKeys = values.keys.sorted { writeRank($0) < writeRank($1) }
+        let maxChunkBytes = 1_048_576
+        var chunks: [[String]] = []
+        var current: [String] = []
+        var currentBytes = 2 // "{}"
+        for key in orderedKeys {
+            // JSON overhead per pair (quotes, colon, comma) plus
+            // the value; the wire size is ~4/3 of this (base64).
+            let pairBytes = key.utf8.count + (values[key]?.utf8.count ?? 0) + 6
+            if !current.isEmpty && currentBytes + pairBytes > maxChunkBytes {
+                chunks.append(current)
+                current = []
+                currentBytes = 2
+            }
+            current.append(key)
+            currentBytes += pairBytes
+        }
+        if !current.isEmpty || chunks.isEmpty { chunks.append(current) }
+        var written = 0
+        for (index, chunkKeys) in chunks.enumerated() {
+            var chunk: [String: String] = [:]
+            for key in chunkKeys { chunk[key] = values[key] }
+            guard let data = try? JSONSerialization.data(withJSONObject: chunk) else { return false }
+            let base64 = data.base64EncodedString()
+            // The first chunk also removes the save keys already
+            // there (the options keys stay); later chunks only
+            // set. The removal list must match isSaveKey's
+            // config keys.
+            let clearBlock = index == 0 ? """
+                var keys = Object.keys(window.localStorage);
+                for (var i = 0; i < keys.length; i++) {
+                  var k = keys[i];
+                  if (k !== 'RPGMV_config' && k !== 'MZ_config' && k !== 'RPGMV Config' && k !== 'RPG Config') { window.localStorage.removeItem(k); }
+                }
+            """ : ""
+            let script = """
+            (function(){
+              var data = JSON.parse(atob('\(base64)'));
+            \(clearBlock)
+              var count = 0;
+              var error = null;
+              for (var k in data) {
+                try { window.localStorage.setItem(k, data[k]); count++; }
+                catch (e) { error = (e && e.name) ? e.name : String(e); break; }
+              }
+              return JSON.stringify({ count: count, error: error });
+            })()
+            """
+            guard let text = try? await webView.evaluateJavaScript(script) as? String,
+                  let resultData = text.data(using: .utf8),
+                  let result = try? JSONSerialization.jsonObject(with: resultData) as? [String: Any],
+                  let count = result["count"] as? Int else {
+                DebugLog.log("saves: localStorage write FAILED at chunk \(index + 1)/\(chunks.count) (no result from the web view) — wrote \(written)/\(values.count) key(s)")
+                return false
+            }
+            written += count
+            if let error = result["error"] as? String {
+                DebugLog.log("saves: localStorage write FAILED at chunk \(index + 1)/\(chunks.count) (\(error)) — wrote \(written)/\(values.count) key(s), stopping")
+                return false
+            }
+            if count != chunkKeys.count {
+                DebugLog.log("saves: localStorage write FAILED at chunk \(index + 1)/\(chunks.count) (wrote \(count)/\(chunkKeys.count) keys, no error reported) — wrote \(written)/\(values.count) key(s)")
+                return false
+            }
+        }
+        if chunks.count > 1 {
+            DebugLog.log("saves: localStorage write ok — \(values.count) key(s) in \(chunks.count) chunk(s)")
+        }
+        return written == values.count
+    }
+
+    /// Sort rank for the localStorage write order: globals first
+    /// (the Load list needs them), then playable slots 1-20 in
+    /// order, then everything else by key. The tuple sorts the
+    /// way it reads.
+    private static func writeRank(_ key: String) -> (Int, Int, String) {
+        if key == "RPG Global" || key == "RPG GlobalData" { return (0, 0, key) }
+        if let n = slotNumber(of: key), n >= 1, n <= 20 { return (0, n, key) }
+        return (1, 0, key)
     }
 
     // MARK: - Sync
@@ -318,6 +492,15 @@ enum SaveStore {
     /// clear the save keys instead and start this game with none.
     @MainActor
     static func syncBeforeLaunch(game: GameInfo, profile: String, from webView: WKWebView) async {
+        // Heal the profile first: files saved under the old
+        // wrong "RPGMV FileN" shape (build 25-38 imports) are
+        // renamed to the key the engine reads, when the correct
+        // file does not already exist — so a launch alone, with
+        // no re-import, can already make Continue work.
+        let repaired = repairMisnamedKeys(in: profileDir(for: game, profile: profile), game: game)
+        if !repaired.isEmpty {
+            DebugLog.log("saves: repaired \(repaired.count) misnamed save file(s) in profile \"\(profile)\": \(repaired.joined(separator: ", "))")
+        }
         let files = saveFiles(for: game, profile: profile)
         if files.isEmpty {
             let lastLoaded = UserDefaults.standard.string(forKey: Key.lastLoadedGame)
@@ -335,14 +518,90 @@ enum SaveStore {
             return
         }
         var values: [String: String] = [:]
+        var converted: [String] = []
         for file in files {
-            if let value = try? String(contentsOf: file.url, encoding: .utf8) {
-                values[file.key] = value
+            guard let raw = try? String(contentsOf: file.url, encoding: .utf8) else { continue }
+            // Normalize to the Base64 form the engine reads, so a
+            // profile imported by an older build (or holding a
+            // UTF16/plain-JSON value) heals on launch — and the
+            // exit export then persists the converted value back
+            // to the profile file.
+            let (value, form) = normalizedSaveValue(raw)
+            values[file.key] = value
+            if form == "UTF16 → LZString" || form == "plain JSON → LZString" {
+                converted.append("\(file.key) (\(form))")
             }
         }
         let ok = await writeLocalStorage(values, into: webView)
         UserDefaults.standard.set(game.folderName, forKey: Key.lastLoadedGame)
         DebugLog.log("saves: loaded profile \"\(profile)\" (\(values.count) key(s)) into localStorage for \"\(game.folderName)\" ok=\(ok)")
+        if !converted.isEmpty {
+            DebugLog.log("saves: sync normalized \(converted.count) value(s) to the Base64 form the engine reads: \(converted.joined(separator: ", "))")
+        }
+        // Read-back: verify every key actually landed and is
+        // readable by the engine — the write can fail partway
+        // (localStorage quota) and the game would silently see
+        // no saves. Actual keys and filenames are logged, never
+        // display names: "File1" on screen is ambiguous between
+        // "RPG File1" (read by the game) and "RPGMV File1"
+        // (read by nothing).
+        await logReadBack(expected: values, game: game, profile: profile, from: webView)
+    }
+
+    /// Read localStorage back after the sync write and verify
+    /// every expected key: present with a value the engine can
+    /// decompress and parse, or named with its failure kind
+    /// (not-present / empty / decompress-null / parse-fail).
+    /// Logs one summary line with the slot lists as they
+    /// actually are in localStorage (1-20 vs above-20) — that
+    /// is what decides whether the title screen's Continue is
+    /// enabled.
+    @MainActor
+    private static func logReadBack(expected: [String: String], game: GameInfo, profile: String, from webView: WKWebView) async {
+        guard let actual = await readLocalStorage(from: webView) else {
+            DebugLog.log("saves: readback profile \"\(profile)\": could not read localStorage back")
+            return
+        }
+        var present = 0
+        var missing: [String] = []
+        var empty: [String] = []
+        var bad: [String] = []
+        var mzZip: [String] = []
+        for key in expected.keys.sorted() {
+            guard let value = actual[key] else { missing.append(key); continue }
+            present += 1
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { empty.append(key); continue }
+            let decompressed = LZString.decompressFromBase64(trimmed)
+            if let json = decompressed, !json.isEmpty,
+               (try? JSONSerialization.jsonObject(with: Data(json.utf8))) != nil {
+                continue // ok — decompresses and parses
+            }
+            // MZ saves are pako-zipped, not LZString — a value
+            // whose Base64 decodes to a zlib stream is an MZ
+            // save, flagged separately rather than as corrupt.
+            if let data = Data(base64Encoded: trimmed), data.first == 0x78 {
+                mzZip.append(key)
+            } else if decompressed == nil || decompressed == "" {
+                bad.append("\(key) (decompress-null)")
+            } else {
+                bad.append("\(key) (parse-fail)")
+            }
+        }
+        var slotsInRange: [Int] = []
+        var slotsAbove: [Int] = []
+        for key in actual.keys {
+            guard isSaveKey(key), let n = slotNumber(of: key) else { continue }
+            if n >= 1 && n <= 20 { slotsInRange.append(n) } else if n > 20 { slotsAbove.append(n) }
+        }
+        slotsInRange.sort()
+        slotsAbove.sort()
+        var line = "saves: readback profile \"\(profile)\": \(present)/\(expected.count) key(s) present, slots 1-20=\(slotsInRange), above-20=\(slotsAbove)"
+        if !missing.isEmpty { line += ", missing=[\(missing.joined(separator: ", "))]" }
+        if !empty.isEmpty { line += ", empty=[\(empty.joined(separator: ", "))]" }
+        if !bad.isEmpty { line += ", bad=[\(bad.joined(separator: ", "))]" }
+        if !mzZip.isEmpty { line += ", mz-zip (not LZString-verified)=[\(mzZip.joined(separator: ", "))]" }
+        DebugLog.log(line)
     }
 
     // MARK: - Backup / Import / Share
@@ -463,16 +722,31 @@ enum SaveStore {
         DebugLog.log("saves: import started source=\"\(url.lastPathComponent)\" size=\(size) bytes profile=\"\(profile)\" game=\"\(game.folderName)\"")
         let dir = profileDir(for: game, profile: profile)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Heal the profile first: files saved under the old
+        // wrong "RPGMV FileN" shape (build 25-38 imports) are
+        // renamed to the key the engine reads, when the correct
+        // file does not already exist.
+        let repaired = repairMisnamedKeys(in: dir, game: game)
+        if !repaired.isEmpty {
+            DebugLog.log("saves: repaired \(repaired.count) misnamed save file(s) in profile \"\(profile)\": \(repaired.joined(separator: ", "))")
+        }
         // The keys this game actually uses, from ALL its profiles
         // — a bare name is mapped against these first, so an
         // import into a fresh empty profile still learns the right
         // key shape from Profile 1 instead of guessing from the
-        // engine badge (this game writes MZ-style keys, "RPG
-        // File1" / "RPG GlobalData", despite its MV badge).
+        // engine badge (this game writes "RPG File1" / "RPG
+        // GlobalData" / "RPG Global", despite its MV badge — the
+        // badge must never be trusted for the key shape, see
+        // keyForImportedName).
         let existingKeys = Set(profiles(for: game).flatMap { saveFiles(for: game, profile: $0).map(\.key) })
         if !existingKeys.isEmpty {
             DebugLog.log("saves: import knows \(existingKeys.count) existing key(s) for \"\(game.folderName)\": \(existingKeys.sorted().joined(separator: ", "))")
         }
+        // Keys taken so far: the existing ones plus the ones
+        // placed earlier in this import. The above-20 remap
+        // picks the lowest free playable slot against this set,
+        // so two imported slots can never collide on one.
+        var takenKeys = existingKeys
         var imported = 0
         var skipped: [String] = []
         var entries: [(name: String, size: Int)] = []
@@ -502,14 +776,47 @@ enum SaveStore {
                     skipped.append(entry.path)
                 }
             }
-            guard let enumerator = fm.enumerator(at: temp, includingPropertiesForKeys: nil, options: []) else {
+            guard let enumerator = fm.enumerator(at: temp, includingPropertiesForKeys: [.contentModificationDateKey], options: []) else {
                 throw NSError(domain: "RPGMakerPlayer", code: 4,
                               userInfo: [NSLocalizedDescriptionKey: "That zip couldn't be read."])
             }
+            var extracted: [URL] = []
             for case let file as URL in enumerator {
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: file.path, isDirectory: &isDir), !isDir.boolValue else { continue }
-                if placeSaveFile(file, game: game, dir: dir, existingKeys: existingKeys) {
+                extracted.append(file)
+            }
+            // Reserve the playable slots this batch will genuinely
+            // fill: an above-20 remap must never take a slot that
+            // a real low slot in the same import is about to use
+            // — otherwise the low slot's placement would overwrite
+            // the remapped save. (Without this, file67 remapped
+            // to File1 and file1 then clobbered it.) A "bak"
+            // file reserves nothing: the backup key is not a
+            // playable slot.
+            for file in extracted {
+                let base = file.deletingPathExtension().lastPathComponent
+                guard !base.lowercased().hasSuffix("bak") else { continue }
+                if let n = fileSlot(of: file), n >= 1, n <= 20 {
+                    takenKeys.insert("RPG File\(n)")
+                }
+            }
+            extracted.sort { a, b in
+                // Above-20 slots first, newest first, so the most
+                // recent saves get the free playable slots.
+                let aAbove = (fileSlot(of: a) ?? 0) > 20
+                let bAbove = (fileSlot(of: b) ?? 0) > 20
+                if aAbove != bAbove { return aAbove }
+                if aAbove {
+                    let aDate = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let bDate = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    if aDate != bDate { return aDate > bDate }
+                    return (fileSlot(of: a) ?? 0) > (fileSlot(of: b) ?? 0)
+                }
+                return false
+            }
+            for file in extracted {
+                if placeSaveFile(file, game: game, dir: dir, takenKeys: &takenKeys) {
                     imported += 1
                 } else {
                     skipped.append(file.path.replacingOccurrences(of: temp.path + "/", with: ""))
@@ -517,7 +824,7 @@ enum SaveStore {
             }
         } else if isSaveLikeFile(url) {
             entries.append((name: url.lastPathComponent, size: size))
-            if placeSaveFile(url, game: game, dir: dir, existingKeys: existingKeys) {
+            if placeSaveFile(url, game: game, dir: dir, takenKeys: &takenKeys) {
                 imported += 1
             } else {
                 skipped.append(url.lastPathComponent)
@@ -545,6 +852,16 @@ enum SaveStore {
                           userInfo: [NSLocalizedDescriptionKey: "No save files were found in that import (the file had \(entries.count) entr\(entries.count == 1 ? "y" : "ies")). RPGPlayer backups are a zip of bare-named saves (file1, global, …) — the debug log lists everything that was in it."])
         }
         DebugLog.log("saves: imported \(imported) save file(s) into profile \"\(profile)\" for \"\(game.folderName)\" — profile now has \(total) file(s)\(skipped.isEmpty ? "" : "; skipped \(skipped.count): \(skipped.joined(separator: ", "))")")
+        // Name the remap outcome: how many above-20 slots got a
+        // playable slot, and which ones are still stranded above
+        // 20 (no free slot 1-20 was left — the read-back at
+        // launch lists them too).
+        let remapped = importedSlotNames(for: game, profile: profile)
+        let stranded = saveFiles(for: game, profile: profile)
+            .compactMap { slotNumber(of: $0.key) }.filter { $0 > 20 }.sorted()
+        if !remapped.isEmpty || !stranded.isEmpty {
+            DebugLog.log("saves: import remap — \(remapped.count) above-20 slot(s) moved into free playable slots (\(remapped.map { "file\($0.value) → \($0.key)" }.sorted().joined(separator: ", "))); stranded above 20 (no free slot): \(stranded.isEmpty ? "none" : stranded.map(String.init).joined(separator: ", "))")
+        }
         return imported
     }
 
@@ -560,49 +877,196 @@ enum SaveStore {
 
     /// True when a bare (extensionless) name looks like a save:
     /// fileN / fileNbak, global / GlobalData, a plugin key
-    /// (drill_…), or something that already is a localStorage key.
+    /// (drill_… — including drill2_global, which starts with
+    /// "drill2", not "drill_"), or something that already is a
+    /// localStorage key.
     private static func isSaveLikeName(_ base: String) -> Bool {
         let lower = base.lowercased()
         if fileNumberSuffix(of: base, after: "file") != nil { return true }
         if lower == "global" || lower == "globaldata" { return true }
-        if lower.hasPrefix("drill_") { return true }
+        if lower.hasPrefix("drill") { return true }
         if lower.hasPrefix("rpgmv ") || lower.hasPrefix("rpg ") || lower.hasPrefix("mz_") { return true }
         return false
+    }
+
+    /// Normalize one stored save value to the base64 LZString
+    /// form the engine reads (`LZString.decompressFromBase64`).
+    /// Returns the value to store and a short description of
+    /// what it was. Plain JSON (starts with { or [) is
+    /// compressed — the engine cannot read it raw, its
+    /// decompress returns null. A value that decompresses from
+    /// base64 to JSON is already right and is stored untouched.
+    /// A value that decompresses from UTF16 to JSON (RPGPlayer's
+    /// other export form) is re-compressed to base64. Anything
+    /// else is stored untouched and flagged — the sync read-back
+    /// will name it, so it is never silently lost.
+    static func normalizedSaveValue(_ rawValue: String) -> (value: String, form: String) {
+        let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return ("", "empty") }
+        if value.hasPrefix("{") || value.hasPrefix("[") {
+            return (LZString.compressToBase64(value), "plain JSON → LZString")
+        }
+        if let json = LZString.decompressFromBase64(value), looksLikeSaveJSON(json) {
+            return (value, "lzstring")
+        }
+        if let json = LZString.decompressFromUTF16(value), looksLikeSaveJSON(json) {
+            return (LZString.compressToBase64(json), "UTF16 → LZString")
+        }
+        return (value, "unknown encoding — stored as-is")
+    }
+
+    private static func looksLikeSaveJSON(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.hasPrefix("{") || t.hasPrefix("[")
+    }
+
+    /// The key for a "fileN" / "fileNbak" style name under
+    /// `prefix` ("file", "RPG File", "RPGMV File", "MZ File",
+    /// "RPGMV_file", "MZ_file"). Slots 1-20 map to "RPG FileN";
+    /// a "bak" suffix maps to the engine's backup key "RPG
+    /// FileNbak" — never to the slot itself, or the backup would
+    /// overwrite the live save. Slots above 20 remap to the
+    /// lowest free playable slot (the original number is
+    /// returned so the caller can record it in the sidecar), or
+    /// stay as "RPG FileN" when no playable slot is free. Nil
+    /// when the name has no numeric slot.
+    private static func fileKey(base: String, prefix: String, takenKeys: Set<String>) -> (key: String, remappedFrom: Int?)? {
+        guard base.lowercased().hasPrefix(prefix.lowercased()) else { return nil }
+        var rest = String(base.dropFirst(prefix.count))
+        var isBak = false
+        if rest.lowercased().hasSuffix("bak") { isBak = true; rest = String(rest.dropLast(3)) }
+        guard !rest.isEmpty, rest.allSatisfy(\.isNumber), let num = Int(rest), num > 0 else { return nil }
+        if isBak { return ("RPG File\(num)bak", nil) }
+        if num <= 20 { return ("RPG File\(num)", nil) }
+        if let free = freeFileSlot(excluding: takenKeys) { return ("RPG File\(free)", num) }
+        return ("RPG File\(num)", nil)
+    }
+
+    /// Rename profile files whose keys use the old wrong "RPGMV
+    /// ..." shape to the key the engine actually reads. Never
+    /// overwrites: when the correct file already exists, the
+    /// misnamed file is left alone (the import's placement pass
+    /// supersedes it — see placeSaveFile's stale-duplicate
+    /// cleanup). Returns the renames performed, as
+    /// "old → new", for logging. The game's own odd keys are
+    /// untouched: "RPG FileRPG drill_global" (a plugin key the
+    /// game itself wrote — it is in Profile 1's migrated keys)
+    /// matches no pattern here, and neither do "drill_global",
+    /// "RPG File5bak", or any "RPG FileN" key.
+    @discardableResult
+    static func repairMisnamedKeys(in dir: URL, game: GameInfo) -> [String] {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return [] }
+        var renames: [String] = []
+        for url in urls {
+            guard let key = key(fromFileName: url.lastPathComponent) else { continue }
+            let corrected: String?
+            // fileNumberSuffix strips a "bak" suffix from its
+            // result, so preserve it here: "RPGMV File5bak" is
+            // the engine's backup key for slot 5 and repairs to
+            // "RPG File5bak", never to the live slot.
+            let isBak = key.lowercased().hasSuffix("bak")
+            let bak = isBak ? "bak" : ""
+            if let n = fileNumberSuffix(of: key, after: "RPGMV File") {
+                corrected = "RPG File\(n)\(bak)"
+            } else if key == "RPGMV GlobalData" {
+                corrected = "RPG GlobalData"
+            } else if key == "RPGMV Global" {
+                corrected = engineGlobalKey(game: game)
+            } else if let n = fileNumberSuffix(of: key, after: "RPGMV_file") {
+                corrected = "RPG File\(n)\(bak)"
+            } else if let n = fileNumberSuffix(of: key, after: "MZ_file") {
+                corrected = "RPG File\(n)\(bak)"
+            } else if key.lowercased() == "rpgmv_global" {
+                corrected = engineGlobalKey(game: game)
+            } else if key.lowercased() == "mz_global" {
+                corrected = "RPG GlobalData"
+            } else {
+                corrected = nil
+            }
+            guard let target = corrected, target != key else { continue }
+            let dest = dir.appendingPathComponent(fileName(for: target))
+            guard !fm.fileExists(atPath: dest.path) else { continue }
+            do {
+                try fm.moveItem(at: url, to: dest)
+                renames.append("\"\(key)\" → \"\(target)\"")
+            } catch {
+                DebugLog.log("saves: repair could not rename \"\(key)\": \(error.localizedDescription)")
+            }
+        }
+        return renames
+    }
+
+    /// The misnamed file a correctly-placed key supersedes, if
+    /// any — "RPG File5" supersedes "RPGMV File5.json",
+    /// "RPG GlobalData" supersedes "RPGMV GlobalData.json",
+    /// "RPG Global" supersedes "RPGMV Global.json". Used by
+    /// placeSaveFile to remove a stale duplicate after a fresh
+    /// import writes the correct key.
+    private static func misnamedCounterpart(of key: String, dir: URL) -> URL? {
+        let counterpart: String?
+        if let n = slotNumber(of: key) {
+            counterpart = "RPGMV File\(n)"
+        } else if key == "RPG GlobalData" {
+            counterpart = "RPGMV GlobalData"
+        } else if key == "RPG Global" {
+            counterpart = "RPGMV Global"
+        } else {
+            counterpart = nil
+        }
+        guard let name = counterpart else { return nil }
+        let url = dir.appendingPathComponent(fileName(for: name))
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     /// Copy one save file into a profile folder under its
     /// localStorage-key name. Returns false when it could not be
     /// placed (and logs why — the caller counts it as skipped).
-    private static func placeSaveFile(_ file: URL, game: GameInfo, dir: URL, existingKeys: Set<String>) -> Bool {
+    private static func placeSaveFile(_ file: URL, game: GameInfo, dir: URL, takenKeys: inout Set<String>) -> Bool {
         let base = file.deletingPathExtension().lastPathComponent
         guard !base.isEmpty else { return false }
-        guard let key = keyForImportedName(base, game: game, existingKeys: existingKeys) else {
+        guard let mapped = keyForImportedName(base, game: game, takenKeys: takenKeys) else {
             DebugLog.log("saves: import skipped \"\(file.lastPathComponent)\": name doesn't look like a save")
             return false
         }
-        guard var value = try? String(contentsOf: file, encoding: .utf8) else {
+        let key = mapped.key
+        guard let rawValue = try? String(contentsOf: file, encoding: .utf8) else {
             DebugLog.log("saves: import skipped \"\(file.lastPathComponent)\": could not be read as text")
             return false
         }
+        var value = rawValue
         if value.hasPrefix("\u{FEFF}") { value.removeFirst() } // UTF-8 BOM
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The engine's StorageManager reads every save value with
-        // LZString.decompressFromBase64 — a plain-JSON value would
-        // decompress to null and the save would silently fail to
-        // load, so compress it first. Anything else is already
-        // LZString and is stored untouched.
-        var form = "lzstring"
-        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
-            value = LZString.compressToBase64(trimmed)
-            form = "plain JSON → LZString-compressed"
-        }
+        // Normalize to the Base64 LZString form the engine reads
+        // (plain JSON and UTF16 values are converted; anything
+        // else is stored untouched and flagged — see
+        // normalizedSaveValue).
+        let (normalized, form) = normalizedSaveValue(value)
+        value = normalized
         let dest = dir.appendingPathComponent(fileName(for: key))
         do {
             if FileManager.default.fileExists(atPath: dest.path) {
                 try FileManager.default.removeItem(at: dest)
             }
             try value.write(to: dest, atomically: true, encoding: .utf8)
-            DebugLog.log("saves: import \"\(file.lastPathComponent)\" → key \"\(key)\" (\(form))")
+            takenKeys.insert(key)
+            if let orig = mapped.remappedFrom {
+                noteImportedSlot(originalSlot: orig, remappedKey: key, dir: dir)
+            } else {
+                clearImportedSlot(forKey: key, dir: dir)
+            }
+            // A stale misnamed duplicate for this slot ("RPGMV
+            // FileN") is superseded by the fresh import — remove
+            // it so Manage Saves doesn't show the slot twice
+            // under two different keys.
+            if let stale = misnamedCounterpart(of: key, dir: dir) {
+                try? FileManager.default.removeItem(at: stale)
+                DebugLog.log("saves: import removed stale misnamed duplicate \"\(stale.lastPathComponent)\" (superseded by \"\(key)\")")
+            }
+            var detail = "saves: import \"\(file.lastPathComponent)\" → key \"\(key)\" (\(form))"
+            if let orig = mapped.remappedFrom {
+                detail += " — slot \(orig) is above the 20-slot range, remapped into a free playable slot (shown as \"File \(slotNumber(of: key) ?? 0) (was File \(orig))\")"
+            }
+            DebugLog.log(detail)
             return true
         } catch {
             DebugLog.log("saves: couldn't import save file \"\(file.lastPathComponent)\": \(error.localizedDescription)")
@@ -611,63 +1075,81 @@ enum SaveStore {
     }
 
     /// The localStorage key a bare imported name means, for THIS
-    /// game. Order matters:
-    ///   1. A key the game's profiles already have, matched by
-    ///      its bare form (engine prefix stripped,
-    ///      case-insensitive) — e.g. RPGPlayer's "file5" matches
-    ///      the profile's "RPG File5", "GlobalData" matches "RPG
-    ///      GlobalData", "global" matches "RPG Global". The
-    ///      game's real key wins, whatever shape the file name
-    ///      took — and "RPG Global" vs "RPG GlobalData" stay
-    ///      distinct instead of merging.
+    /// game, plus the original slot when the name was remapped
+    /// (an above-20 slot moved into a free playable slot).
+    ///
+    /// The key shape is the ENGINE's, not the badge's — and the
+    /// badge is not trusted for it. MV and MZ both store slots
+    /// as "RPG FileN" (MV rpg_managers.js `webStorageKey`
+    /// returns 'RPG File%1' for savefileId > 0; MZ the same),
+    /// MV's global is "RPG Global" (same source, savefileId
+    /// 0), MZ's global is "RPG GlobalData", and this MV game's
+    /// Drill/XdRs global plugins also write "RPG GlobalData"
+    /// (it is in Profile 1's migrated keys). The old code built
+    /// "RPGMV FileN" / "RPGMV GlobalData" for MV from the badge
+    /// — a key NO engine reads — so every bare slot that Profile
+    /// 1 did not already have landed under a key the game never
+    /// checks, and the title screen's Continue stayed dimmed
+    /// with 43 saves in the profile (2026-12-07 video: File1-8
+    /// and more all present, Continue greyed out). Rule 1
+    /// (match a key the game's profiles already have) still
+    /// wins whenever it can; the engine defaults below are only
+    /// the fallback. "RPG Global" vs "RPG GlobalData" stay
+    /// distinct instead of merging.
+    ///
+    /// Order matters:
+    ///   1. A key the game's profiles already have (or one
+    ///      placed earlier in this import), matched by its bare
+    ///      form — e.g. RPGPlayer's "file5" matches the
+    ///      profile's "RPG File5", "GlobalData" matches "RPG
+    ///      GlobalData", "global" matches "RPG Global".
+    ///   1b. A name that already is a key, normalized to the
+    ///      engine's shape: "RPGMV FileN" (our old bad default)
+    ///      → "RPG FileN" (slots above 20 remap — see fileKey);
+    ///      "RPG GlobalData" / "RPG Global" / "drill_…" → as-is
+    ///      (real keys).
     ///   2. Our own old underscore export format ("RPGMV_file1",
     ///      "MZ_global") — repaired to the engine's real key
     ///      shape, so our own old backups still import.
-    ///   3. A name that already is a key ("RPG File1", "RPG
-    ///      GlobalData", "drill_global") — used as-is.
-    ///   4. Bare RPGPlayer names, built from the engine default:
-    ///      fileN → MV "RPGMV FileN" / MZ "RPG FileN";
-    ///      GlobalData → the engine's global-data key; global →
-    ///      "RPG Global" when the profiles have it (a plugin key
-    ///      this game uses), else the engine's global-data key.
+    ///   3. Bare RPGPlayer names, from the engine default:
+    ///      fileN → "RPG FileN" (both engines); global → the
+    ///      engine's global key; GlobalData → "RPG GlobalData".
+    ///   4. Anything else key-shaped ("MZ_…", "RPG …") → as-is.
     /// Returns nil when the name doesn't look like a save at all.
-    private static func keyForImportedName(_ base: String, game: GameInfo, existingKeys: Set<String>) -> String? {
+    private static func keyForImportedName(_ base: String, game: GameInfo, takenKeys: Set<String>) -> (key: String, remappedFrom: Int?)? {
         let lower = base.lowercased()
-        // 1. A key the game's profiles already have, matched by
-        //    its bare form (engine prefix stripped,
-        //    case-insensitive) — e.g. RPGPlayer's "file5" matches
-        //    the profile's "RPG File5", "GlobalData" matches "RPG
-        //    GlobalData", "global" matches "RPG Global". The
-        //    game's real key wins, whatever shape the file name
-        //    took — and "RPG Global" vs "RPG GlobalData" stay
-        //    distinct instead of merging.
-        for key in existingKeys {
+        // 1. A key the game's profiles already have (or one
+        //    placed earlier in this import), matched by its bare
+        //    form (engine prefix stripped, case-insensitive).
+        for key in takenKeys {
             if displayName(for: key).lowercased() == lower || key.lowercased() == lower {
-                return key
+                return (key, nil)
             }
         }
-        // 2. Our own old underscore export format ("RPGMV_file1",
-        //    "MZ_global") — repaired to the engine's real key
-        //    shape, so our own old backups still import.
-        if let n = fileNumberSuffix(of: base, after: "RPGMV_file") { return "RPGMV File\(n)" }
-        if let n = fileNumberSuffix(of: base, after: "MZ_file") { return "RPG File\(n)" }
-        if lower == "rpgmv_global" { return "RPGMV GlobalData" }
-        if lower == "mz_global" { return "RPG GlobalData" }
-        // 3. A name that already is a key ("RPG File1", "RPG
-        //    GlobalData", "drill_global") — used as-is.
-        if lower.hasPrefix("rpgmv ") || lower.hasPrefix("rpg ") || lower.hasPrefix("mz_") || lower.hasPrefix("drill_") {
-            return base
+        // 1b. A name that already is a key, normalized to the
+        //     engine's shape.
+        if let mapped = fileKey(base: base, prefix: "RPGMV File", takenKeys: takenKeys) { return mapped }
+        if let mapped = fileKey(base: base, prefix: "RPG File", takenKeys: takenKeys) { return mapped }
+        if let mapped = fileKey(base: base, prefix: "MZ File", takenKeys: takenKeys) { return mapped }
+        if lower == "rpg globaldata" || lower == "rpg global" || lower.hasPrefix("drill") {
+            return (base, nil)
         }
-        // 4. Bare RPGPlayer names, built from the engine default.
-        if let n = fileNumberSuffix(of: base, after: "file") {
-            return game.engine == .mz ? "RPG File\(n)" : "RPGMV File\(n)"
-        }
+        // 2. Our own old underscore export format, repaired.
+        if let mapped = fileKey(base: base, prefix: "RPGMV_file", takenKeys: takenKeys) { return mapped }
+        if let mapped = fileKey(base: base, prefix: "MZ_file", takenKeys: takenKeys) { return mapped }
+        if lower == "rpgmv_global" { return (engineGlobalKey(game: game), nil) }
+        if lower == "mz_global" { return ("RPG GlobalData", nil) }
+        // 3. Bare RPGPlayer names, from the engine default.
+        if let mapped = fileKey(base: base, prefix: "file", takenKeys: takenKeys) { return mapped }
         if lower == "global" {
-            if existingKeys.contains("RPG Global") { return "RPG Global" }
-            return game.engine == .mz ? "RPG GlobalData" : "RPGMV GlobalData"
+            return (engineGlobalKey(game: game), nil)
         }
         if lower == "globaldata" {
-            return game.engine == .mz ? "RPG GlobalData" : "RPGMV GlobalData"
+            return ("RPG GlobalData", nil)
+        }
+        // 4. Anything else key-shaped ("MZ_…", "RPG …") → as-is.
+        if lower.hasPrefix("rpgmv ") || lower.hasPrefix("rpg ") || lower.hasPrefix("mz_") {
+            return (base, nil)
         }
         return nil
     }
@@ -680,6 +1162,20 @@ enum SaveStore {
         if rest.lowercased().hasSuffix("bak") { rest = String(rest.dropLast(3)) }
         guard !rest.isEmpty, rest.allSatisfy(\.isNumber) else { return nil }
         return rest
+    }
+
+    /// The save slot a file URL's bare name means ("file67" →
+    /// 67, "RPG File67" → 67, "RPG File5bak" → 5, anything else
+    /// → nil). Used only to order the import batch — the newest
+    /// above-20 slots get the free playable slots first.
+    private static func fileSlot(of url: URL) -> Int? {
+        let base = url.deletingPathExtension().lastPathComponent
+        for prefix in ["file", "RPG File", "RPGMV File", "MZ File", "RPGMV_file", "MZ_file"] {
+            if let n = fileNumberSuffix(of: base, after: prefix), let num = Int(n) {
+                return num
+            }
+        }
+        return nil
     }
 
     // MARK: - Saved position (Trainer)

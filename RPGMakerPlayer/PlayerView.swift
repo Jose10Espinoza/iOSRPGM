@@ -137,6 +137,17 @@ final class GamePlayer: ObservableObject {
     /// deduped and may be stale, so these live in memory).
     private var lastScene: String?
     private var lastBootStates: [String] = []
+    /// Build 39: the title-screen save check (GameSaveDiagnostics)
+    /// has run once this session. Set when Scene_Title is first
+    /// reached; the check itself runs 1 s later so the title
+    /// scene has settled.
+    private var titleSaveCheckDone = false
+    /// Build 39: the pending rotation re-fit work item (see
+    /// refitCanvasAfterRotation). Cancelled and replaced on
+    /// every new geometry change, so a rotation fires one
+    /// re-fit 250 ms after the last size change, not one per
+    /// intermediate size.
+    private var refitWorkItem: DispatchWorkItem?
 
     /// True while a plugin-file error still counts as a load crash.
     var loadWindowOpen: Bool {
@@ -254,6 +265,24 @@ final class GamePlayer: ObservableObject {
         // so the next black-screen log names the cause.
         config.userContentController.addUserScript(WKUserScript(
             source: GameBootDiagnostics.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        // Build 39: rotation re-fit + picture-geometry probe
+        // (GameRotationFit.swift). Jose's 2026-12-07 ~23:08 PST
+        // report: rotating leaves the game as a narrow sideways
+        // strip, and a CG (a $gameScreen picture with a Drill
+        // action sequence) renders huge over the map. The player
+        // had NO rotation handling at all — MV's canvas re-fit
+        // depends on the window resize event, which nothing
+        // dispatched. This script listens for resize /
+        // orientationchange, calls the engine's own
+        // _updateAllElements, and logs the geometry (canvas
+        // rect, realScale, every picture's game + screen rect)
+        // so the next log proves what the CG is doing. It never
+        // touches game logic or picture content.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameRotationFit.script,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -431,6 +460,20 @@ final class GamePlayer: ObservableObject {
             self.lastScene = scene
             self.lastBootStates.append(line)
             if self.lastBootStates.count > 3 { self.lastBootStates.removeFirst() }
+            // Build 39: once the title screen is up, ask the
+            // GAME what it sees — its own Continue state plus
+            // the slot lists (GameSaveDiagnostics). The sync
+            // read-back already verified what localStorage holds;
+            // this is the game's verdict on it, and the line it
+            // produces is what proves the Continue fix on the
+            // next log. Once per session, 1 s after the title
+            // scene is reached so it has settled.
+            if scene == "Scene_Title", !self.titleSaveCheckDone {
+                self.titleSaveCheckDone = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    self?.checkSavesAtTitle()
+                }
+            }
         }
         startServer()
         startHeapPolling()
@@ -438,6 +481,7 @@ final class GamePlayer: ObservableObject {
 
     deinit {
         heapTimer?.invalidate()
+        refitWorkItem?.cancel()
     }
 
     /// Whether the localhost server is actually listening right
@@ -523,6 +567,81 @@ final class GamePlayer: ObservableObject {
             }
             DebugLog.log("memory heap at exit: \(GameMemoryDiagnostics.describe(reading))")
         }
+    }
+
+    /// Build 39: the title-screen save check (GameSaveDiagnostics).
+    /// Asks the game itself — `DataManager.isAnySavefileExists()`,
+    /// the slot lists, and a per-key decompress+parse with the
+    /// engine's LZString — and logs one line with its verdict.
+    /// Called once, 1 s after Scene_Title is first reached.
+    /// Read-only: it never writes localStorage or game state.
+    func checkSavesAtTitle() {
+        webView.evaluateJavaScript(GameSaveDiagnostics.titleCheckScript) { result, _ in
+            guard let text = result as? String,
+                  let data = text.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DebugLog.log("saves: title continue check failed (no result from the game page)")
+                return
+            }
+            if let error = json["error"] as? String {
+                DebugLog.log("saves: title continue check failed (\(error))")
+                return
+            }
+            let cont = (json["continue"] as? Bool) ?? false
+            let inRange = (json["slotsInRange"] as? [Int]) ?? []
+            let above = (json["slotsAbove"] as? [Int]) ?? []
+            let bad = (json["bad"] as? [String]) ?? []
+            var line = "saves: title continue=\(cont) slots 1-20=\(inRange) above-20=\(above)"
+            if let contError = json["continueError"] as? String {
+                line += " continueError=\(contError)"
+            }
+            if !bad.isEmpty { line += " bad=[\(bad.joined(separator: ", "))]" }
+            DebugLog.log(line)
+        }
+    }
+
+    /// Build 39: re-fit the game canvas after a rotation (or any
+    /// web-view size change). Called from PlayerView's
+    /// .onGeometryChange on the GameWebView. There was no
+    /// rotation handling at all before this: MV's canvas re-fit
+    /// depends on the window resize event
+    /// (Graphics._onWindowResize -> _updateAllElements), and
+    /// nothing dispatched it — rotating left the game as a
+    /// narrow sideways strip (Jose's 2026-12-07 video, ~2 s in).
+    /// Debounced 250 ms: a rotation fires several geometry
+    /// changes, and only the settled size gets a re-fit. Two
+    /// parts: (1) dispatch the resize the engine already listens
+    /// for, so its own listener re-fits the canvas (the injected
+    /// rotation script also calls _updateAllElements directly
+    /// and logs the geometry); (2) re-measure the Fill factor
+    /// for the new size with the same snippet didFinish uses, so
+    /// Fill doesn't keep the old orientation's zoom. Fit is
+    /// untouched (fillScale stays 1). The SwiftUI scaleEffect
+    /// does not change the view's size, so it cannot re-trigger
+    /// this. Safe before the game loads (the evaluates no-op on
+    /// a page with no canvas) and after teardown (weak self).
+    func refitCanvasAfterRotation() {
+        refitWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.webView.evaluateJavaScript("window.dispatchEvent(new Event('resize'));") { _, _ in }
+            self.webView.evaluateJavaScript(GameRotationFit.fillMeasureScript) { [weak self] result, _ in
+                guard let self,
+                      let text = result as? String,
+                      let data = text.data(using: .utf8),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Double],
+                      let cw = json["cw"], let ch = json["ch"],
+                      let ww = json["ww"], let wh = json["wh"],
+                      cw > 0, ch > 0, ww > 0, wh > 0 else { return }
+                let factor = max(ww / cw, wh / ch)
+                // Sanity: never shrink, never zoom more than 3x
+                // (same clamp as the didFinish measurement).
+                let clamped = min(max(factor, 1), 3)
+                Task { @MainActor in self.fillScale = clamped }
+            }
+        }
+        refitWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
     /// Build 38: poll the JS heap every 10 s while the player is
@@ -824,16 +943,10 @@ struct GameWebView: UIViewRepresentable {
         /// Retries once after 2s — the canvas may not exist yet at
         /// didFinish for a slow-loading game.
         private func measureFillScale(in webView: WKWebView) {
-            let js = """
-            (function () {
-              var c = document.querySelector('canvas');
-              if (!c) return null;
-              var r = c.getBoundingClientRect();
-              if (!r.width || !r.height) return null;
-              return JSON.stringify({ cw: r.width, ch: r.height,
-                ww: window.innerWidth, wh: window.innerHeight });
-            })();
-            """
+            // Build 39: the measurement lives in GameRotationFit
+            // now — the rotation re-fit reuses the same snippet,
+            // so the two call sites cannot drift apart.
+            let js = GameRotationFit.fillMeasureScript
             let measure: () -> Void = {
                 webView.evaluateJavaScript(js) { [weak self] result, _ in
                     guard let self,
@@ -981,6 +1094,17 @@ struct PlayerView: View {
                 // canvas). Fit leaves the web view untouched.
                 .scaleEffect(settings.scaling == .fill ? player.fillScale : 1)
                 .clipped()
+                // Build 39: rotation re-fit. The web view's size
+                // changes on rotation; without this nothing told
+                // the game, so its canvas kept the old size and
+                // the game showed as a narrow sideways strip.
+                // onGeometryChange reports the layout size (the
+                // scaleEffect above is a rendering transform and
+                // does not change it), and the player debounces
+                // and re-fits from there.
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { _ in
+                    player.refitCanvasAfterRotation()
+                }
 
             // "Touch game while pad is open" off: the pad takes over
             // the screen — taps anywhere except the pad buttons and

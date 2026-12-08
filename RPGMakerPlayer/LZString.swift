@@ -30,6 +30,7 @@ import Foundation
 /// version a game ships.
 enum LZString {
     private static let keyStrBase64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="
+    private static let keyStrBase64Units = Array(keyStrBase64.utf16)
 
     /// Compress `input` to the base64 form the engine stores.
     static func compressToBase64(_ input: String) -> String {
@@ -140,5 +141,168 @@ enum LZString {
             dataPosition += 1
         }
         return String(data)
+    }
+
+    // MARK: - Decompress (build 39)
+
+    /// Decompress a base64 LZString value — the form the engine
+    /// stores in localStorage and reads back with
+    /// `LZString.decompressFromBase64`. Returns nil when the value
+    /// is not valid LZString (the engine would read it as null
+    /// and the save would silently fail to load). Returns "" for
+    /// an empty input, matching the canonical library.
+    ///
+    /// Transliteration of pieroxy/lz-string 1.5.0's `_decompress`
+    /// with `resetValue: 32` and `getNextValue` =
+    /// `keyStrBase64.indexOf(charAt(index))` (past the end reads
+    /// as 0, an unknown character as -1 — both mirrored exactly,
+    /// because the bit reader treats them the way JS does).
+    /// Verified the same way the compressor was: a JS mirror of
+    /// this exact code, run in Node against canonical
+    /// lz-string@1.5.0 on real MV save values (see
+    /// hidden_files/save-import-harness-39.js).
+    static func decompressFromBase64(_ input: String) -> String? {
+        guard !input.isEmpty else { return "" }
+        let units = Array(input.utf16)
+        return decompress(length: units.count, resetValue: 32) { index in
+            guard index < units.count else { return 0 }
+            let unit = units[index]
+            // "=" is the last alphabet character (index 64).
+            return keyStrBase64Units.firstIndex(of: unit) ?? -1
+        }
+    }
+
+    /// Decompress a UTF16 LZString value (`compressToUTF16` form).
+    /// RPGPlayer's backups may store saves in this form instead of
+    /// base64 — the engine's `decompressFromBase64` returns null
+    /// for them, so the import/sync converts them to base64
+    /// (see SaveStore.normalizedSaveValue). Same `_decompress`
+    /// core with `resetValue: 16384` (2^14, the top bit of a
+    /// 15-bit group) and `getNextValue` = `charCodeAt(index) - 32`
+    /// — the compressor adds 32 to every 15-bit group, and the
+    /// canonical reader subtracts it before reading the bits.
+    /// (An earlier draft used 32768 with no subtraction, which
+    /// the harness caught: it looped forever on every UTF16
+    /// value.) Past the end reads as 0, matching JS's
+    /// NaN-becomes-0 in the bitwise read.
+    static func decompressFromUTF16(_ input: String) -> String? {
+        guard !input.isEmpty else { return "" }
+        let units = Array(input.utf16)
+        return decompress(length: units.count, resetValue: 16384) { index in
+            guard index < units.count else { return 0 }
+            return Int(units[index]) - 32
+        }
+    }
+
+    /// The `_decompress` core: an LZW-style dictionary decoder
+    /// that reads `bitsPerChar`-sized groups through
+    /// `getNextValue`, LSB-first, with the dictionary growing
+    /// exactly as the compressor's does (`enlargeIn` /
+    /// `numBits`). Dictionary entries are UTF-16 code-unit
+    /// sequences, like the compressor's. Returns nil only where
+    /// the canonical returns null (a code that is neither a
+    /// known entry nor the next dictionary index); returns ""
+    /// where the canonical returns "" (end-of-stream marker, or
+    /// the input running out mid-stream).
+    private static func decompress(length: Int, resetValue: Int, getNextValue: (Int) -> Int) -> String? {
+        var dictionary: [Int: [UInt16]] = [:]
+        var enlargeIn = 4
+        var dictSize = 4
+        var numBits = 3
+        var w: [UInt16] = []
+        var result: [[UInt16]] = []
+        var dataVal = getNextValue(0)
+        var dataPosition = resetValue
+        var dataIndex = 1
+
+        /// Read `count` bits LSB-first out of the stream. Mirrors
+        /// the canonical's inlined loop: the position mask halves
+        /// each read and reloads the next value when it hits 0.
+        func readBits(_ count: Int) -> Int {
+            var bits = 0
+            let maxpower = 1 << count
+            var power = 1
+            while power != maxpower {
+                let resb = dataVal & dataPosition
+                dataPosition >>= 1
+                if dataPosition == 0 {
+                    dataPosition = resetValue
+                    dataVal = getNextValue(dataIndex)
+                    dataIndex += 1
+                }
+                if resb > 0 { bits |= power }
+                power <<= 1
+            }
+            return bits
+        }
+
+        // First character: a 2-bit control code (0 = fresh char
+        // in 8 bits, 1 = fresh char in 16 bits, 2 = empty).
+        let first = readBits(2)
+        let firstChar: UInt16
+        switch first {
+        case 0:
+            firstChar = UInt16(readBits(8))
+        case 1:
+            firstChar = UInt16(readBits(16))
+        case 2:
+            return ""
+        default:
+            return nil
+        }
+        dictionary[3] = [firstChar]
+        w = [firstChar]
+        result.append([firstChar])
+
+        while true {
+            if dataIndex > length { return "" }
+            let bits = readBits(numBits)
+            let code: Int
+            switch bits {
+            case 0:
+                // Fresh single character in 8 bits: it becomes
+                // the next dictionary entry, and the code to
+                // look up is that entry's index.
+                dictionary[dictSize] = [UInt16(readBits(8))]
+                dictSize += 1
+                enlargeIn -= 1
+                code = dictSize - 1
+            case 1:
+                // Fresh single character in 16 bits: same.
+                dictionary[dictSize] = [UInt16(readBits(16))]
+                dictSize += 1
+                enlargeIn -= 1
+                code = dictSize - 1
+            case 2:
+                // End-of-stream marker.
+                return String(decoding: result.flatMap { $0 }, as: UTF16.self)
+            default:
+                code = bits
+            }
+            if enlargeIn == 0 {
+                enlargeIn = 1 << numBits
+                numBits += 1
+            }
+            let entry: [UInt16]
+            if let known = dictionary[code] {
+                entry = known
+            } else if code == dictSize {
+                // The code being defined right now: w plus its
+                // own first character.
+                entry = w + [w[0]]
+            } else {
+                return nil
+            }
+            result.append(entry)
+            // Add w + entry's first character to the dictionary.
+            dictionary[dictSize] = w + [entry[0]]
+            dictSize += 1
+            enlargeIn -= 1
+            if enlargeIn == 0 {
+                enlargeIn = 1 << numBits
+                numBits += 1
+            }
+            w = entry
+        }
     }
 }
