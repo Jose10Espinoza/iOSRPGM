@@ -289,6 +289,26 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 44: screen fit (GameFitFix.swift). Two parts:
+        // (1) the MZ _stretchHeight override - the engine
+        // reserves 10% of the height for mobile-browser chrome
+        // that does not exist in this chromeless web view, so
+        // the canvas renders at 0.9x the true fit scale
+        // (landscape 649x406 instead of 721x451);
+        // (2) the per-game Fill screen engine resize, applied
+        // at boot only. Both are guarded no-ops on MV / on
+        // failure, and neither touches game logic, pictures,
+        // saves, or the splash watchdog.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameFitFix.stretchFixScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameFitFix.fillScreenScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // Build 40: the file-backed save backend (GameSaveBackend)
         // and the image-cache sweeper (GameImageCache). The
         // backend fetches the profile's file slots from the
@@ -380,6 +400,16 @@ final class GamePlayer: ObservableObject {
                 forMainFrameOnly: true
             ))
         }
+        // Build 44: publish the per-game Fill screen state
+        // BEFORE the game scripts run - the boot poll in
+        // GameFitFix.fillScreenScript reads it, and
+        // publishFillState() runs later (after didFinish), so
+        // the flag must be in place from the start.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameFitFix.fillScreenStateScript(fillScreen: AppSettings.fillScreen(for: game.folderName)),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // Build 37: the plugin probe payload (see
         // GameCrashDiagnostics.script). The build 36 diagnostics
         // proved the boot crash was `processCoreAINotetags1 is not
@@ -703,11 +733,19 @@ final class GamePlayer: ObservableObject {
     /// ("fit"/"fill"). Called after every Fill measurement,
     /// so the page always has the current state when a
     /// picture shows or a rotation settles.
+    /// Build 44: also re-publishes window.__iosrpgmFillScreen
+    /// (the per-game Fill screen setting) so the flag stays
+    /// current if the setting changed since the player was
+    /// created. It only takes effect on the next launch -
+    /// the boot poll in GameFitFix applies it, never a
+    /// mid-game call, because MZ never re-lays a scene out
+    /// on Graphics.resize.
     func publishFillState() {
         let scale = fillScale
         let scaling = AppSettings.shared.scaling.rawValue
+        let fillScreen = AppSettings.fillScreen(for: game.folderName)
         webView.evaluateJavaScript(
-            "window.__iosrpgmFillScale = \(scale); window.__iosrpgmScaling = '\(scaling)';",
+            "window.__iosrpgmFillScale = \(scale); window.__iosrpgmScaling = '\(scaling)'; window.__iosrpgmFillScreen = \(fillScreen);",
             completionHandler: nil)
     }
 

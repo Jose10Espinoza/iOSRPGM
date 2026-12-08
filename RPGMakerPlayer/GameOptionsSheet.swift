@@ -217,6 +217,16 @@ struct GameOptionsSheet: View {
                 Text("Scans every plugin for desktop-only code (Node.js, NW.js, Steamworks, Discord) and turns off the ones that can't run on this iPhone, with the reason shown under each plugin. Anything uncertain is only flagged, never turned off. Plugins that crashed the last time the game loaded are turned off the same way, with the real error shown. Turning one back on is always your call — the check won't turn it off again.")
             }
             Section {
+                Toggle("Fill screen", isOn: Binding(
+                    get: { AppSettings.fillScreen(for: game.folderName) },
+                    set: { AppSettings.setFillScreen($0, for: game.folderName) }
+                ))
+            } header: {
+                Text("Display")
+            } footer: {
+                Text("Off (default): the game is fitted to the screen with bars on the sides, like the reference player — nothing is cropped. On: the game is resized to fill the whole screen edge to edge, so more of the map shows instead of black bars. Takes effect when the game is next opened. On some games the title picture or a full-height portrait can be cropped at the edges when it is on.")
+            }
+            Section {
                 Button(role: .destructive) {
                     if PluginManager.restoreBackup(game: game) {
                         backupExists = false

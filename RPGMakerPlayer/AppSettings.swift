@@ -29,6 +29,7 @@ final class AppSettings: ObservableObject {
         static let autoBackup = "settings.autoBackupSaves"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static func playTime(_ folder: String) -> String { "playtime.seconds.\(folder)" }
+        static func fillScreen(_ folder: String) -> String { "settings.fillScreen.\(folder)" }
     }
 
     enum Scaling: String {
@@ -170,5 +171,24 @@ final class AppSettings: ObservableObject {
         if hours > 0 { return "Play time: \(hours)h \(minutes)m" }
         if minutes > 0 { return "Play time: \(minutes)m" }
         return "Play time: under a minute"
+    }
+
+    // MARK: - Fill screen (build 44)
+
+    /// Per-game "Fill screen" (engine resize to the device
+    /// aspect), default OFF. Default OFF is deliberate: the
+    /// title background does not scale (Scene_Title draws
+    /// title1/title2 with no scaling, so a wider box leaves
+    /// a black bar), full-height pictures clip in a narrow
+    /// portrait box, and the reference player fits rather
+    /// than resizes. See GameFitFix.swift. Takes effect when
+    /// the game is next opened - never mid-game, because MZ
+    /// never re-lays a scene out on Graphics.resize.
+    static func fillScreen(for folderName: String) -> Bool {
+        UserDefaults.standard.bool(forKey: Key.fillScreen(folderName))
+    }
+
+    static func setFillScreen(_ value: Bool, for folderName: String) {
+        UserDefaults.standard.set(value, forKey: Key.fillScreen(folderName))
     }
 }
