@@ -951,7 +951,7 @@ final class GamePlayer: ObservableObject {
             // the new line is comparable with older logs.
             let superFrame = webView.superview?.frame ?? .zero
             let superInsets = webView.superview?.safeAreaInsets ?? .zero
-            let screenFrame = webView.convert(webView.bounds, toCoordinateSpace: UIScreen.main.fixedCoordinateSpace)
+            let screenFrame = webView.convert(webView.bounds, to: UIScreen.main.fixedCoordinateSpace)
             DebugLog.log("viewport native: webView frame=[\(Int(frame.origin.x)),\(Int(frame.origin.y)) \(Int(frame.width))x\(Int(frame.height))] window=[\(Int(windowBounds.width))x\(Int(windowBounds.height))] frameInSuperview=[\(Int(webView.frame.origin.x)),\(Int(webView.frame.origin.y)) \(Int(webView.frame.width))x\(Int(webView.frame.height))] superview=[\(Int(superFrame.origin.x)),\(Int(superFrame.origin.y)) \(Int(superFrame.width))x\(Int(superFrame.height))] superviewSafe=t:\(Int(superInsets.top)) b:\(Int(superInsets.bottom)) l:\(Int(superInsets.left)) r:\(Int(superInsets.right)) screenFrame=[\(Int(screenFrame.origin.x)),\(Int(screenFrame.origin.y)) \(Int(screenFrame.width))x\(Int(screenFrame.height))] safeAreaInsets=t:\(Int(insets.top)) b:\(Int(insets.bottom)) l:\(Int(insets.left)) r:\(Int(insets.right)) windowInsets=t:\(Int(windowInsets.top)) b:\(Int(windowInsets.bottom)) l:\(Int(windowInsets.left)) r:\(Int(windowInsets.right)) screen=\(Int(screen.width))x\(Int(screen.height)) scale=\(UIScreen.main.scale)")
             self.webView.evaluateJavaScript("window.dispatchEvent(new Event('resize'));") { _, _ in }
             self.webView.evaluateJavaScript(GameRotationFit.fillMeasureScript) { [weak self] result, _ in
