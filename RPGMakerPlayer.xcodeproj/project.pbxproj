@@ -14,6 +14,7 @@
 		3B2C93751403422FEFC9B1E7 /* GameImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57FE77FC6E24DF365197224F /* GameImporter.swift */; };
 		1FAEA05E87C49CFF2BE1B030 /* ZipExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36D5000D9F575FD68A37908F /* ZipExtractor.swift */; };
 		1516E72E9D6B22E584BE625B /* GameInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEF22350767374FC030286BD /* GameInput.swift */; };
+		7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */; };
 		089F08CC55B8F0D5729E146A /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F54860190A92FE4624FF862 /* PlayerView.swift */; };
 		698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */; };
 		FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */; };
@@ -147,6 +148,7 @@
 		57FE77FC6E24DF365197224F /* GameImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameImporter.swift; sourceTree = "<group>"; };
 		36D5000D9F575FD68A37908F /* ZipExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipExtractor.swift; sourceTree = "<group>"; };
 		FEF22350767374FC030286BD /* GameInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameInput.swift; sourceTree = "<group>"; };
+		9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameChoiceFallback.swift; sourceTree = "<group>"; };
 		4F54860190A92FE4624FF862 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadOverlay.swift; sourceTree = "<group>"; };
 		051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameControllerManager.swift; sourceTree = "<group>"; };
@@ -352,6 +354,7 @@
 			57FE77FC6E24DF365197224F /* GameImporter.swift */,
 			36D5000D9F575FD68A37908F /* ZipExtractor.swift */,
 			FEF22350767374FC030286BD /* GameInput.swift */,
+			9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */,
 			4F54860190A92FE4624FF862 /* PlayerView.swift */,
 			EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */,
 			051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */,
@@ -786,6 +789,7 @@
 			3B2C93751403422FEFC9B1E7 /* GameImporter.swift in Sources */,
 			1FAEA05E87C49CFF2BE1B030 /* ZipExtractor.swift in Sources */,
 			1516E72E9D6B22E584BE625B /* GameInput.swift in Sources */,
+			7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */,
 			089F08CC55B8F0D5729E146A /* PlayerView.swift in Sources */,
 			698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */,
 			FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */,

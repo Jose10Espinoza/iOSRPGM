@@ -165,6 +165,22 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 30: the Drill choice-button watchdog + fallback.
+        // This game's choices are image buttons (Drill) that render
+        // nothing on Jose's phone while staying tappable — the
+        // question text renders, the buttons don't, and the log
+        // shows no picture 404s. The shim logs every choice (options,
+        // style, button positions/visibility/bitmap state) and, when
+        // the Drill buttons are not visibly rendering, hides the
+        // group and shows the standard MV text choice window for
+        // that choice. It never touches the standard window when
+        // Drill is disabled, and never changes a game whose Drill
+        // buttons render fine.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameChoiceFallback.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // NO private-API KVC calls on WKPreferences here. The old
         // code set allowFileAccessFromFileURLs /
         // allowUniversalAccessFromFileURLs via setValue(forKey:);

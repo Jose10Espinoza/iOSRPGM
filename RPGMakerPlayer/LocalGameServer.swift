@@ -99,6 +99,28 @@ final class LocalGameServer {
     /// Same, for the "serving converted .mp4" line (build 25).
     private var loggedConvertedVideo = false
 
+    /// Image paths already logged once with their 200 status
+    /// (build 30). The 404 path already logs raw + decoded paths;
+    /// this is the matching half for served images, so the next log
+    /// shows every button/picture image's HTTP status instead of
+    /// only the failures. First occurrence only — a map tileset
+    /// requested a hundred times logs once.
+    private var servedImagePaths: Set<String> = []
+
+    /// Build 30 audit note: the request path IS percent-decoded
+    /// before lookup (`removingPercentEncoding` below), and the
+    /// device logs prove it works — a Chinese-named audio request
+    /// arrived percent-encoded, the server decoded it, and the
+    /// `.ogg` sibling was found on disk under the decoded name.
+    /// The video-session log (2026-12-07T23:51:45Z) has zero
+    /// picture 404s, so the Drill button images were served, not
+    /// 404'd. The percent-decoding is therefore NOT the cause of
+    /// the invisible choice buttons; the server changes in build
+    /// 30 are diagnostics (served-image logging) and a narrow
+    /// 404 fallback (directory scan below) for the case where a
+    /// file's on-disk name differs from the requested name by
+    /// Unicode normal form or case.
+
     // MARK: - Binding
 
     private func tryNextPort(at index: Int) {
@@ -253,6 +275,17 @@ final class LocalGameServer {
         // A directory request serves its index.html.
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
+            // The requested file is missing under its exact name.
+            // Before calling it a 404, scan the parent directory
+            // once: the on-disk name can differ from the requested
+            // name by Unicode normal form (NFC vs NFD) or case,
+            // which a byte-exact lookup misses even though the file
+            // is really there. Serve the match and say so.
+            if let resolved = resolveByDirectoryScan(relative: relative) {
+                DebugLog.log("http 404 resolved by scan \"\(relative)\" -> \"\(resolved.lastPathComponent)\"")
+                serveFile(resolved, method: method, headers: headerLines(lines), on: connection)
+                return
+            }
             // Log only — never serve a sibling file for a different
             // extension. The sibling note answers whether the game
             // ships the file under another extension (.ogg instead of
@@ -317,6 +350,18 @@ final class LocalGameServer {
                 }
                 fileURL = mp4URL
             }
+        }
+        // Served images, first occurrence only (build 30): the
+        // matching half of the 404 log, so the next debug log shows
+        // every button/picture image's HTTP status, not just the
+        // failures. The request path is what matters here — the
+        // .ogg→.m4a and .webm→.mp4 swaps above already log their
+        // own lines.
+        let ext = fileURL.pathExtension.lowercased()
+        if ["png", "jpg", "jpeg", "gif", "webp"].contains(ext),
+           !servedImagePaths.contains(relative) {
+            servedImagePaths.insert(relative)
+            DebugLog.log("http 200 \"\(relative)\"")
         }
         serveFile(fileURL, method: method, headers: headerLines(lines), on: connection)
     }
@@ -455,6 +500,47 @@ final class LocalGameServer {
 
     // MARK: - Small helpers
 
+    /// 404 fallback (build 30): the requested file is missing under
+    /// its exact name — scan the parent directory once for a file
+    /// that matches case-insensitively or under a different Unicode
+    /// normal form (NFC vs NFD). A zip can store a name in one form
+    /// while the engine requests the other, and a byte-exact lookup
+    /// then 404s for a file that is really there. Only runs on a
+    /// 404, only matches regular files, and the match is always
+    /// inside the game root (the parent dir is derived from the
+    /// already-checked decoded path), so the traversal guard still
+    /// holds. Returns nil when nothing matches.
+    private func resolveByDirectoryScan(relative: String) -> URL? {
+        let parent = (relative as NSString).deletingLastPathComponent
+        let name = (relative as NSString).lastPathComponent
+        guard !name.isEmpty else { return nil }
+        var dirURL = root
+        if !parent.isEmpty {
+            for component in parent.split(separator: "/") {
+                dirURL.appendPathComponent(String(component))
+            }
+        }
+        dirURL = dirURL.standardizedFileURL
+        guard dirURL.path == root.path || dirURL.path.hasPrefix(root.path + "/") else { return nil }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dirURL.path) else { return nil }
+        let folded = name.lowercased()
+        let nfc = name.precomposedStringWithCanonicalMapping
+        let nfd = name.decomposedStringWithCanonicalMapping
+        for candidate in names {
+            guard candidate != name else { continue }
+            let matches = candidate.lowercased() == folded
+                || candidate.precomposedStringWithCanonicalMapping == nfc
+                || candidate.decomposedStringWithCanonicalMapping == nfd
+            guard matches else { continue }
+            let candidateURL = dirURL.appendingPathComponent(candidate).standardizedFileURL
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: candidateURL.path, isDirectory: &isDir),
+                  !isDir.boolValue else { continue }
+            return candidateURL
+        }
+        return nil
+    }
+
     /// For a 404: does the same base name exist on disk under a
     /// different extension? Checks the extensions a missing audio
     /// or video file could plausibly live under — .ogg (the game
@@ -470,7 +556,7 @@ final class LocalGameServer {
         let base = fileURL.deletingPathExtension()
         let fm = FileManager.default
         var found: [String] = []
-        for ext in ["ogg", "rpgmvm", "m4a_", "mp4", "webm"] {
+        for ext in ["ogg", "rpgmvm", "rpgmvp", "png_", "m4a_", "mp4", "webm"] {
             if fm.fileExists(atPath: base.appendingPathExtension(ext).path) {
                 found.append(".\(ext)")
             }
