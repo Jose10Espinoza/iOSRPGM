@@ -82,10 +82,14 @@ enum GameSaveBackend {
     /// continue=true, engine=false, all 36 slots mapOnly).
     /// Serving the globals here lets the shim mirror them into
     /// localStorage at document start, before the engine reads
-    /// them — and when a profile has slots but no global file
-    /// at all, the shim synthesises minimal headers from the
-    /// slot list (using the title), so Continue works and the
-    /// exit export heals the profile file. The title is a
+    /// them — and when a profile has slots but its global file
+    /// is missing or unreadable, the SERVER synthesises minimal
+    /// headers from the slot list (using the title) and serves
+    /// the valid Base64 value (build 47: the build 45 JS
+    /// synthesis did this at document start, where LZString
+    /// is not loaded yet, and wrote plain JSON the engine
+    /// reads as null). Continue works and the exit export heals
+    /// the profile file. The title is a
     /// non-slot key: the exit export and the title diagnostic
     /// both ignore it (they filter by isMapKey / the slot
     /// regex). `count` is the file-slot count (the log line
@@ -122,6 +126,58 @@ enum GameSaveBackend {
             values[file.key] = SaveStore.normalizedSaveValue(raw).value
             if SaveStore.isMapKey(file.key) { slots += 1 }
         }
+        // Build 47 — server-side global synthesis, and never
+        // serve an unreadable global. The engine's global key
+        // must decompress to a JSON array (the _globalInfo
+        // headers, index = slot number); when it is missing or
+        // unreadable and the profile has slots, synthesise
+        // headers for the in-range map slots HERE, in Swift,
+        // and serve the valid Base64 value. The build 45 JS
+        // synthesis did this at document start — but
+        // window.LZString is not loaded yet at document start
+        // (lz-string.js loads with the game scripts), so its
+        // guard fell back to PLAIN JSON and overwrote the valid
+        // mirrored global with a value the engine's
+        // decompressFromBase64 reads as null: _globalInfo stayed
+        // empty, engine=false, and the exit export then
+        // persisted the plain JSON into the profile file, so
+        // the failure repeated every launch (the 21:14 device
+        // log: bad=[RPG Global (decompress-null)]). Doing it
+        // here removes the JS LZString dependency entirely:
+        // the mirror only ever copies a valid Base64 value. A
+        // valid global is never overwritten — only a missing or
+        // unreadable one is synthesised, and the exit export
+        // heals the profile file from the mirrored value. An
+        // unreadable non-engine global (Drill's on MV) is
+        // dropped from the map, never mirrored as garbage.
+        let engineKey = SaveStore.engineGlobalKey(game: game)
+        for gk in ["RPG Global", "RPG GlobalData"] {
+            if let v = values[gk], !Self.validGlobalJSONValue(v) {
+                values.removeValue(forKey: gk)
+            }
+        }
+        if slots > 0 && !Self.validGlobalInfoValue(values[engineKey]) {
+            var headers: [Any] = [NSNull()]
+            for _ in 1...20 { headers.append(NSNull()) }
+            var made = 0
+            for key in values.keys where SaveStore.isMapKey(key) {
+                guard let n = SaveStore.slotNumber(of: key), (1...20).contains(n) else { continue }
+                headers[n] = [
+                    "title": game.title,
+                    "characters": [String](),
+                    "faces": [String](),
+                    "playtime": "0:00",
+                    "timestamp": Int(Date().timeIntervalSince1970 * 1000),
+                ] as [String: Any]
+                made += 1
+            }
+            if made > 0,
+               let data = try? JSONSerialization.data(withJSONObject: headers),
+               let json = String(data: data, encoding: .utf8) {
+                values[engineKey] = LZString.compressToBase64(json)
+                DebugLog.log("saves: backend map synthesised global info for \(made) slot(s) (profile global missing/unreadable)")
+            }
+        }
         guard slots > 0 || values["RPG Global"] != nil || values["RPG GlobalData"] != nil else { return nil }
         values["__iosrpgmTitle"] = game.title
         guard let data = try? JSONSerialization.data(withJSONObject: values),
@@ -129,6 +185,31 @@ enum GameSaveBackend {
         if mapCache.count >= 8 { mapCache.removeAll() }
         mapCache[cacheKey] = (fingerprint: fingerprint, json: json, count: slots)
         return (json, slots)
+    }
+
+    /// True when a stored global value is one the engine can
+    /// read: it decompresses from Base64-LZString to a JSON
+    /// array (the _globalInfo headers, index = slot number).
+    /// A plain-JSON string, an unknown encoding, or a JSON
+    /// object all fail — the engine's loadGlobalInfo would
+    /// read them as null (decompress) or crash on .some.
+    private static func validGlobalInfoValue(_ value: String?) -> Bool {
+        guard let value, !value.isEmpty,
+              let json = LZString.decompressFromBase64(value),
+              let data = json.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data) else { return false }
+        return parsed is [Any]
+    }
+
+    /// True when a stored global value decompresses to any
+    /// valid JSON (used for the non-engine global key, whose
+    /// shape is the plugin's own — an object for Drill's
+    /// GlobalData — not the engine's header array).
+    private static func validGlobalJSONValue(_ value: String) -> Bool {
+        guard let json = LZString.decompressFromBase64(value),
+              let data = json.data(using: .utf8),
+              (try? JSONSerialization.jsonObject(with: data)) != nil else { return false }
+        return true
     }
 
     /// Build 45: the save-map JSON cache (see saveMapJSON).
@@ -224,49 +305,18 @@ enum GameSaveBackend {
             }
             if (mirrored.length > 0) send('saves', 'backend globals mirrored to localStorage: ' + mirrored.join(', '));
             window.__iosrpgmSaveMapGlobals = mirrored;
-            // Headers for map slots that have none (build 45):
-            // the global file may be missing entirely (the
-            // stale-profile state — slots accumulated via exit
-            // exports while the global file never got the
-            // imported headers) or partial. Only missing
-            // entries are added; existing headers are never
-            // overwritten. A header is display data only
-            // (title/playtime) — the save itself loads from
-            // the slot file, untouched. The completed global
-            // info is written back to localStorage so the
-            // engine's loadGlobalInfo sees it, and the exit
-            // export persists it to the profile file.
-            try {
-              var cur = null;
-              try {
-                var gv0 = window.localStorage.getItem('RPG Global');
-                if (gv0) {
-                  var gj0 = (typeof window.LZString !== 'undefined') ? LZString.decompressFromBase64(gv0) : null;
-                  if (gj0) cur = JSON.parse(gj0);
-                }
-              } catch (e7) { cur = null; }
-              if (!cur || !cur.length) { cur = []; for (var ci = 0; ci <= 20; ci++) cur.push(null); }
-              var synthCount = 0;
-              var synthTitle = data['__iosrpgmTitle'] || '';
-              for (var sk in window.__iosrpgmSaveMap) {
-                var sm = /^RPG File(\d+)$/.exec(sk);
-                if (!sm) continue;
-                var sn = parseInt(sm[1], 10);
-                if (sn < 1 || sn > 20) continue;
-                if (!cur[sn]) {
-                  cur[sn] = { title: synthTitle, characters: [], faces: [], playtime: '0:00', timestamp: Date.now() };
-                  synthCount++;
-                }
-              }
-              if (synthCount > 0) {
-                try {
-                  var gjson = JSON.stringify(cur);
-                  var gval = (typeof window.LZString !== 'undefined') ? LZString.compressToBase64(gjson) : gjson;
-                  window.localStorage.setItem('RPG Global', gval);
-                  send('saves', 'backend globals synthesised for ' + synthCount + ' slot(s) (header missing in profile)');
-                } catch (e8) {}
-              }
-            } catch (e9) {}
+            // Build 47: NO header synthesis here. The global
+            // info is synthesised server-side, in saveMapJSON
+            // (Swift LZString), and arrives in this response
+            // as a valid Base64 value the mirror above copies
+            // verbatim. The build 45 synthesis ran here, at
+            // document start — but window.LZString is not
+            // loaded yet at document start, so its guard fell
+            // back to PLAIN JSON and overwrote the valid
+            // mirrored global with a value the engine reads as
+            // null (the 21:14 device log: bad=[RPG Global
+            // (decompress-null)]). Nothing at document start
+            // may call LZString.
           } else {
             send('saves', 'backend map unavailable (HTTP ' + xhr.status + ') — saves fall back to localStorage');
           }

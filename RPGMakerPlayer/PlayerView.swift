@@ -723,7 +723,20 @@ final class GamePlayer: ObservableObject {
             let lsOnly = (json["lsOnly"] as? [Int]) ?? []
             let mapOnly = (json["mapOnly"] as? [Int]) ?? []
             let bad = (json["bad"] as? [String]) ?? []
-            var line = "saves: title continue=\(cont) engine=\(engine) slots 1-20=\(inRange) above-20=\(above)"
+            // Build 47: the script has returned these since
+            // build 45, but the formatter dropped them — so the
+            // 21:14 device log never showed which leg carried
+            // the headers. globalInfo is the count of truthy
+            // entries in the engine's own _globalInfo (what
+            // Continue actually sees); lsGlobal / mapGlobal say
+            // whether the global info reached localStorage / was
+            // served by the backend map. They ride on the title
+            // line (and the exit verdict) so they survive the
+            // 2000-line cap.
+            let globalInfo = (json["globalInfo"] as? Int) ?? -1
+            let lsGlobal = (json["lsGlobal"] as? Bool) ?? false
+            let mapGlobal = (json["mapGlobal"] as? Bool) ?? false
+            var line = "saves: title continue=\(cont) engine=\(engine) globalInfo=\(globalInfo) lsGlobal=\(lsGlobal) mapGlobal=\(mapGlobal) slots 1-20=\(inRange) above-20=\(above)"
             if !lsOnly.isEmpty { line += " lsOnly=\(lsOnly)" }
             if !mapOnly.isEmpty { line += " mapOnly=\(mapOnly)" }
             if let contError = json["continueError"] as? String {
