@@ -266,6 +266,17 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// flushRepeatSummary() when the player closes.
     private var seen: [String: (count: Int, line: String)] = [:]
 
+    /// Build 50 — the error ring (see DebugLog.logError): how many
+    /// DISTINCT js errors / console.errors this session produced,
+    /// and the first one's full log line. Fed by
+    /// userContentController below; read by
+    /// GamePlayer.logErrorSummary() at player exit, so the count +
+    /// first error land at the END of the main log where the
+    /// 2000-line cap cannot evict them. Repeats do not count (the
+    /// dedupe above already returned for them).
+    private(set) var errorCount = 0
+    private(set) var firstErrorLine: String?
+
     /// The plugin file behind a JS error's source URL, or nil when
     /// the error didn't come from a plugin (engine files, libs,
     /// inline code). "http://127.0.0.1:8123/js/plugins/Foo.js" →
@@ -331,6 +342,22 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
             return
         }
         seen[key] = (count: 1, line: logLine)
+        // Build 50 — the error ring: every FIRST occurrence of a
+        // JS error / console.error ALSO goes to
+        // Documents/iOSRPGM-errors.log (capped at 100 lines,
+        // never evicted by the main log's 2000-line cap), so the
+        // exact message survives a play session — build 49's
+        // EventMutiSwitch error was evicted before Jose sent the
+        // log. Written BEFORE the 150-message session cap below,
+        // so errors are kept even when the cap is hit; repeats
+        // are not re-written (the dedupe above already returned
+        // for them). Warnings and diagnostic kinds are not
+        // errors and stay out of the ring.
+        if kind == "error" || kind == "console.error" {
+            DebugLog.logError(logLine)
+            errorCount += 1
+            if firstErrorLine == nil { firstErrorLine = logLine }
+        }
         if forwarded >= GameConsole.maxMessagesPerSession {
             if !capLogged {
                 capLogged = true

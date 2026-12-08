@@ -15,10 +15,28 @@ import WebKit
 enum DebugLog {
     static let fileName = "iOSRPGM-debug.log"
     private static let maxLines = 2000
+    /// Build 50 — the error ring. The 2000-line main-log cap
+    /// evicts JS errors: a single map load floods ~150 `http 200`
+    /// lines, so the EventMutiSwitch error that fired after Jose
+    /// loaded a save and walked a few steps (build 49) was gone
+    /// by the time he sent the log — its message never survived.
+    /// Every `js error` / `js console.error` line is ALSO written
+    /// here, capped at the last ~100 lines, so the exact error
+    /// name + message + top frame is always in
+    /// Documents/iOSRPGM-errors.log next to the main log.
+    /// Cleared when a new player is created, so one session's
+    /// ring holds only that session's errors.
+    static let errorFileName = "iOSRPGM-errors.log"
+    private static let maxErrorLines = 100
 
     static var url: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(fileName)
+    }
+
+    static var errorURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(errorFileName)
     }
 
     static func read() -> String {
@@ -29,9 +47,27 @@ enum DebugLog {
     }
 
     static func log(_ message: String) {
+        append(timestamped(message), to: url, maxLines: maxLines)
+    }
+
+    /// Append one line to the error ring (same timestamp format
+    /// as the main log). Never throws, never affects play.
+    static func logError(_ message: String) {
+        append(timestamped(message), to: errorURL, maxLines: maxErrorLines)
+    }
+
+    /// Clear the ring (new player session).
+    static func clearErrors() {
+        try? FileManager.default.removeItem(at: errorURL)
+    }
+
+    private static func timestamped(_ message: String) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let line = "\(formatter.string(from: Date())) \(message)"
+        return "\(formatter.string(from: Date())) \(message)"
+    }
+
+    private static func append(_ line: String, to url: URL, maxLines: Int) {
         do {
             var lines: [String] = []
             if let existing = try? String(contentsOf: url, encoding: .utf8) {
@@ -166,6 +202,12 @@ final class GamePlayer: ObservableObject {
     private var preloadURL: URL?
 
     init(game: GameInfo, profile: String) {
+        // Build 50: fresh error ring for this session — the
+        // ring holds only this session's JS errors, so the
+        // exact message of a mid-play error (build 49's
+        // EventMutiSwitch wall) is in iOSRPGM-errors.log when
+        // Jose sends the log.
+        DebugLog.clearErrors()
         self.game = game
         self.profile = profile
         self.keyBindings = KeyBindingsStore.bindings(for: game.folderName)
@@ -327,15 +369,16 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
-        // Build 49: the bottom-strip diagnostic bar
-        // (GameViewportFit.stripBarScript) — a 4 px red bar
-        // fixed to the very bottom of the page. Diagnostic
-        // only; remove with the magenta/cyan in the next build.
-        config.userContentController.addUserScript(WKUserScript(
-            source: GameViewportFit.stripBarScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
+        // Build 50: the build 49 bottom-strip diagnostic bar
+        // (a 4 px red bar fixed to the page bottom) is REMOVED
+        // here — it served its purpose. The build 49 photos
+        // show 0 red pixels in the bottom 40 rows of both
+        // photos, while black canvas pixels ARE present at the
+        // exact rows the bar should occupy and the canvas is
+        // full-height in both the log and the photo: the page
+        // demonstrably reaches the bottom, so WebKit is NOT
+        // clipping it — the opaque (composited WebGL) canvas
+        // paints over the fixed div. No further diagnostic bar.
         // Build 40: the file-backed save backend (GameSaveBackend)
         // and the image-cache sweeper (GameImageCache). The
         // backend fetches the profile's file slots from the
@@ -530,21 +573,19 @@ final class GamePlayer: ObservableObject {
         webView.scrollView.bounces = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.allowsBackForwardNavigationGestures = false
-        // Build 49 — bottom-strip diagnostic (Issue 2). The
-        // strip's owner is unknown: safe-area insets are 0, the
-        // canvas is full-height in the log, yet the photo shows
-        // ~20 CSS px black at the bottom. Colour each layer so
-        // the next photo names it: magenta = the web view's
-        // under-page / scroll-view background (the page content
-        // is short), cyan = the SwiftUI host behind the web view
-        // (the web view frame is short — set on the ZStack in
-        // body), red = a 4 px fixed bar at the very bottom of
-        // the page (missing => WebKit is clipping the page —
-        // GameViewportFit.stripBarScript). Diagnostic only:
-        // remove all three colours in the next build once the
-        // strip's owner is known.
-        webView.underPageBackgroundColor = .magenta
-        webView.scrollView.backgroundColor = .magenta
+        // Build 50 — borders (Issue 2): the diagnostic colours
+        // are off. The build 49 photos proved the cyan host
+        // margins are the SwiftUI container insetting the web
+        // view by the safe area (side margins ~61 pt = window
+        // insets l/r 62, bottom ~19 pt = b:20) — the web view's
+        // own .ignoresSafeArea() was not enough, so the
+        // CONTAINER ignores the safe area too (PlayerView.body).
+        // The host and under-page backgrounds are black now:
+        // any sliver that ever shows is the same black as the
+        // game's own letterbox bars (the RPGPlayer look), never
+        // a colour.
+        webView.underPageBackgroundColor = .black
+        webView.scrollView.backgroundColor = .black
         self.webView = webView
 
         // Serve the folder holding index.html (the game root —
@@ -690,6 +731,27 @@ final class GamePlayer: ObservableObject {
             } else {
                 DebugLog.log("video summary: unavailable (web view gone)")
             }
+        }
+    }
+
+    /// Build 50: one-line error summary at player exit. The main
+    /// log's 2000-line cap evicts JS error lines mid-session
+    /// (build 49's EventMutiSwitch error was gone by the time
+    /// Jose sent the log); this line lands at the END of the log,
+    /// next to the video / heap / title exit lines, so the count
+    /// + first error always survive. The full list is in
+    /// Documents/iOSRPGM-errors.log (the error ring — every
+    /// distinct js error / console.error this session, capped at
+    /// 100 lines). The first error is truncated: the full line
+    /// carries up to 8 stack frames and would flood the summary.
+    func logErrorSummary() {
+        let count = consoleHandler.errorCount
+        if count == 0 {
+            DebugLog.log("js errors: none this session")
+        } else if let first = consoleHandler.firstErrorLine {
+            DebugLog.log("js errors: \(count) distinct error(s) this session — first: \(first.prefix(300)) (full list in iOSRPGM-errors.log)")
+        } else {
+            DebugLog.log("js errors: \(count) distinct error(s) this session (full list in iOSRPGM-errors.log)")
         }
     }
 
@@ -877,7 +939,20 @@ final class GamePlayer: ObservableObject {
             let windowInsets = webView.window?.safeAreaInsets ?? .zero
             let windowBounds = webView.window?.bounds ?? .zero
             let screen = UIScreen.main.bounds
-            DebugLog.log("viewport native: webView frame=[\(Int(frame.origin.x)),\(Int(frame.origin.y)) \(Int(frame.width))x\(Int(frame.height))] window=[\(Int(windowBounds.width))x\(Int(windowBounds.height))] safeAreaInsets=t:\(Int(insets.top)) b:\(Int(insets.bottom)) l:\(Int(insets.left)) r:\(Int(insets.right)) windowInsets=t:\(Int(windowInsets.top)) b:\(Int(windowInsets.bottom)) l:\(Int(windowInsets.left)) r:\(Int(windowInsets.right)) screen=\(Int(screen.width))x\(Int(screen.height)) scale=\(UIScreen.main.scale)")
+            // Build 50 — reconcile the build 49 contradiction:
+            // the log claimed webView frame=[0,0 956x440] while
+            // the photo showed it inset by ~61 pt on the sides
+            // and ~19 pt at the bottom. The nominal frame is not
+            // the rendered frame: log the web view's frame in its
+            // superview's coordinates, the superview's own frame
+            // + safeAreaInsets, and the frame in fixed screen
+            // coordinates — whichever of the three is short names
+            // the layer that insets it. The old fields stay, so
+            // the new line is comparable with older logs.
+            let superFrame = webView.superview?.frame ?? .zero
+            let superInsets = webView.superview?.safeAreaInsets ?? .zero
+            let screenFrame = webView.convert(webView.bounds, toCoordinateSpace: UIScreen.main.fixedCoordinateSpace)
+            DebugLog.log("viewport native: webView frame=[\(Int(frame.origin.x)),\(Int(frame.origin.y)) \(Int(frame.width))x\(Int(frame.height))] window=[\(Int(windowBounds.width))x\(Int(windowBounds.height))] frameInSuperview=[\(Int(webView.frame.origin.x)),\(Int(webView.frame.origin.y)) \(Int(webView.frame.width))x\(Int(webView.frame.height))] superview=[\(Int(superFrame.origin.x)),\(Int(superFrame.origin.y)) \(Int(superFrame.width))x\(Int(superFrame.height))] superviewSafe=t:\(Int(superInsets.top)) b:\(Int(superInsets.bottom)) l:\(Int(superInsets.left)) r:\(Int(superInsets.right)) screenFrame=[\(Int(screenFrame.origin.x)),\(Int(screenFrame.origin.y)) \(Int(screenFrame.width))x\(Int(screenFrame.height))] safeAreaInsets=t:\(Int(insets.top)) b:\(Int(insets.bottom)) l:\(Int(insets.left)) r:\(Int(insets.right)) windowInsets=t:\(Int(windowInsets.top)) b:\(Int(windowInsets.bottom)) l:\(Int(windowInsets.left)) r:\(Int(windowInsets.right)) screen=\(Int(screen.width))x\(Int(screen.height)) scale=\(UIScreen.main.scale)")
             self.webView.evaluateJavaScript("window.dispatchEvent(new Event('resize'));") { _, _ in }
             self.webView.evaluateJavaScript(GameRotationFit.fillMeasureScript) { [weak self] result, _ in
                 guard let self,
@@ -1482,12 +1557,20 @@ struct PlayerView: View {
                 }
             }
         }
-        // Build 49 — bottom-strip diagnostic (Issue 2): the
-        // SwiftUI host background, cyan. If the strip in the
-        // next photo is cyan, the host is showing — the web
-        // view frame is short. Diagnostic only; remove with
-        // the magenta/red in the next build.
-        .background(Color.cyan)
+        // Build 50 — borders (Issue 2): the container ignores
+        // the safe area, so the web view reaches the left, right
+        // and bottom edges. Build 49's photos proved the
+        // container was insetting it by the window's safe-area
+        // insets (l:62 r:62 b:20) even though the web view itself
+        // ignores the safe area and the log claimed a full-window
+        // frame — the web view's own modifier was not enough.
+        // The host background is black (was cyan, diagnostic
+        // only): after the fix the frame is the game full-height
+        // with thin BLACK letterbox bars on the sides only — the
+        // RPGPlayer look. Do NOT turn on Fill to kill the side
+        // bars (separate option with known regressions).
+        .ignoresSafeArea()
+        .background(Color.black)
         .statusBarHidden()
         .confirmationDialog("Leave this game?", isPresented: $showExitConfirm) {
             Button("Leave Game", role: .destructive) { onExit() }
@@ -1565,6 +1648,11 @@ struct PlayerView: View {
             // alive, so the line lands at the end of the log
             // where the cap cannot evict it.
             player.logTitleVerdictAtExit()
+            // Build 50: same pattern for the error summary — the
+            // count + first JS error at exit, so the exact
+            // message survives the 2000-line cap (the full list
+            // is in iOSRPGM-errors.log).
+            player.logErrorSummary()
             if let started = sessionStartedAt {
                 AppSettings.addPlayTime(Date().timeIntervalSince(started), for: game.folderName)
                 sessionStartedAt = nil

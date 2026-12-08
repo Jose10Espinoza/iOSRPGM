@@ -41,10 +41,14 @@ import Foundation
 ///    rpg_managers.js windows around 1907 / 1973 / 2018 with
 ///    their enclosing function names, rpg_scenes.js 360-385
 ///    (line 374 + context), and the first 5 lines of
-///    rpg_core.js (MV version, to map line numbers). A fetch
-///    failure is itself logged as a line. Runs once per player
-///    session (sessionStorage flag) so a reload doesn't re-eat
-///    the JS-message budget.
+///    rpg_core.js (MV version, to map line numbers). Build 50
+///    adds the Drill files around the EventMutiSwitch error
+///    wall's frames (MutiSwitch 190-220 + 305-320, AutoTrigger
+///    872-890 + 1245-1260 + 1320-1340) — Drill's source is not
+///    published anywhere searchable, so the running game is the
+///    only copy. A fetch failure is itself logged as a line.
+///    Runs once per player session (sessionStorage flag) so a
+///    reload doesn't re-eat the JS-message budget.
 /// 2. Log-and-RETHROW wraps on DataManager.isDatabaseLoaded
 ///    and DataManager.extractMetadata (outermost, guarded
 ///    against double-wrap). On a throw it logs ONE context
@@ -106,7 +110,25 @@ enum GameCrashDiagnostics {
         { url: 'js/plugins/JB_YEP_BattleAICore_AutoBattleActors.js', ranges: [[1, 60]] },
         { url: 'js/rpg_managers.js', ranges: [[1899, 1915], [1965, 1981], [2010, 2026]], marks: [1907, 1973, 2018] },
         { url: 'js/rpg_scenes.js', ranges: [[360, 385]] },
-        { url: 'js/rpg_core.js', ranges: [[1, 5]] }
+        { url: 'js/rpg_core.js', ranges: [[1, 5]] },
+        // Build 50 — the EventMutiSwitch error wall: after
+        // loading a save and walking a few steps, the game dies
+        // with top frame Drill_EventMutiSwitch.js:210:17, via
+        // :199:35, Drill_EventAutoTrigger.js:881:33, and a second
+        // MutiSwitch frame at :314:28 (plus AutoTrigger
+        // :1251:29 / :1329:32 further down the stack). The
+        // error MESSAGE was evicted from the build 49 log by the
+        // 2000-line cap (the error ring, new in build 50, keeps
+        // it now), and Drill's plugin source is not published
+        // anywhere searchable — so the app reads the exact lines
+        // from the running game itself, the way the JB lines
+        // above are read. The next log then names what line 210
+        // (and 199 / 314 / 881 / 1251 / 1329) reads, instead of
+        // guessing from the stack alone. A game without Drill
+        // logs two 404 failure lines — that itself says the
+        // game has no Drill plugins.
+        { url: 'js/plugins/Drill_EventMutiSwitch.js', ranges: [[190, 220], [305, 320]], marks: [199, 210, 314] },
+        { url: 'js/plugins/Drill_EventAutoTrigger.js', ranges: [[872, 890], [1245, 1260], [1320, 1340]], marks: [881, 1251, 1329] }
       ];
 
       function trunc(s) {
