@@ -14,7 +14,8 @@ import Foundation
 /// handles Zip64, streaming extraction and CRC checking.
 ///
 /// Deliberate limits (all surfaced as errors, never silent):
-/// - No RAR / 7z — ZIP only (see README, future work).
+/// - No RAR — ZIP only (7z is handled by SevenZipExtractor, build
+///   41; see README).
 /// - No encrypted ZIP entries: ZIPFoundation drops encrypted
 ///   entries from the archive listing entirely, so an archive with
 ///   no readable entries is reported as damaged/possibly encrypted.

@@ -71,6 +71,27 @@
 		557D9C8C7E92C01C52F2F542 /* PadEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBAFE2D72E69F3DBBD3083D7 /* PadEditorView.swift */; };
 		63CB051DDEFD97854341582B /* ogg-vorbis-decoder.min.js in Resources */ = {isa = PBXBuildFile; fileRef = D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */; };
 		A1AF4946774DAF972D0B9D8F /* VorbisDecode.c in Sources */ = {isa = PBXBuildFile; fileRef = F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */; };
+		D36DEAAC9B108FC2E2EC44AA /* 7zAlloc.c in Sources */ = {isa = PBXBuildFile; fileRef = AD89AA7247D4F35A715EE1B0 /* 7zAlloc.c */; };
+		D703FEB165BC2E0C1E245EFC /* 7zArcIn.c in Sources */ = {isa = PBXBuildFile; fileRef = 017DF80B734918F501596CF3 /* 7zArcIn.c */; };
+		7647029AFC82E316432C6B1A /* 7zBuf.c in Sources */ = {isa = PBXBuildFile; fileRef = 271F318DADA5DB6E161EF3B7 /* 7zBuf.c */; };
+		72CA8DD09E87A89E85049511 /* 7zCrc.c in Sources */ = {isa = PBXBuildFile; fileRef = 3834EB6BA264E7E012E28868 /* 7zCrc.c */; };
+		609BC4D3E0BCBA3E78B8376A /* 7zCrcOpt.c in Sources */ = {isa = PBXBuildFile; fileRef = 6882AC4434EEBD4EC225BE38 /* 7zCrcOpt.c */; };
+		070E93AF46BAD6E373283742 /* 7zDec.c in Sources */ = {isa = PBXBuildFile; fileRef = ED45677585167BCF080DBBD5 /* 7zDec.c */; };
+		60804510BBF2C1B0AD2D0CB3 /* 7zFile.c in Sources */ = {isa = PBXBuildFile; fileRef = 010AE66DBDB1C85B746FE9D6 /* 7zFile.c */; };
+		45137785271D17FADC9CDBCC /* 7zStream.c in Sources */ = {isa = PBXBuildFile; fileRef = 86F6DBCC26D070C9ED1693A5 /* 7zStream.c */; };
+		6C360AB8FB51340F9F584B2C /* Bcj2.c in Sources */ = {isa = PBXBuildFile; fileRef = 92E0D54D9267D240C4F947AF /* Bcj2.c */; };
+		FF41C11863D14481DE41A5E3 /* Bra.c in Sources */ = {isa = PBXBuildFile; fileRef = 6784753DBD957E048A008AF5 /* Bra.c */; };
+		08324B8679B77BE44BF068D7 /* Bra86.c in Sources */ = {isa = PBXBuildFile; fileRef = 1047FCD375073B9942031F82 /* Bra86.c */; };
+		AEA5915C49C7BC2E5E9C1310 /* BraIA64.c in Sources */ = {isa = PBXBuildFile; fileRef = 3F899ADC81FFD677F205B653 /* BraIA64.c */; };
+		EAFA45A26F6B3C2653BCD9B4 /* CpuArch.c in Sources */ = {isa = PBXBuildFile; fileRef = B4458B35BC5C4C49DD49A459 /* CpuArch.c */; };
+		A89E2A8F3345604820F8C244 /* Delta.c in Sources */ = {isa = PBXBuildFile; fileRef = 058B02DF8E4119C2670238A2 /* Delta.c */; };
+		18B8F8A73AB21CF458F311B1 /* LzmaDec.c in Sources */ = {isa = PBXBuildFile; fileRef = 93827348DEA6228D14E74A59 /* LzmaDec.c */; };
+		6D85E8F4D96D868F582C6BA0 /* Lzma2Dec.c in Sources */ = {isa = PBXBuildFile; fileRef = 066E3FCB43379F143170E542 /* Lzma2Dec.c */; };
+		2044ED18177221A54493D6F4 /* Ppmd7.c in Sources */ = {isa = PBXBuildFile; fileRef = 1D80A63B8FC6D316C7E1F065 /* Ppmd7.c */; };
+		854F8D834A7C236DEC7AD0E3 /* Ppmd7Dec.c in Sources */ = {isa = PBXBuildFile; fileRef = 9FB2656865D10721904052FA /* Ppmd7Dec.c */; };
+		A8580CD6A0B989208AAB0A3E /* SevenZipExtract.c in Sources */ = {isa = PBXBuildFile; fileRef = A7947A08FD3E64C3025BD554 /* SevenZipExtract.c */; };
+		DDB92F2B0C47403F4D18806F /* SevenZipExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F7F65791CCBCC00AFD96D47 /* SevenZipExtractor.swift */; };
+		6E4D68C4358BA945008ADC97 /* ApkGameExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CDA26C7379A48B75E7CE219 /* ApkGameExtractor.swift */; };
 		EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */ = {isa = PBXBuildFile; fileRef = F0D3829A11AA88FCBBB4FC2D /* bitwise.c */; };
 		4C2A0402DE79B2941B489452 /* framing.c in Sources */ = {isa = PBXBuildFile; fileRef = 7B5ECDD953FB44FEAA9E3270 /* framing.c */; };
 		697C8B27AB8CD61B9CCC6063 /* analysis.c in Sources */ = {isa = PBXBuildFile; fileRef = CA4FF5E7BEEB33DDE7C8A08F /* analysis.c */; };
@@ -155,6 +176,8 @@
 		382504E6682C9DD8598D385F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		9590A2D534B37AA05C88D216 /* GameLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameLibrary.swift; sourceTree = "<group>"; };
 		57FE77FC6E24DF365197224F /* GameImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameImporter.swift; sourceTree = "<group>"; };
+		7F7F65791CCBCC00AFD96D47 /* SevenZipExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SevenZipExtractor.swift; sourceTree = "<group>"; };
+		3CDA26C7379A48B75E7CE219 /* ApkGameExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApkGameExtractor.swift; sourceTree = "<group>"; };
 		36D5000D9F575FD68A37908F /* ZipExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipExtractor.swift; sourceTree = "<group>"; };
 		FEF22350767374FC030286BD /* GameInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameInput.swift; sourceTree = "<group>"; };
 		9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameChoiceFallback.swift; sourceTree = "<group>"; };
@@ -214,7 +237,45 @@
 		EBAFE2D72E69F3DBBD3083D7 /* PadEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PadEditorView.swift; sourceTree = "<group>"; };
 		D2A717D8A16F099F2567DC56 /* ogg-vorbis-decoder.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = ogg-vorbis-decoder.min.js; sourceTree = "<group>"; };
 		443258BCCD22780B08B00D59 /* VorbisDecode.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VorbisDecode.h; sourceTree = "<group>"; };
+		D71FCAA8611E42FDD942A54F /* 7z.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = 7z.h; sourceTree = "<group>"; };
+		52064FB692618C0FFBEBFDBF /* 7zAlloc.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = 7zAlloc.h; sourceTree = "<group>"; };
+		A085D8D1AF337B4F51468290 /* 7zBuf.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = 7zBuf.h; sourceTree = "<group>"; };
+		10A880801B60543500773D39 /* 7zCrc.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = 7zCrc.h; sourceTree = "<group>"; };
+		BC2538EEA8A9BDEC8A7970C7 /* 7zFile.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = 7zFile.h; sourceTree = "<group>"; };
+		E51B505505875CD8BC15735F /* 7zTypes.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = 7zTypes.h; sourceTree = "<group>"; };
+		40D5E3D3FE8C1BB8ECA779E8 /* 7zVersion.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = 7zVersion.h; sourceTree = "<group>"; };
+		1AA7E7C51F10F821B71DDA31 /* Bcj2.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Bcj2.h; sourceTree = "<group>"; };
+		DD7D81F263E659A5BD7942DF /* Bra.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Bra.h; sourceTree = "<group>"; };
+		7E8A008D0B172BD930A027B4 /* Compiler.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Compiler.h; sourceTree = "<group>"; };
+		44DAB6776F946B9AD1E53A82 /* CpuArch.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CpuArch.h; sourceTree = "<group>"; };
+		F633B5F3B7606D1DE81AD189 /* Delta.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Delta.h; sourceTree = "<group>"; };
+		19F8AF03BBF90FFB44761130 /* LzmaDec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LzmaDec.h; sourceTree = "<group>"; };
+		56738A4FC41DF21C656FC1AB /* Lzma2Dec.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Lzma2Dec.h; sourceTree = "<group>"; };
+		8C563E951E983719BBCC4688 /* Ppmd.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Ppmd.h; sourceTree = "<group>"; };
+		256115B026B8DA6FCA673448 /* Ppmd7.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Ppmd7.h; sourceTree = "<group>"; };
+		DA1A097BDCA629F15AD2BA41 /* Precomp.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Precomp.h; sourceTree = "<group>"; };
+		1BCF8960DFFA2E19CEA8A139 /* RotateDefs.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RotateDefs.h; sourceTree = "<group>"; };
+		55075A516EA341CB10E6546B /* SevenZipExtract.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SevenZipExtract.h; sourceTree = "<group>"; };
 		F10CFBCF9C8EF1E50DE84659 /* VorbisDecode.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = VorbisDecode.c; sourceTree = "<group>"; };
+		AD89AA7247D4F35A715EE1B0 /* 7zAlloc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = 7zAlloc.c; sourceTree = "<group>"; };
+		017DF80B734918F501596CF3 /* 7zArcIn.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = 7zArcIn.c; sourceTree = "<group>"; };
+		271F318DADA5DB6E161EF3B7 /* 7zBuf.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = 7zBuf.c; sourceTree = "<group>"; };
+		3834EB6BA264E7E012E28868 /* 7zCrc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = 7zCrc.c; sourceTree = "<group>"; };
+		6882AC4434EEBD4EC225BE38 /* 7zCrcOpt.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = 7zCrcOpt.c; sourceTree = "<group>"; };
+		ED45677585167BCF080DBBD5 /* 7zDec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = 7zDec.c; sourceTree = "<group>"; };
+		010AE66DBDB1C85B746FE9D6 /* 7zFile.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = 7zFile.c; sourceTree = "<group>"; };
+		86F6DBCC26D070C9ED1693A5 /* 7zStream.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = 7zStream.c; sourceTree = "<group>"; };
+		92E0D54D9267D240C4F947AF /* Bcj2.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Bcj2.c; sourceTree = "<group>"; };
+		6784753DBD957E048A008AF5 /* Bra.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Bra.c; sourceTree = "<group>"; };
+		1047FCD375073B9942031F82 /* Bra86.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Bra86.c; sourceTree = "<group>"; };
+		3F899ADC81FFD677F205B653 /* BraIA64.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = BraIA64.c; sourceTree = "<group>"; };
+		B4458B35BC5C4C49DD49A459 /* CpuArch.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = CpuArch.c; sourceTree = "<group>"; };
+		058B02DF8E4119C2670238A2 /* Delta.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Delta.c; sourceTree = "<group>"; };
+		93827348DEA6228D14E74A59 /* LzmaDec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = LzmaDec.c; sourceTree = "<group>"; };
+		066E3FCB43379F143170E542 /* Lzma2Dec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Lzma2Dec.c; sourceTree = "<group>"; };
+		1D80A63B8FC6D316C7E1F065 /* Ppmd7.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Ppmd7.c; sourceTree = "<group>"; };
+		9FB2656865D10721904052FA /* Ppmd7Dec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Ppmd7Dec.c; sourceTree = "<group>"; };
+		A7947A08FD3E64C3025BD554 /* SevenZipExtract.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = SevenZipExtract.c; sourceTree = "<group>"; };
 		930C1432A6BF5DA951F90AFB /* ogg.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/ogg/ogg.h; sourceTree = "<group>"; };
 		AE2169C2A4804FD757F1E8F7 /* os_types.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/ogg/os_types.h; sourceTree = "<group>"; };
 		F0D3829A11AA88FCBBB4FC2D /* bitwise.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = src/bitwise.c; sourceTree = "<group>"; };
@@ -406,9 +467,12 @@
 			E5F60718293A4B5C6D7E8F90 /* PluginCompatibility.swift */,
 			34BECF49AACAD7BD7C43F7D0 /* PadLayout.swift */,
 			EBAFE2D72E69F3DBBD3083D7 /* PadEditorView.swift */,
+			7F7F65791CCBCC00AFD96D47 /* SevenZipExtractor.swift */,
+			3CDA26C7379A48B75E7CE219 /* ApkGameExtractor.swift */,
 			CA6EEA65F59F261560980B5F /* OggVorbis */,
 			D241F883A65E57F22CFF1050 /* Vorbis */,
 			15F3D066D4B749B79F0ABB3F /* VP8 */,
+			C5BBC9D6A1B772768F06DBE7 /* SevenZip */,
 			7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */,
 			7DA096501A41748927740C65 /* ZIPFoundation */,
 				1EBC2402BE7BAD856C54430B /* Assets.xcassets */, 
@@ -567,6 +631,51 @@
 				45D12F01FC8340E1A6416539 /* WebmVpxDecode.c */,
 			);
 			path = VP8;
+			sourceTree = "<group>";
+		};
+		C5BBC9D6A1B772768F06DBE7 /* SevenZip */ = {
+			isa = PBXGroup;
+			children = (
+				D71FCAA8611E42FDD942A54F /* 7z.h */,
+				AD89AA7247D4F35A715EE1B0 /* 7zAlloc.c */,
+				52064FB692618C0FFBEBFDBF /* 7zAlloc.h */,
+				017DF80B734918F501596CF3 /* 7zArcIn.c */,
+				271F318DADA5DB6E161EF3B7 /* 7zBuf.c */,
+				A085D8D1AF337B4F51468290 /* 7zBuf.h */,
+				3834EB6BA264E7E012E28868 /* 7zCrc.c */,
+				10A880801B60543500773D39 /* 7zCrc.h */,
+				6882AC4434EEBD4EC225BE38 /* 7zCrcOpt.c */,
+				ED45677585167BCF080DBBD5 /* 7zDec.c */,
+				010AE66DBDB1C85B746FE9D6 /* 7zFile.c */,
+				BC2538EEA8A9BDEC8A7970C7 /* 7zFile.h */,
+				86F6DBCC26D070C9ED1693A5 /* 7zStream.c */,
+				E51B505505875CD8BC15735F /* 7zTypes.h */,
+				40D5E3D3FE8C1BB8ECA779E8 /* 7zVersion.h */,
+				92E0D54D9267D240C4F947AF /* Bcj2.c */,
+				1AA7E7C51F10F821B71DDA31 /* Bcj2.h */,
+				6784753DBD957E048A008AF5 /* Bra.c */,
+				DD7D81F263E659A5BD7942DF /* Bra.h */,
+				1047FCD375073B9942031F82 /* Bra86.c */,
+				3F899ADC81FFD677F205B653 /* BraIA64.c */,
+				7E8A008D0B172BD930A027B4 /* Compiler.h */,
+				B4458B35BC5C4C49DD49A459 /* CpuArch.c */,
+				44DAB6776F946B9AD1E53A82 /* CpuArch.h */,
+				058B02DF8E4119C2670238A2 /* Delta.c */,
+				F633B5F3B7606D1DE81AD189 /* Delta.h */,
+				066E3FCB43379F143170E542 /* Lzma2Dec.c */,
+				56738A4FC41DF21C656FC1AB /* Lzma2Dec.h */,
+				93827348DEA6228D14E74A59 /* LzmaDec.c */,
+				19F8AF03BBF90FFB44761130 /* LzmaDec.h */,
+				8C563E951E983719BBCC4688 /* Ppmd.h */,
+				1D80A63B8FC6D316C7E1F065 /* Ppmd7.c */,
+				256115B026B8DA6FCA673448 /* Ppmd7.h */,
+				9FB2656865D10721904052FA /* Ppmd7Dec.c */,
+				DA1A097BDCA629F15AD2BA41 /* Precomp.h */,
+				1BCF8960DFFA2E19CEA8A139 /* RotateDefs.h */,
+				A7947A08FD3E64C3025BD554 /* SevenZipExtract.c */,
+				55075A516EA341CB10E6546B /* SevenZipExtract.h */,
+			);
+			path = SevenZip;
 			sourceTree = "<group>";
 		};
 		5E030BF883CA4EA999C17A1C /* libvpx */ = {
@@ -814,6 +923,8 @@
 			06F12A7FFD29CE68156CC430 /* LibraryView.swift in Sources */,
 			B61615DE504CB6A7620EE0AA /* GameLibrary.swift in Sources */,
 			3B2C93751403422FEFC9B1E7 /* GameImporter.swift in Sources */,
+			DDB92F2B0C47403F4D18806F /* SevenZipExtractor.swift in Sources */,
+			6E4D68C4358BA945008ADC97 /* ApkGameExtractor.swift in Sources */,
 			1FAEA05E87C49CFF2BE1B030 /* ZipExtractor.swift in Sources */,
 			1516E72E9D6B22E584BE625B /* GameInput.swift in Sources */,
 			7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */,
@@ -872,6 +983,25 @@
 			EE71CC269A48D3EB7AE947D2 /* FileManager+ZIPDeprecated.swift in Sources */,
 			AC239F2FEF0483105F15A8CE /* URL+ZIP.swift in Sources */,
 			A1AF4946774DAF972D0B9D8F /* VorbisDecode.c in Sources */,
+			D36DEAAC9B108FC2E2EC44AA /* 7zAlloc.c in Sources */,
+			D703FEB165BC2E0C1E245EFC /* 7zArcIn.c in Sources */,
+			7647029AFC82E316432C6B1A /* 7zBuf.c in Sources */,
+			72CA8DD09E87A89E85049511 /* 7zCrc.c in Sources */,
+			609BC4D3E0BCBA3E78B8376A /* 7zCrcOpt.c in Sources */,
+			070E93AF46BAD6E373283742 /* 7zDec.c in Sources */,
+			60804510BBF2C1B0AD2D0CB3 /* 7zFile.c in Sources */,
+			45137785271D17FADC9CDBCC /* 7zStream.c in Sources */,
+			6C360AB8FB51340F9F584B2C /* Bcj2.c in Sources */,
+			FF41C11863D14481DE41A5E3 /* Bra.c in Sources */,
+			08324B8679B77BE44BF068D7 /* Bra86.c in Sources */,
+			AEA5915C49C7BC2E5E9C1310 /* BraIA64.c in Sources */,
+			EAFA45A26F6B3C2653BCD9B4 /* CpuArch.c in Sources */,
+			A89E2A8F3345604820F8C244 /* Delta.c in Sources */,
+			18B8F8A73AB21CF458F311B1 /* LzmaDec.c in Sources */,
+			6D85E8F4D96D868F582C6BA0 /* Lzma2Dec.c in Sources */,
+			2044ED18177221A54493D6F4 /* Ppmd7.c in Sources */,
+			854F8D834A7C236DEC7AD0E3 /* Ppmd7Dec.c in Sources */,
+			A8580CD6A0B989208AAB0A3E /* SevenZipExtract.c in Sources */,
 			EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */,
 			4C2A0402DE79B2941B489452 /* framing.c in Sources */,
 			697C8B27AB8CD61B9CCC6063 /* analysis.c in Sources */,

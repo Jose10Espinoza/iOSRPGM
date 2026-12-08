@@ -608,12 +608,36 @@ the app actually changed.
   so a ~9 GB game ZIP imports without loading the archive into
   memory. The wrapper adds the free-space guard (total unpacked
   size vs free space, up front), skips directories / `__MACOSX` /
-  `.DS_Store` / symlinks, and rejects path traversal. No RAR/7z
-  in v1. History: two custom inflates were written first
+  `.DS_Store` / symlinks, and rejects path traversal. No RAR.
+  History: two custom inflates were written first
   (in-memory, then streaming) and both failed on real data — the
   last one returned COMPRESSION_STATUS_ERROR on a large real-world
   archive — so the custom code was deleted, not patched a third
   time.
+- `SevenZipExtractor.swift` + `RPGMakerPlayer/SevenZip/` (build
+  41) — 7z import. The LZMA SDK C sources (7-Zip 25.01, public
+  domain, vendored in-project — no SPM, nothing to resolve on the
+  Actions runner) are driven by a custom streaming folder decoder
+  (`SevenZipExtract.c`), which decodes each solid block in 1 MB
+  chunks straight into its files: a ~9 GB game archive extracts
+  with a few tens of MB of live memory, and a 600 MB single-block
+  file was proven at 18.7 MB peak RSS. Supported: Copy, LZMA,
+  LZMA2, PPMd, with an optional BCJ-x86 or Delta filter.
+  Password-protected (AES) archives fail with a clear named
+  error (no password prompt); BZip2, BCJ2 and Zstandard are not
+  supported. Same free-space guard, CRC32 check, symlink skip
+  and path-traversal rejection as the ZIP path.
+- `ApkGameExtractor.swift` (build 41) — APK import. An APK is a
+  ZIP: it is opened with the existing ZIPFoundation path, the
+  RPG Maker game root is found inside it (a directory holding
+  index.html + js/rpg_core.js or js/rmmz_core.js +
+  data/System.json — tried in order: assets/www/, assets/,
+  the archive root, then a general search, shallowest first),
+  and only that subtree is extracted into the library. If no
+  game root is found the import fails with a clear named error.
+  Same free-space guard (counting the selected subtree only),
+  CRC32 check, symlink skip and path-traversal rejection as the
+  ZIP path.
 - `PlayerView.swift` — the full-screen `WKWebView` player. The
   game is served over http://127.0.0.1 by `LocalGameServer` (see
   below), persistent data store (saves), no-scroll/no-bounce,

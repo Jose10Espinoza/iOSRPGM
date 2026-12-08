@@ -2,6 +2,15 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// Archive types the import picker accepts (build 41): ZIP, 7z
+/// and APK alongside each other. There is no system 7z or APK
+/// type, so both are declared from their extension — 7z conforms
+/// to .archive, APK conforms to .zip because an APK is a ZIP.
+private extension UTType {
+    static let sevenZip: UTType = UTType(filenameExtension: "7z", conformingTo: .archive) ?? .data
+    static let apk: UTType = UTType(filenameExtension: "apk", conformingTo: .zip) ?? .zip
+}
+
 /// The library: every imported game, tap a card for its detail
 /// page (cover, save profile, Play), swipe to delete.
 ///
@@ -15,7 +24,7 @@ struct LibraryView: View {
     @EnvironmentObject var settings: AppSettings
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var showZipImporter = false
+    @State private var showArchiveImporter = false
     @State private var showFolderImporter = false
     /// The game whose detail page is open (tap a card). Play is
     /// launched from the detail page itself — the player is
@@ -109,8 +118,8 @@ struct LibraryView: View {
                 }
             }
             .fileImporter(
-                isPresented: $showZipImporter,
-                allowedContentTypes: [.zip],
+                isPresented: $showArchiveImporter,
+                allowedContentTypes: [.zip, .sevenZip, .apk],
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
@@ -236,7 +245,7 @@ struct LibraryView: View {
             ContentUnavailableView(
                 "No games yet",
                 systemImage: "gamecontroller",
-                description: Text("Import a ZIP of an RPG Maker MV or MZ game, import a folder you already extracted, or drop a game folder into Games in the Files app.")
+                description: Text("Import a ZIP, 7z or APK of an RPG Maker MV or MZ game, import a folder you already extracted, or drop a game folder into Games in the Files app.")
             )
             addGameButton
                 .padding(.horizontal, 32)
@@ -301,8 +310,8 @@ struct LibraryView: View {
 
     private var addGameButton: some View {
         Menu {
-            Button { showZipImporter = true } label: {
-                Label("Import ZIP…", systemImage: "archivebox")
+            Button { showArchiveImporter = true } label: {
+                Label("Import Archive…", systemImage: "archivebox")
             }
             Button { showFolderImporter = true } label: {
                 Label("Import Folder…", systemImage: "folder")
@@ -550,14 +559,15 @@ struct LibraryView: View {
         return parts.joined(separator: " ")
     }
 
-    /// What the picked ZIP looks like, gathered while we still hold
-    /// security-scoped access: size, whether it starts with the "PK"
-    /// ZIP magic, and whether it's an iCloud file that hasn't finished
-    /// downloading yet (a common reason a copy fails with "couldn't be
-    /// opened" — the file isn't actually on the device yet).
+    /// What the picked archive looks like, gathered while we still
+    /// hold security-scoped access: size, whether it starts with
+    /// the "PK" ZIP/APK magic or the 7z magic, and whether it's an
+    /// iCloud file that hasn't finished downloading yet (a common
+    /// reason a copy fails with "couldn't be opened" — the file
+    /// isn't actually on the device yet).
     /// Nonisolated (pure function of its argument) so the
     /// background import task can call it from Task.detached.
-    nonisolated private func zipFileInfo(for url: URL) -> String {
+    nonisolated private func archiveFileInfo(for url: URL) -> String {
         let fm = FileManager.default
         var info: [String] = []
         if let attrs = try? fm.attributesOfItem(atPath: url.path),
@@ -567,9 +577,15 @@ struct LibraryView: View {
             info.append("size unknown (file may not exist at that path)")
         }
         if let handle = try? FileHandle(forReadingFrom: url),
-           let header = try? handle.read(upToCount: 2) {
+           let header = try? handle.read(upToCount: 6) {
             try? handle.close()
-            info.append(header == Data([0x50, 0x4B]) ? "starts with PK (looks like a ZIP)" : "does NOT start with PK (not a ZIP file)")
+            if header.starts(with: Data([0x50, 0x4B])) {
+                info.append("starts with PK (looks like a ZIP or APK)")
+            } else if header.starts(with: Data([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C])) {
+                info.append("starts with the 7z magic (looks like a 7z archive)")
+            } else {
+                info.append("does NOT start with PK or the 7z magic (not a ZIP, 7z or APK file)")
+            }
         } else {
             info.append("couldn't read the first bytes")
         }
@@ -615,14 +631,16 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - ZIP import
+    // MARK: - Archive import (ZIP / 7z / APK)
 
-    /// Import the picked ZIP directly from its security-scoped URL —
-    /// no temp copy. A game ZIP can be ~9 GB, so copying it first
-    /// would double the disk use and the old in-memory extractor
-    /// couldn't open it at all; the streaming extractor reads it
-    /// in place while security-scoped access is held for the whole
-    /// extraction (a big game can take several minutes to unpack).
+    /// Import the picked archive directly from its security-scoped
+    /// URL — no temp copy. A game archive can be ~9 GB, so copying
+    /// it first would double the disk use and the old in-memory
+    /// extractor couldn't open it at all; the streaming extractors
+    /// read it in place while security-scoped access is held for
+    /// the whole extraction (a big game can take several minutes
+    /// to unpack). GameImporter dispatches on the extension
+    /// (.zip, .7z, .apk).
     private func importPickedFile(_ url: URL) {
         library.isImporting = true
         library.importError = nil
@@ -641,7 +659,7 @@ struct LibraryView: View {
                         userInfo: [NSLocalizedDescriptionKey: "Couldn't access that file."]
                     )
                 }
-                fileInfo = zipFileInfo(for: url)
+                fileInfo = archiveFileInfo(for: url)
                 let result = try await GameImporter.importArchive(at: url, progress: progress)
                 await MainActor.run {
                     library.isImporting = false

@@ -1,8 +1,11 @@
 // Bridging header: exposes the vendored native Vorbis decoder
-// (Vorbis/VorbisDecode.c, libvorbis 1.3.7 + libogg 1.3.5) and the
+// (Vorbis/VorbisDecode.c, libvorbis 1.3.7 + libogg 1.3.5), the
 // vendored WebM/VP8 decoder (VP8/WebmVpxDecode.c, libnestegg +
-// libvpx 1.15.0 VP8-only) to Swift. Only MediaConverter uses them;
-// the runtime WASM shim in GameAudio is untouched and stays as the
-// fallback for unconverted files.
+// libvpx 1.15.0 VP8-only), and the vendored streaming 7z extractor
+// (SevenZip/SevenZipExtract.c, LZMA SDK 25.01) to Swift. Only
+// MediaConverter uses the first two and only SevenZipExtractor
+// uses the third; the runtime WASM shim in GameAudio is untouched
+// and stays as the fallback for unconverted files.
 #include "Vorbis/VorbisDecode.h"
 #include "VP8/WebmVpxDecode.h"
+#include "SevenZip/SevenZipExtract.h"

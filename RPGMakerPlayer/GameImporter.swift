@@ -1,7 +1,17 @@
 import Foundation
 
-/// Turns a ZIP picked in the Files app into a game folder in
+/// Turns an archive picked in the Files app into a game folder in
 /// Documents/Games/<title>/.
+///
+/// Accepted archives (build 41 adds 7z and APK to the ZIP that was
+/// there from the start):
+///   - .zip — extracted with the vendored ZIPFoundation streamer
+///   - .7z — extracted with the vendored LZMA SDK streamer
+///     (SevenZipExtractor); password-protected archives fail with a
+///     named error, there is no password prompt
+///   - .apk — an Android APK is a ZIP holding the game under
+///     assets/www/ (or elsewhere); only the game subtree is
+///     extracted (ApkGameExtractor), the rest is discarded
 ///
 /// Archive layouts handled (MV/MZ downloads ship in all three):
 ///   1. index.html at the archive root
@@ -45,15 +55,18 @@ enum GameImporter {
         case noIndexFound
         case noIndexInFolder
         case emptyTitle
+        case unsupportedArchiveType(String)
 
         var errorDescription: String? {
             switch self {
             case .noIndexFound:
-                return "No RPG Maker game found in that ZIP — there's no index.html at the root, in a www/ folder, or one folder down. It may not be an MV/MZ game, or the archive may hold something else (like an installer)."
+                return "No RPG Maker game found in that archive — there's no index.html at the root, in a www/ folder, or one folder down. It may not be an MV/MZ game, or the archive may hold something else (like an installer)."
             case .noIndexInFolder:
                 return "That folder isn't an MV/MZ game — there's no index.html at its root or in a www/ folder inside it. Pick the folder that holds index.html (or the www/ folder)."
             case .emptyTitle:
                 return "Couldn't work out a name for this game."
+            case .unsupportedArchiveType(let ext):
+                return "That file type (.\(ext)) can't be imported — pick a .zip, .7z or .apk file, or an already-extracted game folder."
             }
         }
     }
@@ -115,17 +128,76 @@ enum GameImporter {
         return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck)
     }
 
-    /// Import `zipURL` — the picked file itself, read in place by
-    /// the streaming extractor (no temp copy: a game ZIP can be
-    /// ~9 GB). The caller must hold security-scoped access for the
-    /// whole call. Throws ImportError or ZipExtractor.ZipError; the
-    /// staging area is always cleaned up.
-    static func importArchive(at zipURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
+    /// Import `archiveURL` — the picked file itself, read in place
+    /// by the streaming extractor for that format (no temp copy: a
+    /// game archive can be ~9 GB). Dispatches on the file extension:
+    /// .zip, .7z, or .apk. The caller must hold security-scoped
+    /// access for the whole call. Throws ImportError, ZipError,
+    /// SevenZipError, or ApkError; the staging area is always
+    /// cleaned up.
+    static func importArchive(at archiveURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
+        switch archiveURL.pathExtension.lowercased() {
+        case "zip":
+            return try await importZip(at: archiveURL, progress: progress)
+        case "7z":
+            return try await importSevenZip(at: archiveURL, progress: progress)
+        case "apk":
+            return try await importApk(at: archiveURL, progress: progress)
+        default:
+            throw ImportError.unsupportedArchiveType(archiveURL.pathExtension)
+        }
+    }
+
+    /// ZIP: extract into staging, then the shared tail.
+    private static func importZip(at zipURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: staging) }
         try ZipExtractor.extract(zipURL: zipURL, to: staging)
+        return try await finishImport(
+            from: staging,
+            fallbackTitle: zipURL.deletingPathExtension().lastPathComponent,
+            progress: progress
+        )
+    }
 
+    /// 7z: extract into staging with the LZMA SDK streamer, then
+    /// the shared tail.
+    private static func importSevenZip(at sevenZipURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        try SevenZipExtractor.extract(sevenZipURL: sevenZipURL, to: staging, progress: progress)
+        return try await finishImport(
+            from: staging,
+            fallbackTitle: sevenZipURL.deletingPathExtension().lastPathComponent,
+            progress: progress
+        )
+    }
+
+    /// APK: extract only the game subtree into staging, then the
+    /// shared tail.
+    private static func importApk(at apkURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        try ApkGameExtractor.extract(apkURL: apkURL, to: staging, progress: progress)
+        return try await finishImport(
+            from: staging,
+            fallbackTitle: apkURL.deletingPathExtension().lastPathComponent,
+            progress: progress
+        )
+    }
+
+    /// Shared tail for every archive format: locate the game root
+    /// in the staging area, decrypt, convert media, work out the
+    /// title, move the game into the library, then the boot check
+    /// and the plugin-compatibility scan.
+    private static func finishImport(
+        from staging: URL, fallbackTitle: String,
+        progress: MediaConverter.ImportProgress? = nil
+    ) async throws -> ImportResult {
+        let fm = FileManager.default
         guard let gameRoot = locateGameRoot(in: staging) else {
             throw ImportError.noIndexFound
         }
@@ -134,7 +206,7 @@ enum GameImporter {
         // a no-op). The web view then loads plain files.
         decryptAndLog(in: gameRoot)
         await convertMediaIfEnabled(in: gameRoot, progress: progress)
-        let title = displayTitle(for: gameRoot, fallback: zipURL.deletingPathExtension().lastPathComponent)
+        let title = displayTitle(for: gameRoot, fallback: fallbackTitle)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
         try fm.createDirectory(at: GameLibrary.gamesDirectory, withIntermediateDirectories: true)
