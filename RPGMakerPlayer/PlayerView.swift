@@ -259,8 +259,13 @@ final class GamePlayer: ObservableObject {
         // The video script itself goes after GameConsole so its
         // fetch/XHR wrappers sit outside GameConsole's (a
         // rewritten URL is what the failure logging sees).
+        // Build 36: JSONEncoder, not JSONSerialization, for the
+        // map (same reason as the profile block below — a top-
+        // level String/array through JSONSerialization is safe
+        // only for arrays/dictionaries, and the encoder throws
+        // catchable Swift errors instead of raising).
         let mp4BaseNames = MediaConverter.mp4SiblingBaseNames(gameRoot: gameRoot)
-        if let mapData = try? JSONSerialization.data(withJSONObject: mp4BaseNames, options: []),
+        if let mapData = try? JSONEncoder().encode(mp4BaseNames),
            let mapJSON = String(data: mapData, encoding: .utf8) {
             config.userContentController.addUserScript(WKUserScript(
                 source: "window.__iosrpgmMp4Movies = \(mapJSON);",
@@ -272,7 +277,23 @@ final class GamePlayer: ObservableObject {
         // diagnostics (the crash-context block names the profile
         // the crashing session used). Same pattern as the .mp4
         // map above.
-        if let profileData = try? JSONSerialization.data(withJSONObject: profile, options: []),
+        // Build 36: NEVER pass a bare String (or any
+        // non-array/dictionary top level) to
+        // JSONSerialization.data(withJSONObject:) — it raises an
+        // uncaught NSInvalidArgumentException ("Invalid
+        // top-level type in JSON write"), which try? cannot
+        // catch, and the app dies the moment Play is tapped.
+        // That was the build 35 regression: the log showed
+        // "opening game" and then nothing — no "player
+        // created", no audio inventory — four times in 45 s,
+        // the player never appearing on screen (the video
+        // shows detail page -> home screen in ~1 s). A Swift
+        // String passed as Any bridges as __SwiftValue, and
+        // Foundation treats the contract violation as a
+        // programmer error, not a recoverable error.
+        // JSONEncoder handles top-level fragments and only
+        // throws catchable Swift errors.
+        if let profileData = try? JSONEncoder().encode(profile),
            let profileJSON = String(data: profileData, encoding: .utf8) {
             config.userContentController.addUserScript(WKUserScript(
                 source: "window.__iosrpgmProfile = \(profileJSON);",

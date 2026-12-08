@@ -311,6 +311,103 @@ enum GameCrashDiagnostics {
         } catch (e) {}
         send('crash wrap installed: isDatabaseLoaded + extractMetadata (log-and-rethrow only; game behaviour unchanged)');
       }
+
+      // ---------- isDatabaseLoaded guard (build 36) ----------
+      // Why it exists, read from Jose's 2026-12-08 log (not
+      // guessed): the game dies in Scene_Boot with an empty
+      // error message, top frame JB:27, reached through the
+      // isDatabaseLoaded alias chain — and the boot log showed
+      // dbLoaded=null for 20 s. The null did NOT mean "the
+      // database never loads": the boot diagnostics' dbLoaded()
+      // swallowed the throw and reported null. The throw fires
+      // while $data* are still null — Scene_Boot's first frames,
+      // before the data XHRs finish — and the 05:13 session the
+      // same day reached Scene_Map with the same game data, so
+      // it is timing-dependent, not a pure data bug. MV's
+      // contract is that isDatabaseLoaded() returns false until
+      // loaded; the JB alias breaks it by throwing early.
+      // The guard catches a throw and, when the database files
+      // are provably not all loaded yet, returns false so boot
+      // waits instead of dying. Once every database file is
+      // loaded, a throw is re-thrown: that is a genuine data
+      // bug, and the red error screen must still appear. It
+      // never touches game files or data, and it logs every
+      // swallow once, so the log shows it working.
+      // Installed OUTERMOST, via the SceneManager.goto hook
+      // below: goto(Scene_Boot) runs after every plugin has
+      // aliased isDatabaseLoaded, and Scene_Boot.update cannot
+      // run before goto returns — so the install is
+      // deterministic, not a race with the first update frame.
+      // The build 35 log-and-rethrow wrap above stays innermost
+      // (diagnosis); a throw in JB's own wrapper code sits
+      // above it in the stack, so the guard is the one that
+      // catches it. $dataMap is deliberately NOT in the list:
+      // it is null until a map loads, even in a healthy boot —
+      // only the files DataManager.loadDatabase loads count.
+      var DB_NAMES = ['Actors', 'Classes', 'Skills', 'Items', 'Weapons', 'Armors',
+        'Enemies', 'Troops', 'States', 'System', 'Animations', 'Tilesets',
+        'CommonEvents', 'MapInfos'];
+      function dbFilesReady() {
+        try {
+          for (var i = 0; i < DB_NAMES.length; i++) {
+            if (window['$data' + DB_NAMES[i]] == null) return false;
+          }
+          return true;
+        } catch (e) { return false; }
+      }
+      var guardInstalled = false;
+      var guardSwallowLogged = false;
+      function installDbGuard() {
+        if (guardInstalled) return;
+        try {
+          if (typeof window.DataManager === 'undefined' ||
+              typeof DataManager.isDatabaseLoaded !== 'function') return;
+          if (DataManager.isDatabaseLoaded.__iosrpgmGuarded) return;
+          var current = DataManager.isDatabaseLoaded;
+          var guarded = function () {
+            try {
+              return current.apply(this, arguments);
+            } catch (e) {
+              if (!dbFilesReady()) {
+                if (!guardSwallowLogged) {
+                  guardSwallowLogged = true;
+                  var en = (e && e.name) ? e.name : 'Error';
+                  var em = (e && e.message) ? String(e.message) : String(e);
+                  send('crash guard: isDatabaseLoaded threw while database still loading — returning false so boot waits (throw was ' + en + ': ' + em + ')');
+                }
+                return false;
+              }
+              throw e;
+            }
+          };
+          guarded.__iosrpgmGuarded = true;
+          DataManager.isDatabaseLoaded = guarded;
+          guardInstalled = true;
+          send('crash guard installed: isDatabaseLoaded throw-while-loading returns false');
+        } catch (e) {}
+      }
+      var gotoTries = 0;
+      var gotoTimer = setInterval(function () {
+        gotoTries++;
+        try {
+          if (typeof window.SceneManager !== 'undefined' && SceneManager &&
+              typeof SceneManager.goto === 'function' &&
+              !SceneManager.goto.__iosrpgmGuarded) {
+            clearInterval(gotoTimer);
+            var origGoto = SceneManager.goto;
+            SceneManager.goto = function (sceneClass) {
+              try {
+                var nm = (sceneClass && sceneClass.name) ? String(sceneClass.name) : '';
+                if (nm === 'Scene_Boot') installDbGuard();
+              } catch (e) {}
+              return origGoto.apply(this, arguments);
+            };
+            SceneManager.goto.__iosrpgmGuarded = true;
+          } else if (gotoTries >= 300) {
+            clearInterval(gotoTimer);
+          }
+        } catch (e) { clearInterval(gotoTimer); }
+      }, 100);
     })();
     """
 }

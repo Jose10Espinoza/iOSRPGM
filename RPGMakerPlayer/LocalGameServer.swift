@@ -107,6 +107,15 @@ final class LocalGameServer {
     /// requested a hundred times logs once.
     private var servedImagePaths: Set<String> = []
 
+    /// Build 36: database files already logged once with their
+    /// 200 status (see below). The boot log never showed whether
+    /// DataManager.loadDatabase ever runs — the server only
+    /// logged image 200s, so data/*.json loads were invisible
+    /// and "zero data requests in the log" looked like the
+    /// database never loading. It proved nothing: the server
+    /// simply never logged them.
+    private var servedDataPaths: Set<String> = []
+
     /// Build 30 audit note: the request path IS percent-decoded
     /// before lookup (`removingPercentEncoding` below), and the
     /// device logs prove it works — a Chinese-named audio request
@@ -379,6 +388,16 @@ final class LocalGameServer {
         if ["png", "jpg", "jpeg", "gif", "webp"].contains(ext),
            !servedImagePaths.contains(relative) {
             servedImagePaths.insert(relative)
+            DebugLog.log("http 200 \"\(relative)\"")
+        }
+        // Served database files, first occurrence only (build
+        // 36): the same idea for data/*.json, so the next log
+        // proves DataManager.loadDatabase ran and each file
+        // arrived — or that none was ever requested. Data 404s
+        // were already logged by the 404 path above.
+        if relative.hasPrefix("data/"), ext == "json",
+           !servedDataPaths.contains(relative) {
+            servedDataPaths.insert(relative)
             DebugLog.log("http 200 \"\(relative)\"")
         }
         serveFile(fileURL, method: method, headers: headerLines(lines), on: connection)

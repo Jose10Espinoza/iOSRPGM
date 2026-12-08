@@ -156,7 +156,23 @@ enum GameBootDiagnostics {
           if (typeof window.DataManager !== 'undefined' && typeof DataManager.isDatabaseLoaded === 'function') {
             return !!DataManager.isDatabaseLoaded();
           }
-        } catch (e) {}
+        } catch (e) {
+          // Build 36: the old code returned null here, which made
+          // every JB:27 throw look like "the database never
+          // loads" — the boot log showed dbLoaded=null for 20 s
+          // while the real event was the isDatabaseLoaded alias
+          // chain throwing on every call. A throw IS the signal:
+          // report it distinctly (name + message) so the log
+          // shows whether the check threw, and with what. null
+          // now means only "DataManager (or the function) is not
+          // there at all". The poll below compares db !== true,
+          // so a 'threw:...' string still counts as stuck.
+          try {
+            var n = (e && e.name) ? e.name : 'Error';
+            var m = (e && e.message) ? String(e.message) : String(e);
+            return 'threw:' + n + ':' + m;
+          } catch (e2) { return 'threw:?'; }
+        }
         return null;
       }
 
