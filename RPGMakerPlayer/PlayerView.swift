@@ -623,18 +623,24 @@ final class GamePlayer: ObservableObject {
 
     /// Build 39/40: the title-screen save check
     /// (GameSaveDiagnostics). Asks the game itself —
-    /// `DataManager.isAnySavefileExists()`, the slot lists,
-    /// and a per-key decompress+parse with the engine's
-    /// LZString — and logs one line with its verdict. Called
-    /// 1 s after Scene_Title is reached (debounced), and at
-    /// player exit (tag " (exit)") so the verdict lands at
-    /// the end of the log where the 2000-line cap cannot
-    /// evict it — build 39's check ran once early in the
-    /// session and its line was gone by the time Jose sent
-    /// the log. Read-only: it never writes localStorage or
-    /// game state. The title check reads through the shim, so
-    /// it sees the backend map's slots as well as
-    /// localStorage's.
+    /// the slot lists as they actually are in the two stores
+    /// (localStorage and the backend map), a per-key
+    /// decompress+parse with the engine's LZString, and the
+    /// live `DataManager.isAnySavefileExists()` — and logs one
+    /// line with its verdict. Called 1 s after Scene_Title is
+    /// reached (debounced), and at player exit (tag " (exit)")
+    /// so the verdict lands at the end of the log where the
+    /// 2000-line cap cannot evict it — build 39's check ran
+    /// once early in the session and its line was gone by the
+    /// time Jose sent the log. Read-only: it never writes
+    /// localStorage or game state. Build 42: `continue` is the
+    /// UNION predicate (any in-range slot in either store) —
+    /// the build 40 line listed 36 slots while reporting
+    /// `continue=false`, because the boolean read the map only
+    /// through the shimmed exists while the lists read the
+    /// union. The live engine value is logged separately as
+    /// `engine=` so a divergence stays visible; `lsOnly=` /
+    /// `mapOnly=` name the slots living in exactly one store.
     func checkSavesAtTitle(tag: String = "") {
         webView.evaluateJavaScript(GameSaveDiagnostics.titleCheckScript) { result, _ in
             guard let text = result as? String,
@@ -648,10 +654,15 @@ final class GamePlayer: ObservableObject {
                 return
             }
             let cont = (json["continue"] as? Bool) ?? false
+            let engine = (json["engine"] as? Bool) ?? false
             let inRange = (json["slotsInRange"] as? [Int]) ?? []
             let above = (json["slotsAbove"] as? [Int]) ?? []
+            let lsOnly = (json["lsOnly"] as? [Int]) ?? []
+            let mapOnly = (json["mapOnly"] as? [Int]) ?? []
             let bad = (json["bad"] as? [String]) ?? []
-            var line = "saves: title continue=\(cont) slots 1-20=\(inRange) above-20=\(above)"
+            var line = "saves: title continue=\(cont) engine=\(engine) slots 1-20=\(inRange) above-20=\(above)"
+            if !lsOnly.isEmpty { line += " lsOnly=\(lsOnly)" }
+            if !mapOnly.isEmpty { line += " mapOnly=\(mapOnly)" }
             if let contError = json["continueError"] as? String {
                 line += " continueError=\(contError)"
             }

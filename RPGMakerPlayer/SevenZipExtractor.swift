@@ -13,9 +13,19 @@ import Foundation
 /// SevenZipExtract.h for the full list):
 /// - Password-protected (AES) archives are not supported and fail
 ///   with a clear named error; there is no password prompt.
-/// - BZip2, BCJ2 and Zstandard methods are not supported.
-/// - PPMd, LZMA, LZMA2 and Copy are supported, with an optional
-///   BCJ-x86 or Delta filter.
+/// - Deflate, Brotli, LZ4/LZ5/Lizard, non-x86 BCJ variants and
+///   other methods are not supported; the error names the method
+///   (method ID in hex) instead of a generic "layout" message.
+/// - PPMd, LZMA, LZMA2, BZip2, Zstandard and Copy are supported,
+///   with an optional BCJ-x86 or Delta filter; BCJ2 is supported
+///   in the 2-coder layout real 7-Zip writes, the SDK's 4-coder
+///   layout, and the 1-coder layout `7z a -m0=BCJ2` writes. The
+///   Zstandard method ID is 0x04F71101
+///   (7-Zip ZS / py7zr); build 41's 0x040501 matched no archive.
+///
+/// The archive's coder chain is logged (DebugLog) before
+/// extraction, and a failure is logged too, so the debug log
+/// names the method even when the import dialog is dismissed.
 enum SevenZipExtractor {
     enum SevenZipError: LocalizedError {
         /// The C extractor's own message (specific: names the
@@ -44,6 +54,20 @@ enum SevenZipExtractor {
     ) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+
+        // Log the archive's coder chain before extracting, so the
+        // debug log names the method even if the import fails and
+        // the dialog is dismissed. Describe only reads the header;
+        // if it fails, extraction produces the real error.
+        var describeBuf = [CChar](repeating: 0, count: 2048)
+        let described = sevenZipURL.path.withCString { archivePath in
+            describeBuf.withUnsafeMutableBufferPointer { buf in
+                Sz7_DescribeMethods(archivePath, buf.baseAddress, buf.count)
+            }
+        }
+        if described == 0 {
+            DebugLog.log("7z methods: \(String(cString: describeBuf))")
+        }
 
         // The C progress callback runs on the calling thread (the
         // import task) — box the Swift closure so the C function
@@ -79,11 +103,11 @@ enum SevenZipExtractor {
         withExtendedLifetime(box) {}
         guard code == SZ7_OK else {
             let message = String(cString: errorBuf)
-            throw SevenZipError.extractionFailed(
-                message.isEmpty
-                    ? "Couldn't unpack that 7z archive (error \(code))."
-                    : message
-            )
+            let fullMessage = message.isEmpty
+                ? "Couldn't unpack that 7z archive (error \(code))."
+                : message
+            DebugLog.log("7z import failed: \(fullMessage)")
+            throw SevenZipError.extractionFailed(fullMessage)
         }
     }
 }

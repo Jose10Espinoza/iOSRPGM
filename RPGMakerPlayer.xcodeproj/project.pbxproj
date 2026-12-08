@@ -90,6 +90,14 @@
 		2044ED18177221A54493D6F4 /* Ppmd7.c in Sources */ = {isa = PBXBuildFile; fileRef = 1D80A63B8FC6D316C7E1F065 /* Ppmd7.c */; };
 		854F8D834A7C236DEC7AD0E3 /* Ppmd7Dec.c in Sources */ = {isa = PBXBuildFile; fileRef = 9FB2656865D10721904052FA /* Ppmd7Dec.c */; };
 		A8580CD6A0B989208AAB0A3E /* SevenZipExtract.c in Sources */ = {isa = PBXBuildFile; fileRef = A7947A08FD3E64C3025BD554 /* SevenZipExtract.c */; };
+		5A0143C8C8397C3FAD84C208 /* blocksort.c in Sources */ = {isa = PBXBuildFile; fileRef = 8A289C7A2B78225AFE42C60B /* blocksort.c */; };
+		B98D6272C9A85504CE5441BE /* bzlib.c in Sources */ = {isa = PBXBuildFile; fileRef = A1CBA46D19FC1AC5C2C246ED /* bzlib.c */; };
+		F4CF399267A96CFAB40FC140 /* compress.c in Sources */ = {isa = PBXBuildFile; fileRef = B85496D432E30721ABD60152 /* compress.c */; };
+		D6BE9B60367DA798098FF60D /* crctable.c in Sources */ = {isa = PBXBuildFile; fileRef = 3B33579EAFFA859DE5A7BEA4 /* crctable.c */; };
+		7D5AEB9A68B42F89A14118BB /* decompress.c in Sources */ = {isa = PBXBuildFile; fileRef = 767F4A53E7B73AE0F6B4B28A /* decompress.c */; };
+		9389F82FFF178B948B17CCC5 /* huffman.c in Sources */ = {isa = PBXBuildFile; fileRef = 735CD8E55C1931D7F8BDFB56 /* huffman.c */; };
+		FC70DC289B4CD65752E06C25 /* randtable.c in Sources */ = {isa = PBXBuildFile; fileRef = BE84EB8AB9EB1BF7B614F231 /* randtable.c */; };
+		7BBD8D1D739B0C9E52112D52 /* zstddeclib.c in Sources */ = {isa = PBXBuildFile; fileRef = 743FCE54FF0A4A1DA2FA5881 /* zstddeclib.c */; };
 		DDB92F2B0C47403F4D18806F /* SevenZipExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F7F65791CCBCC00AFD96D47 /* SevenZipExtractor.swift */; };
 		6E4D68C4358BA945008ADC97 /* ApkGameExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CDA26C7379A48B75E7CE219 /* ApkGameExtractor.swift */; };
 		EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */ = {isa = PBXBuildFile; fileRef = F0D3829A11AA88FCBBB4FC2D /* bitwise.c */; };
@@ -276,6 +284,17 @@
 		1D80A63B8FC6D316C7E1F065 /* Ppmd7.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Ppmd7.c; sourceTree = "<group>"; };
 		9FB2656865D10721904052FA /* Ppmd7Dec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Ppmd7Dec.c; sourceTree = "<group>"; };
 		A7947A08FD3E64C3025BD554 /* SevenZipExtract.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = SevenZipExtract.c; sourceTree = "<group>"; };
+		8A289C7A2B78225AFE42C60B /* blocksort.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = blocksort.c; sourceTree = "<group>"; };
+		A1CBA46D19FC1AC5C2C246ED /* bzlib.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = bzlib.c; sourceTree = "<group>"; };
+		B85496D432E30721ABD60152 /* compress.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = compress.c; sourceTree = "<group>"; };
+		3B33579EAFFA859DE5A7BEA4 /* crctable.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = crctable.c; sourceTree = "<group>"; };
+		767F4A53E7B73AE0F6B4B28A /* decompress.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = decompress.c; sourceTree = "<group>"; };
+		735CD8E55C1931D7F8BDFB56 /* huffman.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = huffman.c; sourceTree = "<group>"; };
+		BE84EB8AB9EB1BF7B614F231 /* randtable.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = randtable.c; sourceTree = "<group>"; };
+		30A8E7A1960C77509382D753 /* bzlib.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bzlib.h; sourceTree = "<group>"; };
+		2DA9A27BC5E109F29ED0581F /* bzlib_private.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bzlib_private.h; sourceTree = "<group>"; };
+		743FCE54FF0A4A1DA2FA5881 /* zstddeclib.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = zstddeclib.c; sourceTree = "<group>"; };
+		0A5EC654AEB092190F4DB050 /* ZstdDeclib.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ZstdDeclib.h; sourceTree = "<group>"; };
 		930C1432A6BF5DA951F90AFB /* ogg.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/ogg/ogg.h; sourceTree = "<group>"; };
 		AE2169C2A4804FD757F1E8F7 /* os_types.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = include/ogg/os_types.h; sourceTree = "<group>"; };
 		F0D3829A11AA88FCBBB4FC2D /* bitwise.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = src/bitwise.c; sourceTree = "<group>"; };
@@ -633,6 +652,22 @@
 			path = VP8;
 			sourceTree = "<group>";
 		};
+		5F60F7C55DF2F8C76C536E2B /* BZip2 */ = {
+			isa = PBXGroup;
+			children = (
+				8A289C7A2B78225AFE42C60B /* blocksort.c */,
+				A1CBA46D19FC1AC5C2C246ED /* bzlib.c */,
+				B85496D432E30721ABD60152 /* compress.c */,
+				3B33579EAFFA859DE5A7BEA4 /* crctable.c */,
+				767F4A53E7B73AE0F6B4B28A /* decompress.c */,
+				735CD8E55C1931D7F8BDFB56 /* huffman.c */,
+				BE84EB8AB9EB1BF7B614F231 /* randtable.c */,
+				30A8E7A1960C77509382D753 /* bzlib.h */,
+				2DA9A27BC5E109F29ED0581F /* bzlib_private.h */,
+			);
+			path = BZip2;
+			sourceTree = "<group>";
+		};
 		C5BBC9D6A1B772768F06DBE7 /* SevenZip */ = {
 			isa = PBXGroup;
 			children = (
@@ -674,6 +709,9 @@
 				1BCF8960DFFA2E19CEA8A139 /* RotateDefs.h */,
 				A7947A08FD3E64C3025BD554 /* SevenZipExtract.c */,
 				55075A516EA341CB10E6546B /* SevenZipExtract.h */,
+				5F60F7C55DF2F8C76C536E2B /* BZip2 */,
+				743FCE54FF0A4A1DA2FA5881 /* zstddeclib.c */,
+				0A5EC654AEB092190F4DB050 /* ZstdDeclib.h */,
 			);
 			path = SevenZip;
 			sourceTree = "<group>";
@@ -1002,6 +1040,14 @@
 			2044ED18177221A54493D6F4 /* Ppmd7.c in Sources */,
 			854F8D834A7C236DEC7AD0E3 /* Ppmd7Dec.c in Sources */,
 			A8580CD6A0B989208AAB0A3E /* SevenZipExtract.c in Sources */,
+			5A0143C8C8397C3FAD84C208 /* blocksort.c in Sources */,
+			B98D6272C9A85504CE5441BE /* bzlib.c in Sources */,
+			F4CF399267A96CFAB40FC140 /* compress.c in Sources */,
+			D6BE9B60367DA798098FF60D /* crctable.c in Sources */,
+			7D5AEB9A68B42F89A14118BB /* decompress.c in Sources */,
+			9389F82FFF178B948B17CCC5 /* huffman.c in Sources */,
+			FC70DC289B4CD65752E06C25 /* randtable.c in Sources */,
+			7BBD8D1D739B0C9E52112D52 /* zstddeclib.c in Sources */,
 			EB0D231D33CF7ABAEB34C168 /* bitwise.c in Sources */,
 			4C2A0402DE79B2941B489452 /* framing.c in Sources */,
 			697C8B27AB8CD61B9CCC6063 /* analysis.c in Sources */,

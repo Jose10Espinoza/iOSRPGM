@@ -33,11 +33,44 @@ import Foundation
 /// FileRPG drill_global" are never falsely flagged). One log
 /// line, `saves: title continue=...`, is what the next log
 /// proves the fix with. It never writes anything.
+///
+/// Build 42: the boolean lied (log
+/// workspace/user/files/iOSRPGM-debug-e92c246e.log, SAO session
+/// 2026-12-08T17:34:44–17:35:56Z). The video proves Continue
+/// works on device — Continue is bright (measured: the brightest
+/// text on the title screen), taps through to chapter/volume
+/// select, loads the map — but the diagnostic said
+/// `continue=false` three times while LISTING 36 file slots
+/// (12 in-range, 24 above-20). Reproduced in the harness
+/// (shape 2): the boolean read the MAP ONLY, through the
+/// shimmed `StorageManager.exists` — which, when the map is
+/// ready, returns `key in map` with NO localStorage fallback —
+/// while the slot lists read the UNION of localStorage and the
+/// map. When the two stores disagree (the map serving one
+/// profile's files while localStorage holds stale keys from
+/// another profile/session — the session's persist line names
+/// profile "Saves", not "Import Saves"), the line lists slots
+/// it then says don't enable Continue. The boolean is now the
+/// UNION predicate — any in-range slot present in EITHER store
+/// — which is what the player can actually load (the shim's
+/// `load` DOES fall back to localStorage for a slot the map
+/// never had; that is why Jose's Continue tap loaded the map)
+/// and what the slot lists on the same line describe. The live
+/// `isAnySavefileExists()` value is still reported, as
+/// `engine=`, so a divergence between the engine's predicate
+/// and the union stays visible and named instead of silent —
+/// it points at the shim's `exists` having no localStorage
+/// fallback, a backend wart for a later build (NOT changed
+/// here: the diagnostic only, no backend or game change).
+/// `lsOnly=` / `mapOnly=` name the slots that live in exactly
+/// one store, so the next log shows a profile mismatch
+/// directly instead of needing a repro to infer it.
 enum GameSaveDiagnostics {
     /// Evaluated in the game page (DataManager + LZString are
     /// the engine's own globals there). Returns a JSON string:
-    /// { continue: Bool, slotsInRange: [Int], slotsAbove:
-    /// [Int], bad: ["key (kind)", ...], continueError?: String,
+    /// { continue: Bool, engine: Bool, slotsInRange: [Int],
+    /// slotsAbove: [Int], lsOnly: [Int], mapOnly: [Int],
+    /// bad: ["key (kind)", ...], continueError?: String,
     /// error?: String }.
     ///
     /// Build 40: the key/value source is the UNION of
@@ -45,16 +78,22 @@ enum GameSaveDiagnostics {
     /// (window.__iosrpgmSaveMap) — file slots live in the map
     /// and the shim clears them from localStorage, so reading
     /// localStorage alone would report empty slots even when
-    /// Continue is on. The map wins for a key it holds; the
-    /// `continue` bool already goes through the shimmed
-    /// StorageManager.exists, so it sees the map too.
+    /// Continue is on. The map wins for a key it holds.
+    ///
+    /// Build 42: `continue` is the UNION predicate (any
+    /// in-range slot in either store), NOT the live
+    /// `isAnySavefileExists()` — that call is reported
+    /// separately as `engine`. Presence-only, like the
+    /// engine's own check: a slot with a bad value still
+    /// counts (its problem is reported in `bad`, not by
+    /// hiding the slot).
     static let titleCheckScript = """
     (function () {
       try {
-        var out = { continue: false, slotsInRange: [], slotsAbove: [], bad: [] };
+        var out = { continue: false, engine: false, slotsInRange: [], slotsAbove: [], lsOnly: [], mapOnly: [], bad: [] };
         try {
           if (typeof window.DataManager !== 'undefined' && DataManager.isAnySavefileExists) {
-            out.continue = !!DataManager.isAnySavefileExists();
+            out.engine = !!DataManager.isAnySavefileExists();
           } else {
             out.continueError = 'DataManager.isAnySavefileExists missing';
           }
@@ -72,6 +111,10 @@ enum GameSaveDiagnostics {
               var n = parseInt(m[1], 10);
               if (n >= 1 && n <= 20) out.slotsInRange.push(n);
               else if (n > 20) out.slotsAbove.push(n);
+              var inMap = (k in map);
+              var inLS = window.localStorage.getItem(k) !== null;
+              if (inLS && !inMap) out.lsOnly.push(n);
+              else if (inMap && !inLS) out.mapOnly.push(n);
             }
             var v = (k in map) ? map[k] : window.localStorage.getItem(k);
             if (v === null || v === undefined || v === '') { out.bad.push(k + ' (empty)'); continue; }
@@ -81,9 +124,12 @@ enum GameSaveDiagnostics {
               JSON.parse(json);
             } catch (e2) { out.bad.push(k + ' (parse-fail)'); }
           }
+          out.continue = out.slotsInRange.length > 0;
         } catch (e) { out.error = String(e); }
         out.slotsInRange.sort(function (a, b) { return a - b; });
         out.slotsAbove.sort(function (a, b) { return a - b; });
+        out.lsOnly.sort(function (a, b) { return a - b; });
+        out.mapOnly.sort(function (a, b) { return a - b; });
         return JSON.stringify(out);
       } catch (e) { return JSON.stringify({ error: String(e) }); }
     })()
