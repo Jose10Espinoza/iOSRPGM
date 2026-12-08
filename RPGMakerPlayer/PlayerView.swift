@@ -181,6 +181,19 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 31: boot diagnostics. A game can black-screen on
+        // boot with no JS error and no further requests (Solgante:
+        // navigation finishes, the 4 system SEs 404, then nothing
+        // for ~23 s), which the old logging could not see. This
+        // shim logs the engine, scene transitions, and once per
+        // second what the boot is waiting on (database loaded?
+        // images ready? which bitmaps/audio buffers are stuck?),
+        // so the next black-screen log names the cause.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameBootDiagnostics.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // NO private-API KVC calls on WKPreferences here. The old
         // code set allowFileAccessFromFileURLs /
         // allowUniversalAccessFromFileURLs via setValue(forKey:);
@@ -206,7 +219,7 @@ final class GamePlayer: ObservableObject {
         self.server = server
         logAudioInventory(root: gameRoot)
         logMoviesInventory(root: gameRoot)
-        DebugLog.log("player created game=\"\(game.title)\" folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
+        DebugLog.log("player created game=\"\(game.title)\" engine=\(game.engine.displayName) folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
         // Build 27: plugin load errors reach the crash recorder —
         // but only inside the load window (the closure checks it),
         // so a plugin that throws mid-game is never auto-offed.

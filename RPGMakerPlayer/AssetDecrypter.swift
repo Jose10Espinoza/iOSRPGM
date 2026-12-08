@@ -20,6 +20,26 @@ import Foundation
 /// fine (individual assets are small vs the ~9 GB archive); the
 /// whole game is never loaded into memory.
 enum AssetDecrypter {
+    /// What a decryption pass found and did (build 31). The old
+    /// log never said whether the decrypter ran on a game at all —
+    /// Solgante's log has no decrypter line, so there is no way
+    /// to tell whether its assets were decrypted, whether the key
+    /// was missing, or whether the game was never encrypted. The
+    /// importer logs this report for every import.
+    struct DecryptReport {
+        /// Whether data/System.json held a valid 32-hex-char key.
+        let keyFound: Bool
+        /// Files with an encrypted extension found under the root.
+        let encryptedFound: Int
+        let decryptedImages: Int
+        let decryptedAudio: Int
+        /// Found but not decrypted: no RPGMV header (already plain,
+        /// or not actually encrypted), a PNG that didn't verify, or
+        /// a failed write.
+        var skipped: Int { encryptedFound - decryptedImages - decryptedAudio }
+        var decrypted: Int { decryptedImages + decryptedAudio }
+    }
+
     /// Decrypts every encrypted asset under `gameRoot` (recursively)
     /// and returns how many files were decrypted. Also clears the
     /// matching hasEncryptedImages / hasEncryptedAudio flags in
@@ -29,9 +49,23 @@ enum AssetDecrypter {
     /// itself is left in place.
     @discardableResult
     static func decryptAssets(in gameRoot: URL) -> Int {
-        guard let key = encryptionKey(in: gameRoot) else { return 0 }
+        decryptAssetsReporting(in: gameRoot).decrypted
+    }
+
+    /// Same work as `decryptAssets`, plus the report: whether a key
+    /// existed, how many encrypted files were found, and how many
+    /// were actually decrypted (split by kind). Never fails: no key,
+    /// no encrypted files, a malformed System.json, or a single bad
+    /// file just leaves those files as-is.
+    static func decryptAssetsReporting(in gameRoot: URL) -> DecryptReport {
+        guard let key = encryptionKey(in: gameRoot) else {
+            let found = encryptedFiles(in: gameRoot).count
+            return DecryptReport(keyFound: false, encryptedFound: found, decryptedImages: 0, decryptedAudio: 0)
+        }
         let targets = encryptedFiles(in: gameRoot)
-        guard !targets.isEmpty else { return 0 }
+        guard !targets.isEmpty else {
+            return DecryptReport(keyFound: true, encryptedFound: 0, decryptedImages: 0, decryptedAudio: 0)
+        }
 
         var decryptedImages = 0
         var decryptedAudio = 0
@@ -46,7 +80,10 @@ enum AssetDecrypter {
         if total > 0 {
             updateSystemJsonFlags(in: gameRoot, images: decryptedImages, audio: decryptedAudio)
         }
-        return total
+        return DecryptReport(
+            keyFound: true, encryptedFound: targets.count,
+            decryptedImages: decryptedImages, decryptedAudio: decryptedAudio
+        )
     }
 
     // MARK: - Key

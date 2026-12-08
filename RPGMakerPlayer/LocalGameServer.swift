@@ -275,6 +275,24 @@ final class LocalGameServer {
         // A directory request serves its index.html.
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
+            // Encrypted name, plain sibling on disk (build 31):
+            // the decrypter ran (plain file written, encrypted
+            // original deleted) but the engine still asks for the
+            // encrypted name — the hasEncrypted flag wasn't cleared
+            // in System.json, or the files were dropped in by hand
+            // after decrypting elsewhere. Serve the plain sibling
+            // instead of 404ing: the engine asked for e.g.
+            // Cursor4.ogg_ and gets the Cursor4.ogg bytes, which
+            // decode. The reverse is deliberately NOT done — a
+            // .ogg request with only a .ogg_ on disk would serve
+            // encrypted bytes that fail to decode, and the
+            // decrypter at import is the right fix for that.
+            if let plain = decryptedSibling(for: fileURL),
+               FileManager.default.fileExists(atPath: plain.path) {
+                DebugLog.log("serving decrypted sibling \"\(plain.lastPathComponent)\" for \"\(relative)\"")
+                serveFile(plain, method: method, headers: headerLines(lines), on: connection)
+                return
+            }
             // The requested file is missing under its exact name.
             // Before calling it a 404, scan the parent directory
             // once: the on-disk name can differ from the requested
@@ -541,6 +559,23 @@ final class LocalGameServer {
         return nil
     }
 
+    /// The plain file for an encrypted request name (build 31):
+    /// `Cursor4.ogg_` -> `Cursor4.ogg`, `Foo.m4a_` -> `Foo.m4a`,
+    /// `Bar.png_` -> `Bar.png`, MV `.rpgmvo` -> `.ogg`,
+    /// `.rpgmvm` -> `.m4a`, `.rpgmvp` -> `.png`. Nil for any other
+    /// extension. Only the URL is returned — the caller checks
+    /// the file exists before serving it.
+    private func decryptedSibling(for fileURL: URL) -> URL? {
+        let plain: String
+        switch fileURL.pathExtension.lowercased() {
+        case "ogg_", "rpgmvo": plain = "ogg"
+        case "m4a_", "rpgmvm": plain = "m4a"
+        case "png_", "rpgmvp": plain = "png"
+        default: return nil
+        }
+        return fileURL.deletingPathExtension().appendingPathExtension(plain)
+    }
+
     /// For a 404: does the same base name exist on disk under a
     /// different extension? Checks the extensions a missing audio
     /// or video file could plausibly live under — .ogg (the game
@@ -552,8 +587,7 @@ final class LocalGameServer {
     /// .m4a sibling never 404s, because respond() serves the .m4a
     /// in its place (see there), and likewise .webm with an .mp4
     /// sibling.
-    private func siblingNote(for fileURL: URL) -> String {
-        let base = fileURL.deletingPathExtension()
+    private func siblingNote(for fileURL: URL) -> String {        let base = fileURL.deletingPathExtension()
         let fm = FileManager.default
         var found: [String] = []
         for ext in ["ogg", "rpgmvm", "rpgmvp", "png_", "m4a_", "mp4", "webm"] {

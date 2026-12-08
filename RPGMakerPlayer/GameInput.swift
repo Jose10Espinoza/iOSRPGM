@@ -75,8 +75,15 @@ enum GameConsole {
       window.addEventListener('error', function (ev) {
         var msg = ev.message || 'unknown error';
         if (ev.error && ev.error.stack) {
-          msg += ' | ' + String(ev.error.stack).split('\\n')[0];
+          // Full stack, not just the first line (build 31): a
+          // black screen with no named cause needs the call
+          // chain, e.g. which plugin's boot code threw. Up to 8
+          // frames, one log line, truncated so one error can't
+          // eat the log.
+          var stack = String(ev.error.stack).split('\\n').slice(0, 8).join(' | ');
+          msg += ' | stack: ' + stack;
         }
+        if (msg.length > 2000) msg = msg.slice(0, 2000);
         send('error', msg, ev.filename || '', ev.lineno || 0);
       });
       window.addEventListener('unhandledrejection', function (ev) {
@@ -130,6 +137,65 @@ enum GameConsole {
           send('error', 'media failed to load: ' + (t.currentSrc || t.src || ''), '', 0);
         }
       }, true);
+      // Resource load failures (build 31): a <img>/<script>/
+      // <link> that 404s fires an error event on the element
+      // that does NOT bubble to window, so the listener above
+      // never sees it. Capture-phase catches it. (VIDEO/AUDIO/
+      // SOURCE are handled by the listener just above.)
+      window.addEventListener('error', function (ev) {
+        var t = ev.target;
+        if (t && t !== window && (t.tagName === 'IMG' || t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+          send('error', 'resource failed to load: ' + t.tagName + ' ' + (t.src || t.href || ''), '', 0);
+        }
+      }, true);
+      // Failed network requests (build 31): the engine loads
+      // its data/*.json and images through XHR, so a missing or
+      // broken data file shows here even when the server log is
+      // out of reach. Only failures are reported, and the Swift
+      // side dedupes repeats. Listeners only — the request and
+      // its response are never touched.
+      try {
+        var _open = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          try { this._iosrpgmMethod = String(method); this._iosrpgmUrl = String(url); } catch (e) {}
+          return _open.apply(this, arguments);
+        };
+        var _send = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.send = function () {
+          var xhr = this;
+          try {
+            xhr.addEventListener('load', function () {
+              try {
+                if (xhr.status >= 400) {
+                  send('error', 'load failed: ' + (xhr._iosrpgmMethod || 'GET') + ' ' + (xhr._iosrpgmUrl || '') + ' -> HTTP ' + xhr.status, '', 0);
+                }
+              } catch (e) {}
+            });
+            xhr.addEventListener('error', function () {
+              try { send('error', 'load failed: ' + (xhr._iosrpgmMethod || 'GET') + ' ' + (xhr._iosrpgmUrl || '') + ' -> network error', '', 0); } catch (e) {}
+            });
+          } catch (e) {}
+          return _send.apply(this, arguments);
+        };
+      } catch (e) {}
+      try {
+        if (window.fetch) {
+          var _fetch = window.fetch;
+          window.fetch = function () {
+            var url = '';
+            try { url = (typeof arguments[0] === 'string') ? arguments[0] : (arguments[0] && arguments[0].url ? String(arguments[0].url) : ''); } catch (e) {}
+            return _fetch.apply(this, arguments).then(function (resp) {
+              try {
+                if (resp && !resp.ok) send('error', 'load failed: fetch ' + url + ' -> HTTP ' + resp.status, '', 0);
+              } catch (e) {}
+              return resp;
+            }, function (err) {
+              try { send('error', 'load failed: fetch ' + url + ' -> network error', '', 0); } catch (e) {}
+              throw err;
+            });
+          };
+        }
+      } catch (e) {}
     })();
     """
 

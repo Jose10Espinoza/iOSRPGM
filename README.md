@@ -449,7 +449,12 @@ of the library** to open it, with a Copy button. If the sheet says
 Build 13 also captures what the game itself throws: its JavaScript
 errors and `console.error` / `console.warn` output are forwarded
 into the log as `js error: …` lines (with the script file and line
-number when known), capped at 50 per session. Repeated identical
+number when known), capped at 50 per session. Build 31 adds the
+full stack trace (up to 8 frames) to those lines, plus every
+failed resource load (`resource failed to load: IMG …`) and every
+failed XHR/fetch (`load failed: GET … -> HTTP 404`), so a missing
+data file or image shows up even when the server log can't say
+why. Repeated identical
 404s and JS errors are logged once per session, with a single
 "(xN total — repeats suppressed)" summary line when the game
 closes, so a typewriter sound effect 404ing once per character
@@ -460,6 +465,17 @@ disk under another extension (`.ogg`, `.rpgmvm`, `.m4a_`); the
 player also logs a one-line `audio inventory` on boot saying
 which extensions the two known-missing audio files actually exist
 as, and how many files their folders hold.
+
+Build 31 also watches the boot itself: `js boot: …` lines log the
+engine (MV/MZ), every scene change (`Boot -> Title`), and once
+per second what the boot is waiting on — database loaded, images
+ready, and the not-ready bitmaps/audio buffers by name — plus a
+"still waiting" line every 10 s while stuck in the boot scene.
+At import, a boot check warns (in the import summary and the
+log) when the game is missing the files it needs to show its
+title: the 4 system sounds, `img/system/Window.png`, the title
+images, or `data/System.json`. The import log also says how many
+encrypted files the decrypter found and decrypted.
 
 If a game stops when you tap it, send:
 
@@ -640,6 +656,18 @@ the app actually changed.
   log line in `PlayerView` and the 404 sibling/raw-path note in
   `LocalGameServer` — all so the next debug log can say what the
   game itself is throwing and which audio files it really ships.
+- `GameBootDiagnostics.swift` — boot diagnostics (build 31). A
+  game can black-screen on boot with no JS error and no further
+  requests, which the old logging could not see. The shim logs
+  the engine, scene transitions, and once per second what the
+  boot is waiting on (database loaded, images ready, not-ready
+  bitmaps and pending audio buffers by name), plus a "still
+  waiting" line every 10 s while stuck in the boot scene.
+- `GameBootCheck.swift` — import-time boot check (build 31).
+  Lists the files a game needs to show its title that are
+  missing (4 system sounds, `img/system/Window.png`, title
+  images, `data/System.json`), in the import summary and the
+  debug log. Never fails an import.
 - `GameChoiceFallback.swift` — the Drill choice watchdog (build
   30). Some games replace the standard text choice window with
   Drill image buttons (`img/Menu__ui_messageBtn/`); on this phone
@@ -715,6 +743,8 @@ rpgmaker-player-ios/
 │   ├── LocalGameServer.swift         # localhost HTTP server for the game folder
 │   ├── GameInput.swift               # shared button -> JS input bridge
 │   ├── GameChoiceFallback.swift      # Drill choice watchdog + standard-window fallback
+│   ├── GameBootDiagnostics.swift     # boot watchdog: scene/db/images/audio state
+│   ├── GameBootCheck.swift           # import-time boot file check
 │   ├── PluginManager.swift           # js/plugins.js on/off toggles
 │   ├── GameOptionsSheet.swift        # per-game Plugins & Settings sheet
 │   ├── PluginCompatibility.swift     # import-time compat scan + load-crash auto-off

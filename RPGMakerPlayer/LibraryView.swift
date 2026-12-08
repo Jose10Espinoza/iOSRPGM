@@ -647,9 +647,9 @@ struct LibraryView: View {
                     library.isImporting = false
                     library.resetImportProgress()
                     library.refresh()
-                    if !result.compatibility.isEmpty {
+                    if let summary = result.summaryText {
                         importSummaryGame = library.games.first { $0.folderName == result.folderName }
-                        importSummary = result.compatibility.summaryText
+                        importSummary = summary
                     }
                 }
             } catch {
@@ -693,9 +693,9 @@ struct LibraryView: View {
                     library.isImporting = false
                     library.resetImportProgress()
                     library.refresh()
-                    if !result.compatibility.isEmpty {
+                    if let summary = result.summaryText {
                         importSummaryGame = library.games.first { $0.folderName == result.folderName }
-                        importSummary = result.compatibility.summaryText
+                        importSummary = summary
                     }
                 }
             } catch {

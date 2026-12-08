@@ -12,13 +12,33 @@ import Foundation
 /// The located game root is moved into place as-is; anything else in the
 /// archive (readmes, extra folders) is discarded with the staging area.
 enum GameImporter {
-    /// What an import returns: the new folder name, plus the
+    /// What an import returns: the new folder name, the
     /// plugin-compatibility report (build 27) — the scan runs on
     /// the finished folder, so the library can show "3 plugins
-    /// turned off" right after the import instead of silently.
+    /// turned off" right after the import instead of silently —
+    /// and the boot check (build 31): the files the game needs to
+    /// show its title that were not found.
     struct ImportResult {
         let folderName: String
         let compatibility: PluginCompatReport
+        let bootCheck: GameBootCheck.Result
+
+        /// The import summary shown in the library alert, if
+        /// anything is worth telling Jose: the plugin report,
+        /// the boot-check warnings, or both. Nil when the import
+        /// was entirely clean — the old behaviour (no alert).
+        var summaryText: String? {
+            var parts: [String] = []
+            if !compatibility.isEmpty { parts.append(compatibility.summaryText) }
+            if !bootCheck.isEmpty {
+                parts.append(
+                    "Boot check: this game is missing files it needs to start: "
+                    + bootCheck.missing.joined(separator: ", ")
+                    + ". It may still load, but expect a black screen, missing sounds, or missing title art."
+                )
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+        }
     }
 
     enum ImportError: LocalizedError {
@@ -56,14 +76,21 @@ enum GameImporter {
             guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
                 throw ImportError.noIndexInFolder
             }
+            // Manually dropped folders are NOT decrypted (the
+            // decrypter never runs here — use Import Folder for
+            // an encrypted game). Say so in the log: without this
+            // line a black screen on a dropped encrypted game
+            // looks like the decrypter ran and found nothing.
+            DebugLog.log("decrypt skipped for \"\(sourceURL.lastPathComponent)\" — folder already in the library; manually dropped folders are not decrypted")
             await convertMediaIfEnabled(in: gameRoot, progress: progress)
+            let bootCheck = logBootCheck(in: gameRoot)
             let game = GameInfo(
                 folderName: sourceURL.lastPathComponent,
                 title: displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent),
                 engine: GameLibrary.engine(for: sourceURL)
             )
             let compatibility = await checkCompatibility(game: game, progress: progress)
-            return ImportResult(folderName: sourceURL.lastPathComponent, compatibility: compatibility)
+            return ImportResult(folderName: sourceURL.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck)
         }
         guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
             throw ImportError.noIndexInFolder
@@ -71,20 +98,21 @@ enum GameImporter {
         // Decrypt in place before copying in (never fails the import;
         // unencrypted games are a no-op). Manually dropped folders
         // are not decrypted — use Import Folder for an encrypted game.
-        AssetDecrypter.decryptAssets(in: gameRoot)
+        decryptAndLog(in: gameRoot)
         await convertMediaIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
 
         let destination = uniqueFolder(named: title)
         try fm.copyItem(at: sourceURL, to: destination)
+        let bootCheck = logBootCheck(in: destination)
         let game = GameInfo(
             folderName: destination.lastPathComponent,
             title: title,
             engine: GameLibrary.engine(for: destination)
         )
         let compatibility = await checkCompatibility(game: game, progress: progress)
-        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility)
+        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck)
     }
 
     /// Import `zipURL` — the picked file itself, read in place by
@@ -104,7 +132,7 @@ enum GameImporter {
         // Decrypt the extracted game before moving it into the
         // library (never fails the import; unencrypted games are
         // a no-op). The web view then loads plain files.
-        AssetDecrypter.decryptAssets(in: gameRoot)
+        decryptAndLog(in: gameRoot)
         await convertMediaIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: zipURL.deletingPathExtension().lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
@@ -112,13 +140,45 @@ enum GameImporter {
         try fm.createDirectory(at: GameLibrary.gamesDirectory, withIntermediateDirectories: true)
         let destination = uniqueFolder(named: title)
         try fm.moveItem(at: gameRoot, to: destination)
+        let bootCheck = logBootCheck(in: destination)
         let game = GameInfo(
             folderName: destination.lastPathComponent,
             title: title,
             engine: GameLibrary.engine(for: destination)
         )
         let compatibility = await checkCompatibility(game: game, progress: progress)
-        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility)
+        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck)
+    }
+
+    // MARK: - Decryption + boot check logging (build 31)
+
+    /// Decrypt the game in place and log what happened — whether
+    /// a key existed, how many encrypted files were found, and how
+    /// many were actually decrypted (split by kind). The old code
+    /// discarded the count entirely, so a later black screen gave
+    /// no way to tell whether the decrypter ran, the key was
+    /// missing, or the game was never encrypted.
+    private static func decryptAndLog(in gameRoot: URL) {
+        let report = AssetDecrypter.decryptAssetsReporting(in: gameRoot)
+        DebugLog.log(
+            "decrypt game=\"\(gameRoot.lastPathComponent)\" key=\(report.keyFound ? "found" : "none")"
+            + " encrypted=\(report.encryptedFound) decrypted=\(report.decrypted)"
+            + " (images=\(report.decryptedImages) audio=\(report.decryptedAudio)) skipped=\(report.skipped)"
+        )
+    }
+
+    /// Check the finished game folder for the files the engine
+    /// needs to boot and show its title, and log the result —
+    /// one line either way, so the log proves the check ran.
+    /// Returns the result for the import summary.
+    private static func logBootCheck(in gameRoot: URL) -> GameBootCheck.Result {
+        let result = GameBootCheck.check(gameRoot: gameRoot)
+        if result.isEmpty {
+            DebugLog.log("boot check game=\"\(gameRoot.lastPathComponent)\" ok — all boot files present")
+        } else {
+            DebugLog.log("boot check game=\"\(gameRoot.lastPathComponent)\" missing: \(result.missing.joined(separator: ", "))")
+        }
+        return result
     }
 
     // MARK: - Plugin compatibility (build 27)
