@@ -231,6 +231,17 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// so the latest scene is always seen even when the log is full.
     var onBootState: ((String, String) -> Void)?
 
+    /// Called for the save backend (build 40): the JS shim
+    /// posts kind 'save' with a JSON body
+    /// `{op: "set"|"remove", key: "RPG FileN", value: "..."}`
+    /// whenever the game saves or deletes a slot. Native
+    /// writes (or deletes) the profile file immediately, so
+    /// a crash cannot lose the save. This is a CONTROL
+    /// channel, not a log line: it bypasses the dedupe and
+    /// the session cap entirely, and the value is NEVER
+    /// logged (it is the save data itself, up to ~300 KB).
+    var onSave: ((String, String, String) -> Void)?
+
     /// The scene named by a boot-diagnostic line, or nil when the
     /// line names none. "boot state: scene=Scene_Map ..." →
     /// "Scene_Map"; "boot scene: Scene_Title -> Scene_Map" →
@@ -294,6 +305,17 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         // diagnostics' last-scene record (see onBootState above).
         if kind == "boot", let scene = Self.scene(fromBootLine: text) {
             onBootState?(scene, text)
+        }
+        // Build 40: save-backend persist channel. Handled before
+        // the dedupe/cap and never logged — the value is save
+        // data, and a save must never be dropped by a full log.
+        if kind == "save" {
+            if let data = text.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let op = json["op"] as? String, let key = json["key"] as? String {
+                onSave?(op, key, json["value"] as? String ?? "")
+            }
+            return
         }
         var location = ""
         if !source.isEmpty {

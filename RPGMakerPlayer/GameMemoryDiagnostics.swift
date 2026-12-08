@@ -20,6 +20,13 @@ import Foundation
 /// cache count (the fallback below) are the only native-side
 /// proxies the app can see without private API.
 ///
+/// Build 40: the heap script's cache read is fixed (MV 1.5+
+/// keeps the cache in `ImageManager._imageCache._items`, not
+/// `_cache` — the old read found nothing, so the cache was
+/// invisible in every reading) and now reports cache pixels
+/// and reserved counts, which is the proof that the build 40
+/// image-cache sweeper (GameImageCache) bounds the growth.
+///
 /// Diagnostics ONLY. Nothing here changes behaviour: no
 /// auto-reload, no cache trimming, no mutation of any game
 /// object, no change to the choice fallback, the plugin scanner,
@@ -45,13 +52,25 @@ enum GameMemoryDiagnostics {
     /// as a user script, so there is no in-page timer and no code
     /// running inside the game loop. It only READS:
     /// `performance.memory` (used/total/limit), and — only when
-    /// that is undefined — `document.images.length` plus the size
-    /// of `ImageManager._cache` (Map size or key count, read-only).
-    /// It never writes, clears, deletes, or calls any mutating
-    /// method on any game object, and never touches localStorage
-    /// or any save data. Returns a JSON string so the Swift side
-    /// can parse it without bridging numbers through
-    /// evaluateJavaScript's result type.
+    /// that is undefined — `document.images.length` plus the
+    /// ImageManager cache size and pixels.
+    ///
+    /// Build 40: the cache read was wrong. MV 1.5+ keeps the
+    /// cache in `ImageManager._imageCache` (an ImageCache whose
+    /// entries live in `_items`, each with `bitmap` and
+    /// `reservationId`) — the old `ImageManager._cache` does
+    /// not exist there, so every fallback reading logged only
+    /// `document.images=0` and the cache was invisible. The
+    /// script now prefers `window.__iosrpgmCacheStats()`
+    /// (installed by GameImageCache), then reads
+    /// `_imageCache._items` directly, then the old `_cache`
+    /// shape. Cache pixels (sum of bitmap width*height) is the
+    /// number that proves whether the build 40 sweeper bounds
+    /// the growth. It never writes, clears, deletes, or calls
+    /// any mutating method on any game object, and never touches
+    /// localStorage or any save data. Returns a JSON string so
+    /// the Swift side can parse it without bridging numbers
+    /// through evaluateJavaScript's result type.
     static let heapScript = """
     (function () {
       try {
@@ -65,10 +84,32 @@ enum GameMemoryDiagnostics {
           out.perfMemory = false;
           out.images = (typeof document !== 'undefined' && document.images) ? document.images.length : 0;
           try {
-            var c = (typeof window.ImageManager !== 'undefined') ? window.ImageManager._cache : null;
-            if (c) {
-              if (typeof Map !== 'undefined' && c instanceof Map) { out.imageCache = c.size; }
-              else { var n = 0; for (var k in c) { n++; } out.imageCache = n; }
+            if (typeof window.__iosrpgmCacheStats === 'function') {
+              var s = JSON.parse(window.__iosrpgmCacheStats());
+              out.imageCache = s.items;
+              out.cachePixels = s.pixels;
+              out.cacheReserved = s.reserved;
+            } else if (typeof window.ImageManager !== 'undefined') {
+              var im = window.ImageManager;
+              var cache = im._imageCache || im._cache || null;
+              var items = cache ? (cache._items || null) : null;
+              if (items) {
+                var n = 0, px = 0, res = 0;
+                for (var k in items) {
+                  var it = items[k];
+                  if (!it) continue;
+                  n++;
+                  var b = it.bitmap || null;
+                  if (b && typeof b.width === 'number' && typeof b.height === 'number') px += b.width * b.height;
+                  if (it.reservationId) res++;
+                }
+                out.imageCache = n;
+                out.cachePixels = px;
+                out.cacheReserved = res;
+              } else if (cache) {
+                if (typeof Map !== 'undefined' && cache instanceof Map) { out.imageCache = cache.size; }
+                else { var n2 = 0; for (var k2 in cache) { n2++; } out.imageCache = n2; }
+              }
             }
           } catch (e) {}
         }
@@ -86,6 +127,8 @@ enum GameMemoryDiagnostics {
         let limitMB: Double?
         let images: Int?
         let imageCache: Int?
+        let cachePixels: Int?
+        let cacheReserved: Int?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -107,6 +150,7 @@ enum GameMemoryDiagnostics {
         return Reading(
             usedMB: mb("used"), totalMB: mb("total"), limitMB: mb("limit"),
             images: count("images"), imageCache: count("imageCache"),
+            cachePixels: count("cachePixels"), cacheReserved: count("cacheReserved"),
             at: date
         )
     }
@@ -115,7 +159,10 @@ enum GameMemoryDiagnostics {
     /// that, a performance.memory reading logs only when the used
     /// heap moved by more than 10 MB or more than 10% since the
     /// last LOGGED reading; a fallback reading logs only when
-    /// either image count moved by 10 or more.
+    /// either image count moved by 10 or more, or the cache
+    /// pixel count moved by 1M or more (a full-screen
+    /// 1440x1008 frame is 1.45M pixels, so this is roughly one
+    /// frame's worth of change).
     static func shouldLog(_ reading: Reading, lastLogged: Reading?) -> Bool {
         guard let last = lastLogged else { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
@@ -125,7 +172,8 @@ enum GameMemoryDiagnostics {
         if !reading.hasPerfMemory {
             let imageDelta = abs((reading.images ?? 0) - (last.images ?? 0))
             let cacheDelta = abs((reading.imageCache ?? 0) - (last.imageCache ?? 0))
-            return imageDelta >= fallbackLogDelta || cacheDelta >= fallbackLogDelta
+            let pixelDelta = abs((reading.cachePixels ?? 0) - (last.cachePixels ?? 0))
+            return imageDelta >= fallbackLogDelta || cacheDelta >= fallbackLogDelta || pixelDelta >= 1_000_000
         }
         return true
     }
@@ -139,6 +187,8 @@ enum GameMemoryDiagnostics {
         var parts: [String] = []
         if let images = reading.images { parts.append("document.images=\(images)") }
         if let cache = reading.imageCache { parts.append("imageCache=\(cache)") }
+        if let pixels = reading.cachePixels { parts.append("cachePixels=\(pixels)") }
+        if let reserved = reading.cacheReserved { parts.append("cacheReserved=\(reserved)") }
         return parts.isEmpty ? "no heap data" : parts.joined(separator: " ") + " (performance.memory unavailable)"
     }
 

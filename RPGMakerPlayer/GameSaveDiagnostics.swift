@@ -39,6 +39,15 @@ enum GameSaveDiagnostics {
     /// { continue: Bool, slotsInRange: [Int], slotsAbove:
     /// [Int], bad: ["key (kind)", ...], continueError?: String,
     /// error?: String }.
+    ///
+    /// Build 40: the key/value source is the UNION of
+    /// localStorage and the backend map
+    /// (window.__iosrpgmSaveMap) — file slots live in the map
+    /// and the shim clears them from localStorage, so reading
+    /// localStorage alone would report empty slots even when
+    /// Continue is on. The map wins for a key it holds; the
+    /// `continue` bool already goes through the shimmed
+    /// StorageManager.exists, so it sees the map too.
     static let titleCheckScript = """
     (function () {
       try {
@@ -51,7 +60,9 @@ enum GameSaveDiagnostics {
           }
         } catch (e) { out.continueError = String(e); }
         try {
+          var map = (window.__iosrpgmSaveMapReady && window.__iosrpgmSaveMap) ? window.__iosrpgmSaveMap : {};
           var keys = Object.keys(window.localStorage);
+          for (var k2 in map) { if (keys.indexOf(k2) === -1) keys.push(k2); }
           for (var i = 0; i < keys.length; i++) {
             var k = keys[i];
             var m = /^RPG File(\\d+)(bak)?$/.exec(k);
@@ -62,8 +73,8 @@ enum GameSaveDiagnostics {
               if (n >= 1 && n <= 20) out.slotsInRange.push(n);
               else if (n > 20) out.slotsAbove.push(n);
             }
-            var v = window.localStorage.getItem(k);
-            if (v === null || v === '') { out.bad.push(k + ' (empty)'); continue; }
+            var v = (k in map) ? map[k] : window.localStorage.getItem(k);
+            if (v === null || v === undefined || v === '') { out.bad.push(k + ' (empty)'); continue; }
             try {
               var json = (typeof window.LZString !== 'undefined') ? LZString.decompressFromBase64(v) : null;
               if (json === null || json === '') { out.bad.push(k + ' (decompress-null)'); continue; }

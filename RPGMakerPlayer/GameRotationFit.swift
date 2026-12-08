@@ -2,6 +2,26 @@ import Foundation
 
 /// Rotation re-fit + picture-geometry probe (build 39).
 ///
+/// Build 40 changes (this file):
+/// - The picture hook now wraps Game_Screen.prototype, not the
+///   live $gameScreen instance: build 39's instance wrap died
+///   when DataManager.createGameObjects() replaced $gameScreen
+///   on New Game / Load, which is why the probe logged nothing
+///   in the 2026-12-08T08:11:42Z session. The prototype wrap
+///   survives recreation; guarded with __iosrpgmWrapped so a
+///   reload never double-wraps.
+/// - pictureScreenRects now also walks the scene display tree
+///   (depth ≤ 4) for Sprite_Pictures outside _pictureContainer;
+///   nested entries are marked 'nested' and report size only
+///   (their x/y are parent-relative, not game pixels).
+/// - geometryLine now reports the Fill state
+///   (fill=<applied factor> scaling=<fit|fill>), published by
+///   native — the proof of whether Fill zoom crops the CG.
+/// - cappedFillFactor caps the Fill cover factor at 5% beyond
+///   the fit factor: the uncapped 1.521 in landscape cropped
+///   ~34% of the game height (the CG cut at top, message window
+///   cut at bottom in Jose's photos).
+///
 /// Jose's two reports on 2026-12-07 ~23:08 PST (build 37 session
 /// 2026-12-08T07:03:22–07:06:28Z, log
 /// workspace/user/files/iOSRPGM-debug-d58e5822.log, photos +
@@ -100,6 +120,24 @@ import Foundation
 /// the log-and-call-through picture wrappers), never touches
 /// localStorage or saves, and never restores plugin statuses.
 enum GameRotationFit {
+    /// Cap a cover factor so Fill crops at most ~5% beyond
+    /// the fit factor (build 40). The uncapped cover factor
+    /// in landscape was 1.521 — zooming the 644x451 canvas to
+    /// 980x686 and cropping ~172 game px top and bottom, which
+    /// is the CG cut at the top and the message window cut at
+    /// the bottom in Jose's photos. At most 5% crop keeps the
+    /// full game area (pictures and popup text at the edges)
+    /// visible while still filling the screen. Never shrinks
+    /// (min 1) and never zooms more than 3x. Used by both
+    /// Fill call sites (didFinish measure and the rotation
+    /// re-fit) so they cannot drift apart.
+    static func cappedFillFactor(cw: Double, ch: Double, ww: Double, wh: Double) -> Double {
+        let cover = max(ww / cw, wh / ch)
+        let fit = min(ww / cw, wh / ch)
+        let capped = min(max(cover, 1), max(fit * 1.05, 1))
+        return min(capped, 3)
+    }
+
     /// The canvas measurement didFinish uses (PlayerView
     /// Coordinator.measureFillScale) and the rotation re-fit
     /// reuses: canvas rect vs window, as a JSON string. Shared
@@ -153,37 +191,82 @@ enum GameRotationFit {
       // the canvas rect itself; a picture centred at (0,0) is the
       // canvas's left/top half — exactly the shape in Jose's
       // photos, so this line settles which one it is.
+      //
+      // Build 40: the primary source is still _pictureContainer
+      // (standard MV Sprite_Pictures), but if it yields nothing
+      // the whole scene display tree is walked (depth ≤ 4, cap
+      // 12) for Sprite_Pictures — a plugin may hold them in a
+      // custom container. Nested entries are marked 'nested' and
+      // report only size + opacity, because their x/y are
+      // relative to a parent container, not game pixels — their
+      // screen rect cannot be claimed from the tree. The
+      // picture-show hook (prototype-wrapped, so it survives
+      // $gameScreen recreation) logs the authoritative show
+      // params for every picture either way.
       function pictureScreenRects() {
         try {
-          if (typeof window.$gameScreen === 'undefined' || !$gameScreen) return '';
-          if (typeof window.SceneManager === 'undefined' || !SceneManager._scene || !SceneManager._scene._spriteset ||
-              !SceneManager._scene._spriteset._pictureContainer) return '';
+          if (typeof window.SceneManager === 'undefined' || !SceneManager._scene) return '';
           var cr = canvasRect();
           if (!cr || !cr.width) return '';
           var gw = 0, gh = 0;
           try { if (typeof window.Graphics !== 'undefined') { gw = Graphics.width || 0; gh = Graphics.height || 0; } } catch (e) {}
           if (!gw || !gh) return '';
           var kx = cr.width / gw, ky = cr.height / gh;
-          var kids = SceneManager._scene._spriteset._pictureContainer.children || [];
-          var parts = [];
-          for (var i = 0; i < kids.length; i++) {
-            var sp = kids[i];
+          function spritePart(sp, nested) {
             try {
-              if (!sp || !sp.visible) continue;
+              if (!sp || !sp.visible) return null;
               var pic = (typeof sp.picture === 'function') ? sp.picture() : null;
-              if (!pic || !pic.name || !pic.name()) continue;
+              if (!pic || !pic.name || !pic.name()) return null;
               var w = sp.width || 0, h = sp.height || 0;
+              var id = (typeof sp._pictureId !== 'undefined' && sp._pictureId != null) ? sp._pictureId : '?';
+              var op = (typeof sp.opacity !== 'undefined' ? sp.opacity : '?');
+              if (nested) {
+                return 'pic#' + id + ' "' + String(pic.name()).slice(0, 24) + '" nested ' +
+                  Math.round(w) + 'x' + Math.round(h) + ' op=' + op;
+              }
               var ax = (sp.anchor && typeof sp.anchor.x === 'number') ? sp.anchor.x : 0;
               var ay = (sp.anchor && typeof sp.anchor.y === 'number') ? sp.anchor.y : 0;
               var gx = (sp.x || 0) - ax * w, gy = (sp.y || 0) - ay * h;
               var sx = cr.left + gx * kx, sy = cr.top + gy * ky;
               var sw = w * kx, sh = h * ky;
-              var id = (typeof sp._pictureId !== 'undefined' && sp._pictureId != null) ? sp._pictureId : '?';
-              parts.push('pic#' + id + ' "' + String(pic.name()).slice(0, 24) + '"' +
+              return 'pic#' + id + ' "' + String(pic.name()).slice(0, 24) + '"' +
                 ' game=[' + Math.round(gx) + ',' + Math.round(gy) + ' ' + Math.round(w) + 'x' + Math.round(h) + ']' +
                 ' screen=[' + Math.round(sx) + ',' + Math.round(sy) + ' ' + Math.round(sw) + 'x' + Math.round(sh) + ']' +
-                ' op=' + (typeof sp.opacity !== 'undefined' ? sp.opacity : '?'));
-            } catch (e) {}
+                ' op=' + op;
+            } catch (e) { return null; }
+          }
+          var parts = [];
+          var container = null;
+          try {
+            if (SceneManager._scene._spriteset) container = SceneManager._scene._spriteset._pictureContainer || null;
+          } catch (e) {}
+          if (container && container.children) {
+            var kids = container.children || [];
+            for (var i = 0; i < kids.length; i++) {
+              var p = spritePart(kids[i], false);
+              if (p) parts.push(p);
+            }
+          }
+          if (!parts.length) {
+            // Fallback: walk the scene tree for Sprite_Pictures
+            // a custom container may hold.
+            var seen = 0;
+            (function walk(node, depth) {
+              if (!node || depth > 4 || parts.length >= 12) return;
+              try {
+                var kids2 = node.children || [];
+                for (var j = 0; j < kids2.length; j++) {
+                  var sp2 = kids2[j];
+                  if (!sp2) continue;
+                  seen++;
+                  if (seen > 200) return;
+                  var p2 = spritePart(sp2, true);
+                  if (p2) parts.push(p2);
+                  walk(sp2, depth + 1);
+                  if (parts.length >= 12) return;
+                }
+              } catch (e) {}
+            })(SceneManager._scene, 0);
           }
           return parts.length ? ('pictures(' + parts.length + '): ' + parts.join(' | ')) : 'pictures: none visible';
         } catch (e) { return ''; }
@@ -211,8 +294,20 @@ enum GameRotationFit {
           var canvasPart = cr ? ('canvas rect=[' + Math.round(cr.left) + ',' + Math.round(cr.top) + ' ' +
             Math.round(cr.width) + 'x' + Math.round(cr.height) + '] style=' + (cr.styleW || '?') + ' x ' + (cr.styleH || '?'))
             : 'canvas=none';
+          // Build 40: the Fill state, published by native
+          // (window.__iosrpgmFillScale / __iosrpgmScaling) on
+          // every measure. This is what proves whether Fill
+          // zoom is cropping the CG/popups: a fill factor of
+          // 1.521 on a 644x451 canvas crops ~34% of the game
+          // height; the capped factor (≤1.05x fit) crops ≤5%.
+          var fillPart = '';
+          try {
+            var fs = (typeof window.__iosrpgmFillScale === 'number') ? window.__iosrpgmFillScale : 1;
+            var sc = (typeof window.__iosrpgmScaling === 'string') ? window.__iosrpgmScaling : '?';
+            fillPart = ' fill=' + round3(fs) + ' scaling=' + sc;
+          } catch (e) {}
           var line = tag + ' orient=' + orient + ' inner=' + iw + 'x' + ih + ' dpr=' + dpr + ' vvScale=' + vvs +
-            ' Graphics=' + gw + 'x' + gh + ' realScale=' + round3(rs) + ' stretch=' + stretch + ' ' + canvasPart;
+            ' Graphics=' + gw + 'x' + gh + ' realScale=' + round3(rs) + ' stretch=' + stretch + ' ' + canvasPart + fillPart;
           try {
             if (typeof window.SceneManager !== 'undefined' && SceneManager._scene && SceneManager._scene._spriteset &&
                 SceneManager._scene._spriteset._tilemap && SceneManager._scene._spriteset._tilemap.origin) {
@@ -284,35 +379,56 @@ enum GameRotationFit {
       // the canvas geometry around it. The wrapper logs, calls
       // through unchanged, and snapshots the geometry 300 ms
       // later, once the spriteset has created the sprite.
+      //
+      // Build 40: the hook wraps Game_Screen.prototype, not the
+      // live $gameScreen instance. Build 39 wrapped the
+      // instance — but DataManager.createGameObjects() creates a
+      // NEW $gameScreen on every New Game / Load, so the wrapper
+      // died exactly when gameplay started, and the probe logged
+      // nothing all session (zero 'picture show:' / 'cg
+      // geometry:' lines in the 2026-12-08T08:11:42Z log even
+      // though CGs were on screen for minutes). The prototype
+      // survives object recreation. Guarded with
+      // __iosrpgmWrapped on the prototype function itself, so a
+      // second install (reload) never double-wraps.
       var picHookInstalled = false;
       var picBootTries = 0;
       var picBootTimer = setInterval(function () {
         picBootTries++;
         try {
-          if (typeof window.$gameScreen !== 'undefined' && $gameScreen &&
-              typeof $gameScreen.showPicture === 'function' && !picHookInstalled) {
+          if (typeof window.Game_Screen === 'undefined' || !Game_Screen.prototype ||
+              typeof Game_Screen.prototype.showPicture !== 'function') {
+            if (picBootTries >= 300) clearInterval(picBootTimer);
+            return;
+          }
+          if (Game_Screen.prototype.showPicture.__iosrpgmWrapped) {
+            clearInterval(picBootTimer);
             picHookInstalled = true;
-            clearInterval(picBootTimer);
-            try { logRotate('rotate baseline'); } catch (e) {}
-            var origShow = $gameScreen.showPicture;
-            $gameScreen.showPicture = function (pictureId, name, origin, x, y, scaleX, scaleY, opacity, blendMode) {
-              try {
-                send('picture', 'show: id=' + pictureId + ' name="' + String(name).slice(0, 40) + '" origin=' + origin +
-                  ' x=' + x + ' y=' + y + ' scale=' + scaleX + 'x' + scaleY + ' opacity=' + opacity);
-              } catch (e) {}
-              var r = origShow.apply(this, arguments);
-              try { setTimeout(function () { logRotate('picture geometry'); }, 300); } catch (e) {}
-              return r;
+            return;
+          }
+          clearInterval(picBootTimer);
+          picHookInstalled = true;
+          try { logRotate('rotate baseline'); } catch (e) {}
+          var origShow = Game_Screen.prototype.showPicture;
+          function wrappedShow(pictureId, name, origin, x, y, scaleX, scaleY, opacity, blendMode) {
+            try {
+              send('picture', 'show: id=' + pictureId + ' name="' + String(name).slice(0, 40) + '" origin=' + origin +
+                ' x=' + x + ' y=' + y + ' scale=' + scaleX + 'x' + scaleY + ' opacity=' + opacity);
+            } catch (e) {}
+            var r = origShow.apply(this, arguments);
+            try { setTimeout(function () { logRotate('picture geometry'); }, 300); } catch (e) {}
+            return r;
+          }
+          wrappedShow.__iosrpgmWrapped = true;
+          Game_Screen.prototype.showPicture = wrappedShow;
+          var origErase = Game_Screen.prototype.erasePicture;
+          if (typeof origErase === 'function' && !origErase.__iosrpgmWrapped) {
+            var wrappedErase = function (pictureId) {
+              try { send('picture', 'erase: id=' + pictureId); } catch (e) {}
+              return origErase.apply(this, arguments);
             };
-            var origErase = $gameScreen.erasePicture;
-            if (typeof origErase === 'function') {
-              $gameScreen.erasePicture = function (pictureId) {
-                try { send('picture', 'erase: id=' + pictureId); } catch (e) {}
-                return origErase.apply(this, arguments);
-              };
-            }
-          } else if (picBootTries >= 300) {
-            clearInterval(picBootTimer);
+            wrappedErase.__iosrpgmWrapped = true;
+            Game_Screen.prototype.erasePicture = wrappedErase;
           }
         } catch (e) { clearInterval(picBootTimer); }
       }, 100);

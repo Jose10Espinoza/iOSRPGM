@@ -46,6 +46,16 @@ final class LocalGameServer {
     /// therefore saves) is stable across launches.
     private let preferredPorts: [UInt16] = [8123, 8124, 8125, 8126, 8127, 8128, 8129, 8130]
 
+    /// Save-map provider (build 40): returns the active
+    /// profile's file-slot values ("RPG FileN") as a JSON
+    /// object string plus the slot count, read fresh from
+    /// disk on every call. Served at GET /__iosrpgm_saves
+    /// for the file-backed save backend — the in-memory JS
+    /// map on the game page. Nil when no game is open or the
+    /// profile has no file slots (the endpoint then answers
+    /// 503 and the page falls back to localStorage).
+    var saveMapProvider: (() -> (json: String, count: Int)?)?
+
     init(root: URL) {
         self.root = root.standardizedFileURL
     }
@@ -274,6 +284,28 @@ final class LocalGameServer {
         if relative == "__iosrpgm_preload" {
             let body = Data("<!doctype html><html><head><title>preload</title></head><body></body></html>".utf8)
             let header = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            var data = Data(header.utf8)
+            data.append(body)
+            sendBytes(connection, data) { connection.cancel() }
+            return
+        }
+        // The save backend (build 40): the active profile's
+        // file-slot values ("RPG FileN") as JSON, for the
+        // in-memory save map on the game page. This is the
+        // only way a 43-save profile (~13 MB) reaches the
+        // game — localStorage caps at ~5 MB and the chunked
+        // write still failed at chunk 6/10. Read fresh from
+        // disk per request, so a save persisted mid-session
+        // is served on the next load. No log line here: the
+        // page logs 'backend map loaded N file slot(s)' once
+        // per load, which is the proof that matters.
+        if relative == "__iosrpgm_saves" {
+            guard let provided = saveMapProvider?(),
+                  let body = provided.json.data(using: .utf8) else {
+                sendSimple(connection, status: "503 Service Unavailable", body: "no save map")
+                return
+            }
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
             var data = Data(header.utf8)
             data.append(body)
             sendBytes(connection, data) { connection.cancel() }

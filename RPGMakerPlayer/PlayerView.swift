@@ -137,11 +137,14 @@ final class GamePlayer: ObservableObject {
     /// deduped and may be stale, so these live in memory).
     private var lastScene: String?
     private var lastBootStates: [String] = []
-    /// Build 39: the title-screen save check (GameSaveDiagnostics)
-    /// has run once this session. Set when Scene_Title is first
-    /// reached; the check itself runs 1 s later so the title
-    /// scene has settled.
-    private var titleSaveCheckDone = false
+    /// Build 39/40: when the title-screen save check
+    /// (GameSaveDiagnostics) last ran. Nil until the first
+    /// title entry; the check runs on every title entry but
+    /// at most once per 10 s (a reload reuses the player, so
+    /// a once-per-player flag would never re-run it — build
+    /// 39's bug). The check itself runs 1 s later so the
+    /// title scene has settled.
+    private var lastTitleSaveCheck: Date?
     /// Build 39: the pending rotation re-fit work item (see
     /// refitCanvasAfterRotation). Cancelled and replaced on
     /// every new geometry change, so a rotation fires one
@@ -283,6 +286,25 @@ final class GamePlayer: ObservableObject {
         // touches game logic or picture content.
         config.userContentController.addUserScript(WKUserScript(
             source: GameRotationFit.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        // Build 40: the file-backed save backend (GameSaveBackend)
+        // and the image-cache sweeper (GameImageCache). The
+        // backend fetches the profile's file slots from the
+        // server endpoint and shims StorageManager; the sweeper
+        // releases stale image reservations so Drill's never-
+        // released frame reservations cannot grow without bound.
+        // Both are guarded no-ops on failure — neither can break
+        // the game. They run after the rotation script (whose
+        // geometry line now also reports the Fill state).
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameSaveBackend.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameImageCache.script,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -441,6 +463,14 @@ final class GamePlayer: ObservableObject {
         // Serve the folder holding index.html (the game root —
         // computed above, before the web view, for the video map).
         let server = LocalGameServer(root: gameRoot)
+        // Build 40: the save-backend endpoint serves the active
+        // profile's file slots, read fresh from disk per
+        // request, so a save persisted mid-session is served on
+        // the next load. The closure captures the game/profile
+        // values (not self), so it cannot keep the player alive.
+        server.saveMapProvider = { [game, profile] in
+            GameSaveBackend.saveMapJSON(game: game, profile: profile)
+        }
         self.server = server
         logAudioInventory(root: gameRoot)
         logMoviesInventory(root: gameRoot)
@@ -452,6 +482,20 @@ final class GamePlayer: ObservableObject {
             guard let self, self.loadWindowOpen else { return }
             self.crashRecorder.record(file: file, message: message)
         }
+        // Build 40: the save backend's persist channel — the
+        // game saving a slot posts kind 'save' and native
+        // writes the profile file immediately (see
+        // SaveStore.persistSaveKey / removeSaveKey). Not gated
+        // on the load window: a save is a save, whenever it
+        // happens. The value is never logged.
+        consoleHandler.onSave = { [weak self] op, key, value in
+            guard let self else { return }
+            if op == "remove" {
+                SaveStore.removeSaveKey(game: self.game, profile: self.profile, key: key)
+            } else {
+                SaveStore.persistSaveKey(game: self.game, profile: self.profile, key: key, value: value)
+            }
+        }
         // Build 38: remember the last scene and boot-state lines
         // for the termination report (a dead process cannot be
         // asked what scene it was in).
@@ -460,18 +504,26 @@ final class GamePlayer: ObservableObject {
             self.lastScene = scene
             self.lastBootStates.append(line)
             if self.lastBootStates.count > 3 { self.lastBootStates.removeFirst() }
-            // Build 39: once the title screen is up, ask the
+            // Build 39/40: once the title screen is up, ask the
             // GAME what it sees — its own Continue state plus
             // the slot lists (GameSaveDiagnostics). The sync
-            // read-back already verified what localStorage holds;
+            // read-back already verified what the stores hold;
             // this is the game's verdict on it, and the line it
             // produces is what proves the Continue fix on the
-            // next log. Once per session, 1 s after the title
-            // scene is reached so it has settled.
-            if scene == "Scene_Title", !self.titleSaveCheckDone {
-                self.titleSaveCheckDone = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                    self?.checkSavesAtTitle()
+            // next log. Runs 1 s after the title scene is
+            // reached so it has settled, on EVERY title entry
+            // (debounced to at most once per 10 s) — build 39's
+            // once-per-player flag meant a reload reused the
+            // player and never re-ran the check, so the line
+            // never appeared after the first title.
+            if scene == "Scene_Title" {
+                let now = Date()
+                if self.lastTitleSaveCheck == nil
+                    || now.timeIntervalSince(self.lastTitleSaveCheck!) > 10 {
+                    self.lastTitleSaveCheck = now
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                        self?.checkSavesAtTitle()
+                    }
                 }
             }
         }
@@ -569,22 +621,30 @@ final class GamePlayer: ObservableObject {
         }
     }
 
-    /// Build 39: the title-screen save check (GameSaveDiagnostics).
-    /// Asks the game itself — `DataManager.isAnySavefileExists()`,
-    /// the slot lists, and a per-key decompress+parse with the
-    /// engine's LZString — and logs one line with its verdict.
-    /// Called once, 1 s after Scene_Title is first reached.
-    /// Read-only: it never writes localStorage or game state.
-    func checkSavesAtTitle() {
+    /// Build 39/40: the title-screen save check
+    /// (GameSaveDiagnostics). Asks the game itself —
+    /// `DataManager.isAnySavefileExists()`, the slot lists,
+    /// and a per-key decompress+parse with the engine's
+    /// LZString — and logs one line with its verdict. Called
+    /// 1 s after Scene_Title is reached (debounced), and at
+    /// player exit (tag " (exit)") so the verdict lands at
+    /// the end of the log where the 2000-line cap cannot
+    /// evict it — build 39's check ran once early in the
+    /// session and its line was gone by the time Jose sent
+    /// the log. Read-only: it never writes localStorage or
+    /// game state. The title check reads through the shim, so
+    /// it sees the backend map's slots as well as
+    /// localStorage's.
+    func checkSavesAtTitle(tag: String = "") {
         webView.evaluateJavaScript(GameSaveDiagnostics.titleCheckScript) { result, _ in
             guard let text = result as? String,
                   let data = text.data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                DebugLog.log("saves: title continue check failed (no result from the game page)")
+                DebugLog.log("saves: title continue check failed (no result from the game page)\(tag)")
                 return
             }
             if let error = json["error"] as? String {
-                DebugLog.log("saves: title continue check failed (\(error))")
+                DebugLog.log("saves: title continue check failed (\(error))\(tag)")
                 return
             }
             let cont = (json["continue"] as? Bool) ?? false
@@ -596,8 +656,54 @@ final class GamePlayer: ObservableObject {
                 line += " continueError=\(contError)"
             }
             if !bad.isEmpty { line += " bad=[\(bad.joined(separator: ", "))]" }
-            DebugLog.log(line)
+            DebugLog.log(line + tag)
         }
+    }
+
+    /// Build 40: the exit title verdict — the same check as
+    /// checkSavesAtTitle, run from onDisappear while the web
+    /// view is still alive, so the Continue verdict lands at
+    /// the END of the log (same pattern as logVideoSummary /
+    /// logHeapAtExit). Works from any scene: the script reads
+    /// the engine's own exists() check, not the title screen.
+    func logTitleVerdictAtExit() {
+        checkSavesAtTitle(tag: " (exit)")
+    }
+
+    /// Build 40: publish the Fill state to the page so the
+    /// geometry probe can report it (see
+    /// GameRotationFit.geometryLine): window.__iosrpgmFillScale
+    /// (the applied factor) and window.__iosrpgmScaling
+    /// ("fit"/"fill"). Called after every Fill measurement,
+    /// so the page always has the current state when a
+    /// picture shows or a rotation settles.
+    func publishFillState() {
+        let scale = fillScale
+        let scaling = AppSettings.shared.scaling.rawValue
+        webView.evaluateJavaScript(
+            "window.__iosrpgmFillScale = \(scale); window.__iosrpgmScaling = '\(scaling)';",
+            completionHandler: nil)
+    }
+
+    /// Build 40: apply a measured Fill factor. The cover
+    /// factor is capped at 5% beyond the fit factor (see
+    /// GameRotationFit.cappedFillFactor) — the uncapped 1.521
+    /// in landscape cropped ~34% of the game height, which is
+    /// the CG cut at the top and the message window cut at the
+    /// bottom in Jose's photos. Logs the applied factor when
+    /// Fill is the active scaling and it changed, so the next
+    /// log proves the crop is bounded. Fit is untouched
+    /// (the scaleEffect only applies fillScale when scaling == .fill —
+    /// the factor is measured and published either way, so the probe
+    /// can report it).
+    func applyMeasuredFillFactor(cw: Double, ch: Double, ww: Double, wh: Double) {
+        let cover = max(ww / cw, wh / ch)
+        let capped = GameRotationFit.cappedFillFactor(cw: cw, ch: ch, ww: ww, wh: wh)
+        if AppSettings.shared.scaling == .fill, abs(capped - fillScale) > 0.01 {
+            DebugLog.log("fill scale: cover=\(String(format: "%.3f", cover)) applied=\(String(format: "%.3f", capped)) (capped at 5% crop) scaling=fill")
+        }
+        fillScale = capped
+        publishFillState()
     }
 
     /// Build 39: re-fit the game canvas after a rotation (or any
@@ -633,11 +739,11 @@ final class GamePlayer: ObservableObject {
                       let cw = json["cw"], let ch = json["ch"],
                       let ww = json["ww"], let wh = json["wh"],
                       cw > 0, ch > 0, ww > 0, wh > 0 else { return }
-                let factor = max(ww / cw, wh / ch)
-                // Sanity: never shrink, never zoom more than 3x
-                // (same clamp as the didFinish measurement).
-                let clamped = min(max(factor, 1), 3)
-                Task { @MainActor in self.fillScale = clamped }
+                // Build 40: the capped factor (see
+                // applyMeasuredFillFactor), not the raw cover
+                // factor — the raw 1.521 in landscape cropped
+                // ~34% of the game height.
+                Task { @MainActor in self.applyMeasuredFillFactor(cw: cw, ch: ch, ww: ww, wh: wh) }
             }
         }
         refitWorkItem = work
@@ -775,6 +881,12 @@ final class GamePlayer: ObservableObject {
         loadError = nil
         isLoading = true
         preloadDone = false
+        // Build 40: a reload reuses this player — reset the
+        // title-check debounce so the reloaded title re-runs
+        // the check (build 39's once-per-player flag meant it
+        // never did, so the line never appeared after the
+        // first title).
+        lastTitleSaveCheck = nil
         DebugLog.log("reload tapped game=\"\(game.title)\"")
         // Build 38: the poll stops when the process dies — restart
         // it for the reloaded page (idempotent when already running).
@@ -956,10 +1068,11 @@ struct GameWebView: UIViewRepresentable {
                           let cw = json["cw"], let ch = json["ch"],
                           let ww = json["ww"], let wh = json["wh"],
                           cw > 0, ch > 0, ww > 0, wh > 0 else { return }
-                    let factor = max(ww / cw, wh / ch)
-                    // Sanity: never shrink, never zoom more than 3x.
-                    let clamped = min(max(factor, 1), 3)
-                    Task { @MainActor in self.player.fillScale = clamped }
+                    // Build 40: the capped factor, via
+                    // GamePlayer.applyMeasuredFillFactor — the
+                    // raw cover factor (1.521 in landscape)
+                    // cropped ~34% of the game height.
+                    Task { @MainActor in self.player.applyMeasuredFillFactor(cw: cw, ch: ch, ww: ww, wh: wh) }
                 }
             }
             measure()
@@ -1293,6 +1406,11 @@ struct PlayerView: View {
             // Build 38: same pattern for the heap — one final
             // reading at exit, while the web view is still alive.
             player.logHeapAtExit()
+            // Build 40: same pattern for the title verdict — the
+            // Continue state at exit, while the web view is still
+            // alive, so the line lands at the end of the log
+            // where the cap cannot evict it.
+            player.logTitleVerdictAtExit()
             if let started = sessionStartedAt {
                 AppSettings.addPlayTime(Date().timeIntervalSince(started), for: game.folderName)
                 sessionStartedAt = nil

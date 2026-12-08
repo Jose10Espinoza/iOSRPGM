@@ -152,6 +152,24 @@ enum SaveStore {
         return true
     }
 
+    /// True when a save key is a file-slot value owned by the
+    /// file-backed save backend (build 40): exactly "RPG File"
+    /// + digits. These are the big values (~300 KB each) and the
+    /// only ones that can overflow localStorage's ~5 MB quota —
+    /// they live in the in-memory JS map on the game page and
+    /// are persisted to profile files on every save. Everything
+    /// else stays in localStorage: config keys, globals ("RPG
+    /// Global", "RPG GlobalData") and Drill keys are small, and
+    /// Drill's global-save code reads localStorage DIRECTLY
+    /// (bypassing StorageManager), so moving them would break
+    /// Drill's reads. "RPG File5bak" is NOT a map key — its
+    /// reader is unknown, so it stays where it was.
+    static func isMapKey(_ key: String) -> Bool {
+        guard key.hasPrefix("RPG File") else { return false }
+        let rest = String(key.dropFirst("RPG File".count))
+        return !rest.isEmpty && rest.allSatisfy(\.isNumber)
+    }
+
     /// "RPGMV File1" → "File1", "RPG GlobalData" → "GlobalData",
     /// "RPGMV_file1" → "file1" (our old underscore export
     /// format), "drill_global" → "drill_global" (no prefix to
@@ -449,7 +467,19 @@ enum SaveStore {
     @discardableResult
     static func exportCurrent(game: GameInfo, profile: String, from webView: WKWebView) async -> Int {
         guard let all = await readLocalStorage(from: webView) else { return 0 }
-        let saves = all.filter { isSaveKey($0.key) }
+        var saves = all.filter { isSaveKey($0.key) }
+        // Build 40: file slots live in the backend map, not in
+        // localStorage — merge them in, map winning for its
+        // keys (a slot the game overwrote mid-session is newest
+        // in the map, not in localStorage). The preload page
+        // has no map, so this is '{}' there and a no-op.
+        if let mapText = try? await webView.evaluateJavaScript(
+            "window.__iosrpgmSaveMapExport ? window.__iosrpgmSaveMapExport() : '{}'"
+        ) as? String,
+        let data = mapText.data(using: .utf8),
+        let pairs = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
+            for (key, value) in pairs where isMapKey(key) { saves[key] = value }
+        }
         // Never write when there is nothing to write: an export of
         // 0 keys (e.g. a player that died before the game loaded)
         // must not create the profile folder, let alone touch the
@@ -532,9 +562,16 @@ enum SaveStore {
                 converted.append("\(file.key) (\(form))")
             }
         }
-        let ok = await writeLocalStorage(values, into: webView)
+        // Build 40: file slots go to the backend map (served by
+        // the server endpoint — no 5 MB quota), and only the
+        // small keys (globals, Drill, "bak") go to localStorage.
+        // A 43-save profile is ~13 MB; writing it all to
+        // localStorage failed at chunk 6/10 in build 39.
+        let mapKeys = values.keys.filter(isMapKey).sorted()
+        let lsValues = values.filter { !isMapKey($0.key) }
+        let ok = await writeLocalStorage(lsValues, into: webView)
         UserDefaults.standard.set(game.folderName, forKey: Key.lastLoadedGame)
-        DebugLog.log("saves: loaded profile \"\(profile)\" (\(values.count) key(s)) into localStorage for \"\(game.folderName)\" ok=\(ok)")
+        DebugLog.log("saves: loaded profile \"\(profile)\" (\(mapKeys.count) file slot(s) via backend map, \(lsValues.count) key(s) in localStorage) for \"\(game.folderName)\" ok=\(ok)")
         if !converted.isEmpty {
             DebugLog.log("saves: sync normalized \(converted.count) value(s) to the Base64 form the engine reads: \(converted.joined(separator: ", "))")
         }
@@ -544,8 +581,11 @@ enum SaveStore {
         // no saves. Actual keys and filenames are logged, never
         // display names: "File1" on screen is ambiguous between
         // "RPG File1" (read by the game) and "RPGMV File1"
-        // (read by nothing).
-        await logReadBack(expected: values, game: game, profile: profile, from: webView)
+        // (read by nothing). Map keys are verified against the
+        // endpoint's JSON, not localStorage — the game page
+        // fetches them from there, and the shim clears them
+        // from localStorage on load.
+        await logReadBack(expected: lsValues, mapKeys: mapKeys, game: game, profile: profile, from: webView)
     }
 
     /// Read localStorage back after the sync write and verify
@@ -555,9 +595,14 @@ enum SaveStore {
     /// Logs one summary line with the slot lists as they
     /// actually are in localStorage (1-20 vs above-20) — that
     /// is what decides whether the title screen's Continue is
-    /// enabled.
+    /// enabled. Map keys (build 40) are verified against the
+    /// server endpoint's JSON instead: the game page fetches
+    /// them from there, and the shim clears them from
+    /// localStorage on load — so localStorage is the wrong
+    /// place to look for them. The slot lists merge both
+    /// stores, because Continue reads through the shim.
     @MainActor
-    private static func logReadBack(expected: [String: String], game: GameInfo, profile: String, from webView: WKWebView) async {
+    private static func logReadBack(expected: [String: String], mapKeys: [String], game: GameInfo, profile: String, from webView: WKWebView) async {
         guard let actual = await readLocalStorage(from: webView) else {
             DebugLog.log("saves: readback profile \"\(profile)\": could not read localStorage back")
             return
@@ -594,14 +639,83 @@ enum SaveStore {
             guard isSaveKey(key), let n = slotNumber(of: key) else { continue }
             if n >= 1 && n <= 20 { slotsInRange.append(n) } else if n > 20 { slotsAbove.append(n) }
         }
+        // Build 40: the map's slots (verified against the
+        // endpoint below) count for the slot lists too — the
+        // title screen's Continue reads through the shim, so a
+        // slot that is only in the map still enables it.
+        var mapServed: [String] = []
+        var mapMissing: [String] = []
+        if !mapKeys.isEmpty {
+            if let (json, _) = GameSaveBackend.saveMapJSON(game: game, profile: profile),
+               let data = json.data(using: .utf8),
+               let served = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
+                for key in mapKeys.sorted() {
+                    if served[key] != nil { mapServed.append(key) } else { mapMissing.append(key) }
+                }
+            } else {
+                mapMissing = mapKeys.sorted()
+            }
+            for key in mapServed {
+                if let n = slotNumber(of: key) {
+                    if n >= 1 && n <= 20 { slotsInRange.append(n) } else if n > 20 { slotsAbove.append(n) }
+                }
+            }
+        }
         slotsInRange.sort()
         slotsAbove.sort()
-        var line = "saves: readback profile \"\(profile)\": \(present)/\(expected.count) key(s) present, slots 1-20=\(slotsInRange), above-20=\(slotsAbove)"
+        // The old read-back line logged "X/Y key(s) present"
+        // against the localStorage write alone; now the two
+        // stores are named separately (the total is the same
+        // shape as before: localStorage present + map served).
+        var line = "saves: readback profile \"\(profile)\": \(present)/\(expected.count) localStorage key(s) present, \(mapServed.count)/\(mapKeys.count) file slot(s) in backend map, slots 1-20=\(slotsInRange), above-20=\(slotsAbove)"
         if !missing.isEmpty { line += ", missing=[\(missing.joined(separator: ", "))]" }
         if !empty.isEmpty { line += ", empty=[\(empty.joined(separator: ", "))]" }
         if !bad.isEmpty { line += ", bad=[\(bad.joined(separator: ", "))]" }
         if !mzZip.isEmpty { line += ", mz-zip (not LZString-verified)=[\(mzZip.joined(separator: ", "))]" }
+        if !mapMissing.isEmpty { line += ", map missing=[\(mapMissing.joined(separator: ", "))]" }
         DebugLog.log(line)
+    }
+
+    // MARK: - Backend persist (build 40)
+
+    /// Write one file-slot value to the profile, called from
+    /// the save-backend shim (via RPGConsoleHandler.onSave)
+    /// whenever the game saves a slot. Atomic: the file is
+    /// either the new save or the old one, never a half-write.
+    /// Runs on a background queue (the handler is on the main
+    /// thread and must never block on disk I/O). Only keys
+    /// and byte counts are logged — never the value itself.
+    /// Non-map keys are ignored: they live in localStorage
+    /// and are exported on exit as before.
+    static func persistSaveKey(game: GameInfo, profile: String, key: String, value: String) {
+        guard isMapKey(key) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let dir = profileDir(for: game, profile: profile)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            } catch {
+                DebugLog.log("saves: persist failed for key \"\(key)\": couldn't create profile folder (\(error.localizedDescription))")
+                return
+            }
+            let url = dir.appendingPathComponent(fileName(for: key))
+            do {
+                try value.write(to: url, atomically: true, encoding: .utf8)
+                DebugLog.log("saves: persisted key \"\(key)\" (\(value.utf8.count) bytes) to profile \"\(profile)\"")
+            } catch {
+                DebugLog.log("saves: persist failed for key \"\(key)\": \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Delete one file-slot value from the profile, called
+    /// from the save-backend shim when the game deletes a slot.
+    static func removeSaveKey(game: GameInfo, profile: String, key: String) {
+        guard isMapKey(key) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let url = profileDir(for: game, profile: profile).appendingPathComponent(fileName(for: key))
+            try? FileManager.default.removeItem(at: url)
+            DebugLog.log("saves: removed key \"\(key)\" from profile \"\(profile)\"")
+        }
     }
 
     // MARK: - Backup / Import / Share
