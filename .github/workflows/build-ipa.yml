@@ -34,6 +34,15 @@ jobs:
           echo "Found: $PROJ"
           echo "PROJECT_PATH=$PROJ" >> "$GITHUB_ENV"
 
+      - name: Stamp build number
+        run: |
+          SWIFT=$(find . -maxdepth 4 -name "AppBuildInfo.swift" | head -1)
+          if [ -z "$SWIFT" ]; then echo "ERROR: AppBuildInfo.swift not found"; exit 1; fi
+          NUM=$(grep -o 'buildNumber = [0-9]*' "$SWIFT" | grep -o '[0-9]*')
+          if [ -z "$NUM" ]; then echo "ERROR: buildNumber not found in $SWIFT"; exit 1; fi
+          echo "Stamped build number: $NUM (from $SWIFT)"
+          echo "BUILD_NUMBER=$NUM" >> "$GITHUB_ENV"
+
       - name: Build app (unsigned)
         run: |
           xcodebuild -project "$PROJECT_PATH" \
@@ -41,6 +50,7 @@ jobs:
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""

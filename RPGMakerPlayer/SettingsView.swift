@@ -27,6 +27,7 @@ struct SettingsView: View {
                 gameplaySection
                 importBackupSection
                 aboutSection
+                buildSection
             }
             .searchable(text: $searchText, prompt: "Search settings")
             .navigationTitle("Settings")
@@ -138,13 +139,28 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section("About") {
             LabeledContent("App", value: "iOSRPGM")
-            LabeledContent("Version", value: "Build 29")
+            LabeledContent("Version", value: AppBuildInfo.displayedBuildLabel)
             LabeledContent("Platform", value: "iPhone")
             Button(role: .destructive) {
                 showResetConfirm = true
             } label: {
                 Label("Reset to Defaults", systemImage: "arrow.uturn.backward")
             }
+        }
+    }
+
+    // MARK: - Build
+
+    /// The build installed on this phone, as the very last row of
+    /// Settings. Display-only — Jose checks this number to confirm
+    /// which build he is testing. The number comes from the bundle
+    /// (stamped at build time from AppBuildInfo), falling back to
+    /// the AppBuildInfo constant when the bundle is unstamped.
+    private var buildSection: some View {
+        Section {
+            LabeledContent("Build", value: "\(AppBuildInfo.displayedBuildNumber)")
+        } footer: {
+            Text("The build installed on this phone. Check this number to confirm which build you are testing.")
         }
     }
 }
