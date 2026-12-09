@@ -112,6 +112,12 @@ enum GameConsole {
             if (typeof window.__iosrpgmLogDrillState === 'function') window.__iosrpgmLogDrillState('crashdiag');
           }
         } catch (e) {}
+        // Build 56: a "Failed to load" that reaches window.onerror
+        // (and never passes postErrorMessage) still gets diagnosed.
+        try {
+          var fm2 = String(ev.message || '').match(/Failed to load:\\s*(.+)$/);
+          if (fm2 && fm2[1] && typeof window.__iosrpgmDiagnoseFailedImage === 'function') window.__iosrpgmDiagnoseFailedImage(fm2[1]);
+        } catch (e) {}
       });
       window.addEventListener('unhandledrejection', function (ev) {
         var reason = ev.reason;
@@ -169,6 +175,14 @@ enum GameConsole {
                   }
                 }
                 if (stackText && typeof window.__iosrpgmFetchCrashLines === 'function') window.__iosrpgmFetchCrashLines(stackText);
+                // Build 56: a "Failed to load" printed via
+                // console.error (YEP's driver's only trace) also
+                // gets diagnosed — the isReady wrap is the primary
+                // trigger, this is the backstop.
+                try {
+                  var fm3 = joined.match(/Failed to load:\\s*(.+)/);
+                  if (fm3 && fm3[1] && typeof window.__iosrpgmDiagnoseFailedImage === 'function') window.__iosrpgmDiagnoseFailedImage(fm3[1]);
+                } catch (e3) {}
               } catch (e2) {}
             }
           } catch (e) {}

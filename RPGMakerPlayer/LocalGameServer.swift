@@ -123,6 +123,17 @@ final class LocalGameServer {
     /// requested a hundred times logs once.
     private var servedImagePaths: Set<String> = []
 
+    /// Build 56: the per-path verdict of the image sniff
+    /// (below) — a file that is not a decodable image gets the
+    /// placeholder PNG on every serve, and the sniff runs once
+    /// per image per server lifetime, not once per request.
+    /// The verdict is what the log line names.
+    private enum ImageSniff: Equatable {
+        case valid
+        case invalid(String) // reason, for the log line
+    }
+    private var imageSniffResults: [String: ImageSniff] = []
+
     /// Build 38: every image response served this server session
     /// (repeats counted — a tileset requested a hundred times is
     /// a hundred serves into the web process). The termination
@@ -456,6 +467,46 @@ final class LocalGameServer {
                 DebugLog.log("http 200 \"\(relative)\"")
             }
         }
+        // Build 56: a file that is not a decodable image must
+        // never reach the engine as one. Jose's 2026-12-08 17:30
+        // PST test died on `img/Special__actionSeq/7-22情人酒店接吻前戏
+        // (13).png` — YEP's ImageManager.isReady throws for any
+        // bitmap whose decode failed, and one failed bitmap
+        // vetoes the whole scene (the map never starts). The
+        // server served that file with HTTP 200 and zero 404s,
+        // so the failure was in the bytes, not the routing. On
+        // the first serve of each distinct PNG/JPEG path, sniff
+        // the first and last bytes: a PNG must start with the
+        // 8-byte signature and end with the 12-byte IEND chunk
+        // (a missing IEND = truncated); a JPEG must start with
+        // SOI (FF D8) and end with EOI (FF D9). A file that
+        // fails the sniff — encrypted bytes the decrypter missed
+        // (RPGMV header), a truncated body, or plain garbage —
+        // is served a valid 1x1 transparent PNG instead, and the
+        // substitution is logged loudly once per path, never
+        // silently (the JS diagnosis names the same file, so the
+        // log holds both halves). Files on disk are never
+        // touched. A valid image is served exactly as before.
+        // GIF/WebP are not sniffed — the JS isReady wrap is the
+        // primary fix for those; this layer covers the PNG/JPEG
+        // paths the engine actually uses for pictures and
+        // action sequences.
+        if ext == "png" || ext == "jpg" || ext == "jpeg" {
+            let verdict: ImageSniff
+            if let cached = imageSniffResults[relative] {
+                verdict = cached
+            } else {
+                verdict = sniffImage(at: fileURL)
+                imageSniffResults[relative] = verdict
+                if case .invalid(let reason) = verdict {
+                    DebugLog.log("serving placeholder PNG for undecodable image \"\(relative)\" (\(reason))")
+                }
+            }
+            if case .invalid = verdict {
+                serveData(Self.placeholderPNG, contentType: "image/png", method: method, headers: headerLines(lines), on: connection)
+                return
+            }
+        }
         // Served database files, first occurrence only (build
         // 36): the same idea for data/*.json, so the next log
         // proves DataManager.loadDatabase ran and each file
@@ -573,6 +624,54 @@ final class LocalGameServer {
 
     /// Serve a small in-memory body (build 46: rewritten HTML)
     /// with the same Range/Content-Length behaviour as
+    /// A 1x1 transparent PNG (70 bytes), served in place of a
+    /// file that is not a decodable image (build 56). It decodes
+    /// anywhere a PNG decodes, so the engine's bitmap loads
+    /// cleanly and the scene starts; the substitution is logged
+    /// loudly at the call site, never silently.
+    private static let placeholderPNG: Data = {
+        Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!
+    }()
+
+    /// Sniff the first and last bytes of a PNG/JPEG file and say
+    /// whether it can decode (build 56). A file the decrypter
+    /// missed still starts with the 16-byte "RPGMV" header; a
+    /// truncated PNG has the signature but no IEND chunk; a
+    /// truncated JPEG has SOI but no EOI marker. An unreadable
+    /// file is reported valid — the plain serveFile path below
+    /// handles it (404/empty), and the sniff must never hide a
+    /// serving failure behind a placeholder.
+    private func sniffImage(at fileURL: URL) -> ImageSniff {
+        guard let data = try? Data(contentsOf: fileURL) else { return .valid }
+        let ext = fileURL.pathExtension.lowercased()
+        if ext == "png" {
+            if data.count < 8 { return .invalid("only \(data.count) bytes") }
+            let pngSig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            if !data.prefix(8).elementsEqual(pngSig) {
+                if data.count >= 5 && data[0] == 0x52 && data[1] == 0x50 && data[2] == 0x47 && data[3] == 0x4D && data[4] == 0x56 {
+                    return .invalid("RPGMV header — never decrypted")
+                }
+                return .invalid("bad PNG signature (head \(data.prefix(8).map { String(format: "%02x", $0) }.joined()))")
+            }
+            let iend: [UInt8] = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]
+            if data.count < 12 || !data.suffix(12).elementsEqual(iend) {
+                return .invalid("truncated — no IEND chunk (\(data.count) bytes)")
+            }
+            return .valid
+        }
+        if ext == "jpg" || ext == "jpeg" {
+            if data.count < 2 { return .invalid("only \(data.count) bytes") }
+            if !(data[0] == 0xFF && data[1] == 0xD8) {
+                return .invalid("bad JPEG SOI marker")
+            }
+            if !(data[data.count - 2] == 0xFF && data[data.count - 1] == 0xD9) {
+                return .invalid("truncated — no EOI marker (\(data.count) bytes)")
+            }
+            return .valid
+        }
+        return .valid
+    }
+
     /// serveFile. The body is sent in one sendBytes — HTML
     /// files are kilobytes, so no streaming is needed. Range
     /// requests on HTML are essentially never made, but the

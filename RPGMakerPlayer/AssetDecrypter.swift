@@ -38,6 +38,26 @@ enum AssetDecrypter {
         /// a failed write.
         var skipped: Int { encryptedFound - decryptedImages - decryptedAudio }
         var decrypted: Int { decryptedImages + decryptedAudio }
+        /// Build 56: encrypted image files whose decrypted bytes
+        /// FAILED the PNG signature check — the decrypter skipped
+        /// them silently (counted in `skipped`), so the next log
+        /// never named them. A skipped file stays encrypted on
+        /// disk, so the engine 404s on its plain name — or, if the
+        /// flags were cleared for other files, loads encrypted
+        /// bytes that fail to decode. The importer logs these
+        /// names so a bad decrypt is visible at import time
+        /// instead of surfacing as a runtime "Failed to load".
+        /// Paths are relative to the game root; capped at 50.
+        var invalidSignatureFiles: [String] = []
+    }
+
+    /// Why one file was not decrypted (build 56): the
+    /// invalid-signature case used to be invisible, counted in
+    /// `skipped` with no name attached.
+    private enum DecryptOutcome {
+        case decrypted
+        case skipped
+        case invalidSignature
     }
 
     /// Decrypts every encrypted asset under `gameRoot` (recursively)
@@ -69,11 +89,25 @@ enum AssetDecrypter {
 
         var decryptedImages = 0
         var decryptedAudio = 0
+        var invalidSignatureFiles: [String] = []
         for file in targets {
             guard let plainExtension = plainExtension(for: file) else { continue }
             let isImage = plainExtension == "png"
-            if decryptFile(file, key: key, plainExtension: plainExtension) {
+            switch decryptFile(file, key: key, plainExtension: plainExtension) {
+            case .decrypted:
                 if isImage { decryptedImages += 1 } else { decryptedAudio += 1 }
+            case .invalidSignature:
+                // Build 56: name the file instead of silently
+                // counting it in `skipped`. Cap the list at 50
+                // so a wholesale bad decrypt can't flood memory.
+                if invalidSignatureFiles.count < 50 {
+                    let rel = file.path.hasPrefix(gameRoot.path + "/")
+                        ? String(file.path.dropFirst(gameRoot.path.count + 1))
+                        : file.lastPathComponent
+                    invalidSignatureFiles.append(rel)
+                }
+            case .skipped:
+                break
             }
         }
         let total = decryptedImages + decryptedAudio
@@ -82,7 +116,8 @@ enum AssetDecrypter {
         }
         return DecryptReport(
             keyFound: true, encryptedFound: targets.count,
-            decryptedImages: decryptedImages, decryptedAudio: decryptedAudio
+            decryptedImages: decryptedImages, decryptedAudio: decryptedAudio,
+            invalidSignatureFiles: invalidSignatureFiles
         )
     }
 
@@ -150,15 +185,18 @@ enum AssetDecrypter {
     // MARK: - Decryption
 
     /// Decrypts one file in place: writes the plain file next to it
-    /// and deletes the encrypted original. Returns true only if the
-    /// plain file was written. A file whose first bytes don't start
-    /// with "RPGMV" is left alone (already plain, or not actually
-    /// encrypted). For PNGs, the decrypted bytes must start with
-    /// the PNG signature before the original is replaced.
-    private static func decryptFile(_ url: URL, key: [UInt8], plainExtension: String) -> Bool {
-        guard let data = try? Data(contentsOf: url), data.count > 32 else { return false }
+    /// and deletes the encrypted original. Returns .decrypted only
+    /// if the plain file was written. A file whose first bytes
+    /// don't start with "RPGMV" is left alone (already plain, or
+    /// not actually encrypted). For PNGs, the decrypted bytes must
+    /// start with the PNG signature before the original is
+    /// replaced — a failure there is .invalidSignature (build 56),
+    /// so the caller can name the file instead of silently
+    /// counting it in `skipped`.
+    private static func decryptFile(_ url: URL, key: [UInt8], plainExtension: String) -> DecryptOutcome {
+        guard let data = try? Data(contentsOf: url), data.count > 32 else { return .skipped }
         // Header is 16 bytes, starting with ASCII "RPGMV".
-        guard data.prefix(5) == Data("RPGMV".utf8) else { return false }
+        guard data.prefix(5) == Data("RPGMV".utf8) else { return .skipped }
 
         var plain = Data(capacity: data.count - 16)
         // Bytes 16..<32 are the real file's first 16 bytes, XORed
@@ -170,20 +208,20 @@ enum AssetDecrypter {
 
         if plainExtension == "png" {
             let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-            guard plain.prefix(8).elementsEqual(pngSignature) else { return false }
+            guard plain.prefix(8).elementsEqual(pngSignature) else { return .invalidSignature }
         }
 
         let destination = url.deletingPathExtension().appendingPathExtension(plainExtension)
         do {
             try plain.write(to: destination, options: [.atomic])
         } catch {
-            return false
+            return .skipped
         }
         // Plain file is safely on disk; the encrypted original can go.
         // If deleting it fails, the plain file still wins (the engine
         // is told to load plain files — see updateSystemJsonFlags).
         try? FileManager.default.removeItem(at: url)
-        return true
+        return .decrypted
     }
 
     // MARK: - System.json flags

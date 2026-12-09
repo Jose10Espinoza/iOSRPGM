@@ -237,6 +237,17 @@ enum GameImporter {
             + " encrypted=\(report.encryptedFound) decrypted=\(report.decrypted)"
             + " (images=\(report.decryptedImages) audio=\(report.decryptedAudio)) skipped=\(report.skipped)"
         )
+        // Build 56: a file whose decrypted bytes failed the PNG
+        // signature check used to be counted in `skipped` with no
+        // name — name the first 10 here so the import log says
+        // which files stayed encrypted instead of surfacing as a
+        // runtime "Failed to load".
+        if !report.invalidSignatureFiles.isEmpty {
+            let shown = report.invalidSignatureFiles.prefix(10).joined(separator: ", ")
+            let more = report.invalidSignatureFiles.count > 10
+                ? " (+\(report.invalidSignatureFiles.count - 10) more)" : ""
+            DebugLog.log("decrypt game=\"\(gameRoot.lastPathComponent)\" invalid PNG signature after decrypt: \(shown)\(more)")
+        }
     }
 
     /// Check the finished game folder for the files the engine

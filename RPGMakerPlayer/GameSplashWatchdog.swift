@@ -72,6 +72,27 @@ import Foundation
 /// 'Scene_Splash' and the log stayed silent. Both names are now
 /// watched identically.
 ///
+/// Build 56 — frameCount resolution. The watchdog froze at
+/// frameCount=11266883 in BOTH the build 51 session and Jose's
+/// 2026-12-08 17:30 PST test — the identical value across
+/// sessions is correct, not stale reporting. MV's
+/// Game_System.onBeforeSave records `this._framesOnSave =
+/// Graphics.frameCount`, and onAfterLoad restores it
+/// (`Graphics.frameCount = this._framesOnSave`, via
+/// SceneManager.setFrameCount) — so the value is the save's
+/// total playtime in frames (~52 h at 60 fps), not frames
+/// since boot. Graphics.frameCount++ happens in
+/// Graphics.render, which SceneManager.renderScene only calls
+/// when the current scene has started, so a scene stuck at
+/// the isReady gate leaves frameCount frozen at the save's
+/// value. The frozen detection (fc unchanged for 10 s) is
+/// still valid; the absolute value is a save-restored
+/// playtime counter. The frozen line now also reports the
+/// delta since the scene was entered, so the two numbers
+/// can't be confused again. (MZ: SceneManager.
+/// updateFrameCount does Graphics.frameCount++ from
+/// updateMain, same save-restore pattern.)
+///
 /// The boot diagnostics (GameBootDiagnostics.swift) log the same
 /// stuck state every 10 s (frameCount delta, focus, started,
 /// readiness gate, splash counters, font states), so the next
@@ -170,8 +191,15 @@ enum GameSplashWatchdog {
             if (fc >= 0 && fc === lastFrames && now - sceneEntryMs >= 10000 &&
                 now - frozenLoggedMs >= 10000 && pageVisible()) {
               frozenLoggedMs = now;
+              // Build 56: frameCount is a save-restored playtime
+              // counter, not frames since boot (Game_System.
+              // onAfterLoad restores _framesOnSave) — so the
+              // absolute value can be huge and identical across
+              // sessions. The delta since scene entry is the
+              // number that proves the loop is dead (0 here).
+              var framesInSceneFrozen = (sceneEntryFrames >= 0) ? (fc - sceneEntryFrames) : -1;
               send('splash watchdog: main loop frozen at frameCount=' + fc +
-                ' (scene=' + scene + ' hasFocus=' + hasFocus() + ' started=' + sceneStarted() + ') — cannot force-advance from JS');
+                ' (+' + framesInSceneFrozen + ' since scene entry) (scene=' + scene + ' hasFocus=' + hasFocus() + ' started=' + sceneStarted() + ') — cannot force-advance from JS');
               return;
             }
             lastFrames = fc;

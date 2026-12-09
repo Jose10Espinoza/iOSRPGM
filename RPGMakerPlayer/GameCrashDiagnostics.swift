@@ -219,11 +219,21 @@ import Foundation
 /// message + the lines, and the next build targets the exact
 /// read. The second error (YEP_X_CoreUpdatesOpt:7901, 18 s
 /// after the first, main loop frozen at frameCount=11266883)
-/// is most likely the same broken state throwing again — the
-/// loop never stopped because catchException never ran, so
-/// SceneManager.stop() never ran. The on-error fetch (generic
-/// frame parser) and the FILES addition capture lines
-/// 7890-7950 on the next run to confirm.
+/// was called here "most likely the same broken state
+/// throwing again" — CORRECTION (build 56, proven by Jose's
+/// 2026-12-08 17:30 PST test, log iOSRPGM-debug-5a80a63c.log +
+/// errors file iOSRPGM-errors-32eef700.log): YEP:7901 is
+/// ImageManager.isReady throwing `Error: Failed to load:
+/// img/Special__actionSeq/7-22情人酒店接吻前戏 (13).png` for a
+/// FAILED BITMAP — the crashdiag lines give the exact code
+/// (YEP L7897-7908 iterates the cache and throws when any
+/// bitmap isError()). So the build 51 second error was most
+/// likely also an image-load failure, not the MOG broken
+/// state re-throwing. The MOG crash and the image failure are
+/// two separate failures that happen to share the YEP driver
+/// as their last frame. The on-error fetch (generic frame
+/// parser) and the FILES addition capture lines 7890-7950 on
+/// the next run to confirm.
 ///
 /// Build 54 — the MOG line-163 read, proven on device (Jose's
 /// 2026-12-08 16:43 PST test, log iOSRPGM-debug-c54bf6fd.log +
@@ -844,6 +854,13 @@ enum GameCrashDiagnostics {
       }
       function postErrorMessage(name, msg, stack) {
         try {
+          // A "Failed to load" that reaches postErrorMessage gets
+          // diagnosed even when the dedupe below swallows the
+          // re-post — the diagnosis has its own per-URL dedupe.
+          try {
+            var fm = String(msg).match(/Failed to load:\\s*(.+)$/);
+            if (fm && fm[1]) diagnoseFailedImage(fm[1]);
+          } catch (e2) {}
           var key = name + ': ' + msg;
           if (errorPostedRecently(key)) return false;
           noteErrorPosted(key);
@@ -859,7 +876,7 @@ enum GameCrashDiagnostics {
         } catch (e) {}
         return false;
       }
-      var rewrapCounts = { catchException: 0, onError: 0, printError: 0 };
+      var rewrapCounts = { catchException: 0, onError: 0, printError: 0, isReady: 0 };
       function logRewrap(fnName, slot) {
         try {
           rewrapCounts[slot] = (rewrapCounts[slot] || 0) + 1;
@@ -979,8 +996,258 @@ enum GameCrashDiagnostics {
               logRewrap('Graphics.printError', 'printError');
             }
           }
+          if (wrapImageManagerIsReady()) {
+            if (!isReadyWrapState) {
+              isReadyWrapState = true;
+              send('crash wrap installed: ImageManager.isReady (one error bitmap no longer vetoes the scene — it is logged, diagnosed, removed from the cache, and the scene starts)');
+            } else {
+              logRewrap('ImageManager.isReady', 'isReady');
+            }
+          }
         } catch (e) {}
       }, 500);
+
+      // ---------- failed-image diagnosis + ImageManager.isReady resilience (build 56) ----------
+      // What the device log proves (Jose's 2026-12-08 17:30 PST test,
+      // log iOSRPGM-debug-5a80a63c.log + errors file
+      // iOSRPGM-errors-32eef700.log): the MOG guard worked (no
+      // TypeError; the guard backfilled _infoText on a later
+      // Spriteset_Map), and the game then died on a NEW failure at
+      // 01:30:07.070Z — `Error: Failed to load:
+      // img/Special__actionSeq/7-22情人酒店接吻前戏 (13).png`,
+      // thrown by YEP_X_CoreUpdatesOpt.js:7901 during
+      // Scene_Map.isReady, so the map never started and the loop
+      // froze (watchdog 01:30:17, frameCount=11266883). The
+      // crashdiag lines give YEP's exact code (L7897-7908): it
+      // iterates the cache and `throw new Error('Failed to load:
+      // ' + bitmap.url)` when any bitmap isError(). One failed
+      // bitmap therefore vetoes the whole scene: SceneManager.
+      // updateScene calls isReady every frame while the scene
+      // hasn't started, it throws every frame, and
+      // Graphics.render never runs (it only runs for a started
+      // scene) — so the map is a frozen black screen, not a red
+      // error screen. Why THAT image failed is UNPROVEN: there
+      // are ZERO http 404 lines, so the server served it, and
+      // the decrypter verifies the PNG signature after decrypt
+      // (AssetDecrypter.decryptFile) — a bad decrypt would have
+      // been skipped at import, not served. Candidates, in
+      // order: (a) truncated file (valid signature, body cut
+      // off), (b) a PNG feature the decoder rejects, (c) a
+      // transient/memory decode failure (3,400+ cached images,
+      // 4.28B nominal pixels). The diagnosis below names it on
+      // the next run instead of guessing: it re-fetches the
+      // file the server served and reports the HTTP status, the
+      // byte length, the first 16 bytes as hex, and the verdict
+      // — PNG signature? RPGMV header (never decrypted)? IHDR
+      // dimensions + color type when it is a PNG? IEND present
+      // (a missing IEND = truncated)? The fix does not wait for
+      // that verdict: the isReady wrap (installed outermost by
+      // the 500 ms watchdog above, so it lands on top of YEP's
+      // override however late YEP loads) catches the throw,
+      // logs + diagnoses every error-state bitmap in the cache,
+      // removes them from the cache, and returns true so the
+      // scene can start — the failed image draws nothing, and
+      // the log names it loudly. This does NOT disable YEP's
+      // isReady: YEP's version never returns false (it only
+      // throws on error, else true), so returning true on a
+      // caught throw changes nothing about the loading-wait
+      // behaviour — it only stops one error bitmap from
+      // vetoing the scene. A genuinely missing file is still
+      // reported (its diagnosis says the fetch failed), not
+      // silently hidden. The server half (LocalGameServer,
+      // build 56) serves a valid 1x1 transparent PNG for a
+      // file that is not a decodable image, so a re-fetch
+      // after the cache removal succeeds instead of erroring
+      // again.
+      var imgDiagDone = {};
+      var imgDiagCount = 0;
+      var imgSkipLogged = {};
+      var IMG_DIAG_MAX = 5;
+      var isReadyWrapState = false;
+      function imgHex(bytes, n) {
+        try {
+          var out = [];
+          var lim = Math.min(n, bytes.length);
+          for (var i = 0; i < lim; i++) {
+            var h = bytes[i].toString(16);
+            out.push(h.length < 2 ? '0' + h : h);
+          }
+          return out.join('');
+        } catch (e) { return ''; }
+      }
+      function imgU32BE(bytes, off) {
+        try {
+          return ((bytes[off] << 24) >>> 0) + (bytes[off + 1] << 16) + (bytes[off + 2] << 8) + bytes[off + 3];
+        } catch (e) { return -1; }
+      }
+      function diagnoseFailedImage(url) {
+        try {
+          if (!url || imgDiagDone[url] || imgDiagCount >= IMG_DIAG_MAX) return;
+          imgDiagDone[url] = true;
+          imgDiagCount++;
+          fetch(url).then(function (resp) {
+            var status = resp ? resp.status : '?';
+            if (!resp || !resp.ok) {
+              sendKind('crashdiag', 'crash img: ' + url + ' fetch failed (HTTP ' + status + ') — file missing on the server after all');
+              return;
+            }
+            var clen = -1;
+            try {
+              var cl = (resp.headers && resp.headers.get) ? resp.headers.get('Content-Length') : null;
+              if (cl) clen = parseInt(cl, 10);
+            } catch (e) {}
+            var p = null;
+            try { if (resp.arrayBuffer) p = resp.arrayBuffer(); } catch (e) {}
+            if (!p || !p.then) {
+              sendKind('crashdiag', 'crash img: ' + url + ' served HTTP ' + status + ' (body could not be read as bytes in this runtime)');
+              return;
+            }
+            p.then(function (buf) {
+              try {
+                var bytes = new Uint8Array(buf);
+                var total = bytes.length;
+                var head = imgHex(bytes, Math.min(16, total));
+                var verdict = '';
+                var extra = '';
+                var isPng = total >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
+                  bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A;
+                var isRpgmv = total >= 5 && bytes[0] === 0x52 && bytes[1] === 0x50 && bytes[2] === 0x47 && bytes[3] === 0x4D && bytes[4] === 0x56;
+                if (total === 0) {
+                  verdict = 'empty (0 bytes)';
+                } else if (isRpgmv) {
+                  verdict = 'NOT DECRYPTED — RPGMV header still present (the decrypt step missed this file)';
+                } else if (isPng) {
+                  var w = imgU32BE(bytes, 16), h = imgU32BE(bytes, 20);
+                  var depth = (total > 24) ? bytes[24] : -1, ctype = (total > 25) ? bytes[25] : -1;
+                  var iend = false;
+                  if (total >= 12) {
+                    iend = bytes[total - 12] === 0 && bytes[total - 11] === 0 && bytes[total - 10] === 0 && bytes[total - 9] === 0 &&
+                      bytes[total - 8] === 0x49 && bytes[total - 7] === 0x45 && bytes[total - 6] === 0x4E && bytes[total - 5] === 0x44 &&
+                      bytes[total - 4] === 0xAE && bytes[total - 3] === 0x42 && bytes[total - 2] === 0x60 && bytes[total - 1] === 0x82;
+                  }
+                  verdict = 'valid PNG ' + w + 'x' + h + ' depth=' + depth + ' color=' + ctype + (iend ? '' : ' TRUNCATED (no IEND chunk)');
+                  if (!iend) extra = ' — the file was cut off; the decode failed on the missing tail, not the header';
+                } else if (total >= 2 && bytes[0] === 0xFF && bytes[1] === 0xD8) {
+                  var eoi = total >= 2 && bytes[total - 2] === 0xFF && bytes[total - 1] === 0xD9;
+                  verdict = 'JPEG' + (eoi ? '' : ' TRUNCATED (no EOI marker)');
+                } else {
+                  verdict = 'not a PNG (first bytes do not match any known image header)';
+                }
+                sendKind('crashdiag', 'crash img: ' + url + ' served HTTP ' + status + ' bytes=' + total +
+                  ((clen >= 0 && clen !== total) ? ' (Content-Length ' + clen + ' — short transfer)' : '') +
+                  ' head=' + head + ' verdict=' + verdict + extra);
+              } catch (e2) {}
+            }).catch(function (err) {
+              sendKind('crashdiag', 'crash img: ' + url + ' served HTTP ' + status + ' but the body could not be read (' + (err && err.message ? err.message : String(err)) + ')');
+            });
+          }).catch(function (err) {
+            sendKind('crashdiag', 'crash img: ' + url + ' fetch threw (' + (err && err.message ? err.message : String(err)) + ')');
+          });
+        } catch (e) {}
+      }
+      // Every error-state bitmap in the cache, across the cache
+      // shapes the engine can have — and remove each one, so the
+      // next isReady call does not throw for it again. Returns
+      // the removed URLs. Never throws.
+      function removeErrorBitmaps() {
+        var removed = [];
+        try {
+          var IM = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          if (!IM) return removed;
+          var isErr = function (b) { try { return b && typeof b.isError === 'function' && b.isError(); } catch (e) { return false; } };
+          var urlOf = function (b) { try { return (b && b.url) ? String(b.url) : '(no url)'; } catch (e) { return '(no url)'; } };
+          // YEP shape (device-proven, YEP L7899):
+          // ImageManager.cache._inner[key].item
+          try {
+            var inner = IM.cache && IM.cache._inner;
+            if (inner) {
+              for (var k in inner) {
+                try {
+                  var ent = inner[k];
+                  var bmp = (ent && ent.item) ? ent.item : ent;
+                  if (isErr(bmp)) { removed.push(urlOf(bmp)); try { delete inner[k]; } catch (e2) {} }
+                } catch (e2) {}
+              }
+              if (removed.length) return removed;
+            }
+          } catch (e) {}
+          // Stock MV: ImageManager._imageCache._items[key].bitmap
+          try {
+            var items = IM._imageCache && IM._imageCache._items;
+            if (items) {
+              for (var k2 in items) {
+                try {
+                  var b2 = items[k2] && items[k2].bitmap;
+                  if (isErr(b2)) { removed.push(urlOf(b2)); try { delete items[k2]; } catch (e3) {} }
+                } catch (e3) {}
+              }
+              if (removed.length) return removed;
+            }
+          } catch (e) {}
+          // MZ: ImageManager._cache is a Map (url -> bitmap).
+          try {
+            var mc = IM._cache;
+            if (mc && typeof mc.forEach === 'function' && typeof mc.delete === 'function') {
+              var dead = [];
+              mc.forEach(function (b3, key3) { if (isErr(b3)) dead.push([key3, b3]); });
+              for (var di = 0; di < dead.length; di++) {
+                removed.push(urlOf(dead[di][1]) || String(dead[di][0]));
+                try { mc.delete(dead[di][0]); } catch (e4) {}
+              }
+            }
+          } catch (e) {}
+        } catch (e) {}
+        return removed;
+      }
+      function wrapImageManagerIsReady() {
+        try {
+          if (typeof window.ImageManager === 'undefined' || !ImageManager ||
+              typeof ImageManager.isReady !== 'function') return false;
+          if (ImageManager.isReady.__iosrpgmImgGuarded) return false;
+          var origIsReady = ImageManager.isReady;
+          var wrappedIsReady = function () {
+            try {
+              return origIsReady.apply(this, arguments);
+            } catch (e) {
+              var msg = (e && e.message) ? String(e.message) : String(e);
+              var m = msg.match(/Failed to load:\\s*(.+)$/);
+              var removed = [];
+              try { removed = removeErrorBitmaps(); } catch (e2) {}
+              var urls = removed.slice();
+              if (m && m[1] && urls.indexOf(m[1]) < 0) urls.push(m[1]);
+              for (var i = 0; i < urls.length; i++) {
+                var u = urls[i];
+                if (!imgSkipLogged[u]) {
+                  imgSkipLogged[u] = true;
+                  if (removed.indexOf(u) >= 0) {
+                    sendKind('crashdiag', 'crash img skip: error bitmap removed from the cache so the scene can start: ' + u +
+                      (urls.length > 1 ? ' (' + urls.length + ' error bitmaps this throw)' : ''));
+                  } else {
+                    // The throw named a URL that is not in the
+                    // cache (any more) — log it as named, not
+                    // removed; the diagnosis below still runs.
+                    sendKind('crashdiag', 'crash img skip: ImageManager.isReady threw for ' + u + ' but no error bitmap was in the cache — diagnosed, scene allowed to start');
+                  }
+                }
+                try { diagnoseFailedImage(u); } catch (e2) {}
+              }
+              if (!urls.length) {
+                sendKind('crashdiag', 'crash img skip: ImageManager.isReady threw but no error bitmap was found in the cache (throw was: ' + msg.slice(0, 120) + ')');
+              }
+              return true;
+            }
+          };
+          wrappedIsReady.__iosrpgmImgGuarded = true;
+          ImageManager.isReady = wrappedIsReady;
+          return true;
+        } catch (e) { return false; }
+      }
+      // Exposed for GameInput's window 'error' listener + the
+      // console.error backstop, so a "Failed to load" that
+      // reaches those paths (and never passes postErrorMessage)
+      // still gets diagnosed. No-op when the crash script has
+      // not run yet.
+      try { window.__iosrpgmDiagnoseFailedImage = diagnoseFailedImage; } catch (e) {}
 
       // ---------- Drill _drill_EMS guard + setupPage wrapper (build 51, revised brief) ----------
       // Root cause (Claude, from the plugin source): line 210 does
