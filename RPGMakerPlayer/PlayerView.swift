@@ -1021,7 +1021,13 @@ final class GamePlayer: ObservableObject {
             }
             if GameMemoryDiagnostics.shouldLog(reading, lastLogged: self.lastLoggedHeapReading) {
                 self.lastLoggedHeapReading = reading
+                // Build 63: the heap line ALSO rides the errors
+                // ring (100 lines, never evicted by the image
+                // flood), so the memory diagnostic survives even
+                // when the main log is full of http 200 lines.
+                // Same pattern as the choice-fade lines.
                 DebugLog.log(GameMemoryDiagnostics.line(for: reading))
+                DebugLog.logError(GameMemoryDiagnostics.line(for: reading))
             }
         }
     }
@@ -1046,6 +1052,14 @@ final class GamePlayer: ObservableObject {
             uniqueImageCount: server.uniqueImageCount
         )
         for line in lines { DebugLog.log(line) }
+        // Build 63: the termination block ALSO rides the errors
+        // ring — it is the single most valuable block when the
+        // process dies, and the main log may have evicted it
+        // behind the image flood by the time Jose sends the log.
+        // The last-heap line carries the reading's own
+        // timestamp (see GameMemoryDiagnostics), so a stale
+        // reading is distinguishable from a frozen cache.
+        for line in lines { DebugLog.logError(line) }
     }
 
     /// One-line summary of what is actually on disk for the two

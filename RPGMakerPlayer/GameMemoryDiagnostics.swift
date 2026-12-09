@@ -32,6 +32,18 @@ import Foundation
 /// object, no change to the choice fallback, the plugin scanner,
 /// or the video observer. The heap poll only READS. The
 /// termination screen text is unchanged.
+///
+/// Build 63: the store that kills the process is the MV cache +
+/// Pixi GPU textures, so the heap script merges the JS
+/// `__iosrpgmPixiStores()` reading into the same heap line:
+/// Pixi `_managedTextures` count + TOTAL texture pixels (sum of
+/// width*height across the managed textures) + GC count/maxIdle
+/// + total textures destroyed by the sweeper's destroy-on-evict,
+/// alongside the MV cache stats. The termination report's
+/// last-heap line also carries the reading's own timestamp, so a
+/// stale reading is distinguishable from a frozen cache (the
+/// kill-time heap reading was identical to the digit to one from
+/// ~6.7 minutes earlier).
 enum GameMemoryDiagnostics {
     /// Poll cadence: every 10 s while the player is open.
     static let pollInterval: TimeInterval = 10
@@ -116,6 +128,23 @@ enum GameMemoryDiagnostics {
             }
           } catch (e) {}
         }
+        // Build 63: the real live stores — Pixi managed-texture
+        // count + GC count/maxIdle + total textures destroyed
+        // by the sweeper (see GameImageCache). Read-only merge;
+        // keys are omitted when the sweeper is not installed
+        // or the renderer has no textureGC yet.
+        try {
+          if (typeof window.__iosrpgmPixiStores === 'function') {
+            var ps = JSON.parse(window.__iosrpgmPixiStores());
+            if (ps) {
+              if (typeof ps.managed === 'number') out.managed = ps.managed;
+              if (typeof ps.texPx === 'number') out.texPx = ps.texPx;
+              if (typeof ps.gcCount === 'number') out.gcCount = ps.gcCount;
+              if (typeof ps.gcMaxIdle === 'number') out.gcMaxIdle = ps.gcMaxIdle;
+              if (typeof ps.texDestroyed === 'number') out.texDestroyed = ps.texDestroyed;
+            }
+          }
+        } catch (e) {}
         return JSON.stringify(out);
       } catch (e) { return JSON.stringify({ error: String(e) }); }
     })();
@@ -132,6 +161,15 @@ enum GameMemoryDiagnostics {
         let imageCache: Int?
         let cachePixels: Int?
         let cacheReserved: Int?
+        // Build 63: the real live stores (Pixi managed-texture
+        // count + total texture pixels + GC count/maxIdle +
+        // textures destroyed by the sweeper). Nil when the
+        // sweeper/renderer is not up yet.
+        let managedTextures: Int?
+        let texturePixels: Int?
+        let gcCount: Int?
+        let gcMaxIdle: Int?
+        let texturesDestroyed: Int?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -154,6 +192,9 @@ enum GameMemoryDiagnostics {
             usedMB: mb("used"), totalMB: mb("total"), limitMB: mb("limit"),
             images: count("images"), imageCache: count("imageCache"),
             cachePixels: count("cachePixels"), cacheReserved: count("cacheReserved"),
+            managedTextures: count("managed"), texturePixels: count("texPx"),
+            gcCount: count("gcCount"), gcMaxIdle: count("gcMaxIdle"),
+            texturesDestroyed: count("texDestroyed"),
             at: date
         )
     }
@@ -168,6 +209,17 @@ enum GameMemoryDiagnostics {
     /// frame's worth of change).
     static func shouldLog(_ reading: Reading, lastLogged: Reading?) -> Bool {
         guard let last = lastLogged else { return true }
+        // Build 63: the live stores are logged on their own
+        // movement, in either branch — managed textures moving
+        // by 10+, GC maxIdle changing, textures destroyed moving
+        // by 10+, or total texture pixels moving by 10M+ (about
+        // 7 full-screen frames) is worth a line even when the
+        // heap itself barely moved.
+        let managedDelta = abs((reading.managedTextures ?? 0) - (last.managedTextures ?? 0))
+        let destroyedDelta = abs((reading.texturesDestroyed ?? 0) - (last.texturesDestroyed ?? 0))
+        let texPxDelta = abs((reading.texturePixels ?? 0) - (last.texturePixels ?? 0))
+        let gcIdleChanged = reading.gcMaxIdle != last.gcMaxIdle
+        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || gcIdleChanged { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -183,16 +235,44 @@ enum GameMemoryDiagnostics {
 
     /// The human-readable fragment for a reading, shared by the
     /// poll line, the exit line, and the termination block.
+    /// Build 63 appends the live stores (Pixi managed-texture
+    /// count + total texture pixels + GC count/maxIdle +
+    /// textures destroyed) when present, in BOTH branches.
     static func describe(_ reading: Reading) -> String {
+        let stores = storesFragment(reading)
         if let used = reading.usedMB, let total = reading.totalMB, let limit = reading.limitMB {
-            return "used=\(formatMB(used))MB total=\(formatMB(total))MB limit=\(formatMB(limit))MB"
+            return "used=\(formatMB(used))MB total=\(formatMB(total))MB limit=\(formatMB(limit))MB" + stores
         }
         var parts: [String] = []
         if let images = reading.images { parts.append("document.images=\(images)") }
         if let cache = reading.imageCache { parts.append("imageCache=\(cache)") }
         if let pixels = reading.cachePixels { parts.append("cacheNominalPx=\(pixels)") }
         if let reserved = reading.cacheReserved { parts.append("cacheReserved=\(reserved)") }
-        return parts.isEmpty ? "no heap data" : parts.joined(separator: " ") + " (performance.memory unavailable)"
+        let base = parts.isEmpty ? "no heap data" : parts.joined(separator: " ") + " (performance.memory unavailable)"
+        return base + stores
+    }
+
+    /// The live-stores fragment, appended (leading space) when
+    /// at least one store is present, empty otherwise.
+    private static func storesFragment(_ reading: Reading) -> String {
+        var parts: [String] = []
+        if let managed = reading.managedTextures { parts.append("pixiManaged=\(managed)") }
+        if let texPx = reading.texturePixels { parts.append("texPx=\(texPx)") }
+        if let gcCount = reading.gcCount { parts.append("gcCount=\(gcCount)") }
+        if let gcMaxIdle = reading.gcMaxIdle { parts.append("gcMaxIdle=\(gcMaxIdle)") }
+        if let destroyed = reading.texturesDestroyed { parts.append("texDestroyed=\(destroyed)") }
+        return parts.isEmpty ? "" : " " + parts.joined(separator: " ")
+    }
+
+    /// ISO-8601 timestamp for a reading's date (build 63: the
+    /// termination report's last-heap line carries the reading's
+    /// own timestamp, so a stale reading is distinguishable
+    /// from a frozen cache — the kill-time heap reading was
+    /// identical to the digit to one from ~6.7 minutes earlier).
+    private static func isoTimestamp(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
     }
 
     /// The one line a poll writes when the reading is worth
@@ -218,7 +298,7 @@ enum GameMemoryDiagnostics {
         var lines: [String] = []
         lines.append("memory termination report: uptime=\(uptimeSeconds)s since player opened")
         if let reading = lastReading, let age = lastReadingAgeSeconds {
-            lines.append("memory termination report: last heap \(describe(reading)) (taken \(age)s before the kill)")
+            lines.append("memory termination report: last heap \(describe(reading)) (taken \(age)s before the kill, reading at \(isoTimestamp(reading.at)))")
         } else {
             lines.append("memory termination report: no heap reading yet (game had not loaded when the process died)")
         }
