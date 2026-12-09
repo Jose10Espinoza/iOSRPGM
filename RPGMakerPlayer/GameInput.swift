@@ -449,10 +449,16 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         // image-serve flood. Pixel lines do NOT count as
         // errors and never become the first-error line — the
         // ring is their carrier, not their verdict.
+        // Build 60: the choice watcher install line ('choice
+        // install:' — one line per boot) rides the ring too,
+        // so a future log proves whether the watcher was
+        // installed even when the debug log is capped or
+        // evicted. It also does NOT count as an error.
         let isPixelLine = kind == "choice" && text.hasPrefix("choice pixels:")
-        if kind == "error" || kind == "console.error" || kind == "crashdiag" || isPixelLine {
+        let isInstallLine = kind == "choice" && text.hasPrefix("choice install:")
+        if kind == "error" || kind == "console.error" || kind == "crashdiag" || isPixelLine || isInstallLine {
             DebugLog.logError(logLine)
-            if kind != "crashdiag" && !isPixelLine {
+            if kind != "crashdiag" && !isPixelLine && !isInstallLine {
                 errorCount += 1
                 if firstErrorLine == nil { firstErrorLine = logLine }
             }

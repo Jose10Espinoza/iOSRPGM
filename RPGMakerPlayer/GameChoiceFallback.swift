@@ -305,6 +305,75 @@ import Foundation
 ///   because the standard watch (and its per-frame opacity
 ///   assert) stops after 3 s while a per-frame opacity hook
 ///   would keep zeroing it.
+///
+/// Build 60 — the watcher itself never fired (read from Jose's
+/// 2026-12-08 build 59 log, iOSRPGM-debug-7e7c8757.log +
+/// iOSRPGM-errors-41c35940.log, and a game-file study of the
+/// two invisible choices):
+/// - The two invisible choices are standard ShowChoices (event
+///   code 102) rendered by the Drill button group, style 1, in
+///   CommonEvents 199 and 194 — identical in mechanism to the
+///   choices that DID log before (same plugin, same style,
+///   same scene). The game data does not distinguish invisible
+///   from logged choices: not a game bug, not a plugin-order
+///   problem. The buttons are correctly configured and the
+///   choice is live (blind taps advance the game) — yet
+///   nothing draws. A rendering failure, not a logic failure.
+/// - Why there is NO evidence: the debug log hit the
+///   150-message JS cap ("js log cap reached (150) — further
+///   JS messages dropped") BEFORE either choice opened, so
+///   every JS diagnostic after that was dropped. And the
+///   errors ring has NO 'choice pixels:' line even though
+///   build 59's bypass is correct (written before the cap,
+///   dedupe cannot drop a first occurrence) — so the pixel
+///   check NEVER RAN, i.e. the watcher never detected the
+///   choice opening. The watcher detects a choice ONLY by
+///   wrapping Window_ChoiceList.prototype.start, so a missed
+///   install, a replaced wrapper, or a timing gap silences
+///   all evidence and the fallback with it. That is the
+///   single point of failure this build removes:
+///   (a) A ~100 ms poll watches for the choice window
+///   becoming open/active directly (current scene's message
+///   window _choiceWindow, window-layer scan as fallback)
+///   and triggers onChoiceStart on the closed→open
+///   transition. The start() wrapper stays as the fast path;
+///   onChoiceStart is idempotent per choice (the `evaluating`
+///   guard), so a poll trigger after the wrapper's is a
+///   no-op. The poll ONLY starts evaluations, never ends
+///   them — it deliberately does not call onChoiceEnd on the
+///   open→closed edge, because a per-frame hook that
+///   deactivates the window mid-choice would read as
+///   "closed" and kill the in-flight evaluation and
+///   fallback. Ending is left to the close wrapper,
+///   Game_Message.clear, and evaluate()'s own still-open
+///   check, which finish when the window closes. A trigger
+///   requires real options, and the poll does not latch
+///   while the list is still empty, so a late list cannot
+///   be missed. The per-choice identity is
+///   $gameMessage._choices (setChoices assigns it once per
+///   choice, clear() assigns a fresh [] when the choice
+///   ends, refresh() never touches it — verified in the
+///   game's rpg_objects.js), NOT the window _list: the
+///   fallback's own win.refresh() rebuilds _list, so _list
+///   identity re-triggers onChoiceStart for the SAME
+///   still-open choice once its evaluation finishes
+///   (give-up) and undoes the fallback via its restore
+///   block. The handled key is forgotten only when
+///   _choices goes empty (the choice is really over), so a
+///   mid-choice flicker — which leaves _choices intact —
+///   cannot re-trigger, while a re-run of the same event
+///   (same _choices array) still counts as a new choice.
+///   (b) The shim install line now rides the errors ring
+///   (native: kind 'choice' lines starting 'choice
+///   install:' are written before the cap, and do not count
+///   as errors), so a future log proves whether the watcher
+///   was installed even when the debug log is capped.
+/// - The fallback itself is already driven from the JS pixel
+///   verdict (pixelCheck calls fallbackToStandardWindow
+///   directly, no native round-trip); it never ran only
+///   because the watcher never started the evaluation. Once
+///   the watcher fires, the pixel check decides and the
+///   fallback must actually run on NOTHING DRAWN.
 enum GameChoiceFallback {
     /// Injected at document start, after the input bridge. It waits
     /// for the choice-window class to exist before installing, so it
@@ -392,6 +461,37 @@ enum GameChoiceFallback {
           }
         } catch (e) {}
         var evaluating = false;
+        // Poll shared state (build 60): whether the poll has
+        // seen the choice window open, and the _list of the
+        // choice currently being evaluated (recorded by
+        // onChoiceStart, whichever path started it). Declared
+        // here, next to `evaluating`, so both the wrapper path
+        // and the poll read the same state.
+        var pollWasOpen = false;
+        // Per-choice identity (build 60): the _list identity
+        // does NOT work — the fallback's own win.refresh()
+        // rebuilds _list (a NEW array), so after the first
+        // evaluation finishes (give-up) the poll sees a "new"
+        // list for the SAME still-open choice, re-triggers
+        // onChoiceStart, and its restore block undoes the
+        // fallback. $gameMessage._choices is the game's own
+        // choice list and is the stable key: setChoices assigns
+        // it once per choice, clear() assigns a fresh [] when
+        // the choice ends, and refresh() never touches it
+        // (verified in the game's rpg_objects.js). A mid-choice
+        // flicker leaves _choices intact, so it does not reset
+        // the key; only an empty _choices (the choice is really
+        // over) does, which also lets a re-run of the same
+        // event — same _choices array — count as a new choice.
+        // Falls back to the window _list when the game message
+        // object is not reachable.
+        var pollHandledChoices = null;
+        function pollChoiceKey(cw) {
+          try {
+            if (window.$gameMessage && $gameMessage._choices) return $gameMessage._choices;
+          } catch (e) {}
+          try { return cw ? (cw._list || null) : null; } catch (e) { return null; }
+        }
         // The window the standard watcher is currently watching
         // (build 53): the update wrapper re-asserts its opacity
         // every frame. Set by watchStandard, cleared by its
@@ -679,6 +779,12 @@ enum GameChoiceFallback {
           } catch (e) {}
           if (evaluating) return;
           evaluating = true;
+          // Build 60: record the key of the choice being
+          // evaluated, whichever path started it (wrapper or
+          // poll). The poll compares against this, so it cannot
+          // re-trigger onChoiceStart for the same still-open
+          // choice once this evaluation finishes (give-up).
+          try { pollHandledChoices = pollChoiceKey(win); } catch (e) {}
           var texts = choiceTexts(win);
           var style = -1, sx = 0, sy = 0, folder = '', defImg = '', seq = '';
           try { style = drillCurStyle(); } catch (e) {}
@@ -1541,7 +1647,115 @@ enum GameChoiceFallback {
             };
           }
         } catch (e) {}
-        send('choice fallback: Drill choice watchdog installed');
+        // Build 60 — poll safety net for the choice watcher. The
+        // start() wrapper above is the fast path, but the build
+        // 59 session proved a choice can open without
+        // onChoiceStart ever firing (no 'choice pixels:' line in
+        // the errors ring even though the ring bypass is
+        // correct), which silences ALL evidence and the fallback
+        // with it. So poll every ~100 ms for the choice window
+        // becoming open/active directly and trigger onChoiceStart
+        // on the closed→open transition. onChoiceStart is
+        // idempotent per choice (the `evaluating` guard returns
+        // early while a choice is being watched), so a poll
+        // trigger landing after the wrapper's trigger is a no-op.
+        // The poll ONLY starts evaluations, never ends them: it
+        // deliberately does NOT call onChoiceEnd on the
+        // open→closed edge, because a per-frame hook that
+        // deactivates the window mid-choice (the build 59 P3
+        // hostile hook sets active=false every tick) would read
+        // as "closed" and kill the in-flight evaluation and
+        // fallback. Ending is left to the existing paths — the
+        // close wrapper, Game_Message.clear, and evaluate()'s
+        // own still-open check, which finish when the window
+        // closes — and onChoiceStart restores a stale fallback
+        // flag at the next choice. The window is found through
+        // the current scene's message window (MV creates the
+        // choice window as the message window's _choiceWindow),
+        // with a window-layer scan as fallback. A trigger
+        // requires real options (choiceTexts non-empty) so an
+        // open window with no choices cannot start a spurious
+        // evaluation, and the poll does not latch while the
+        // list is still empty, so a late list cannot be missed.
+        // (pollWasOpen / pollHandledChoices are declared next
+        // to `evaluating` above, so the wrapper path and the
+        // poll share them.)
+        function findChoiceWindow() {
+          try {
+            var scene = window.SceneManager && SceneManager._scene;
+            if (!scene) return null;
+            var mw = scene._messageWindow;
+            if (mw && mw._choiceWindow) return mw._choiceWindow;
+            var wl = scene._windowLayer;
+            if (wl && wl.children) {
+              for (var i = 0; i < wl.children.length; i++) {
+                var c = wl.children[i];
+                if (c && window.Window_ChoiceList && c instanceof Window_ChoiceList) return c;
+              }
+            }
+          } catch (e) {}
+          return null;
+        }
+        function choiceWindowIsOpen(win) {
+          try {
+            if (!win) return false;
+            if (typeof win.isOpenAndActive === 'function') return !!win.isOpenAndActive();
+            if (typeof win.isOpen === 'function') return !!win.isOpen() && !!win.active;
+            return !!win.active && win.openness >= 255;
+          } catch (e) { return false; }
+        }
+        setInterval(function () {
+          try {
+            var cw = findChoiceWindow();
+            var open = choiceWindowIsOpen(cw);
+            // The game says the choice is over: _choices is
+            // empty (or gone). Forget the handled key so a
+            // re-run of the same event — which reuses the same
+            // _choices array — counts as a new choice. A
+            // mid-choice flicker leaves _choices intact, so it
+            // does NOT reset here.
+            var choicesLive = false;
+            try { choicesLive = !!(window.$gameMessage && $gameMessage._choices && $gameMessage._choices.length > 0); } catch (e) {}
+            if (!choicesLive) pollHandledChoices = null;
+            if (open) {
+              // No options yet: do not latch — retry next tick.
+              // (start() builds the list before opening, so an
+              // empty list here is only a transient; latching
+              // would miss the choice entirely.)
+              var hasOptions = false;
+              try { hasOptions = choiceTexts(cw).length > 0; } catch (e) {}
+              // The handled key is the per-choice identity
+              // ($gameMessage._choices, falling back to the
+              // window _list): the SAME still-open choice has
+              // the same key even after the fallback's refresh
+              // and even after its evaluation finished, so it
+              // cannot re-trigger; a NEW choice has a different
+              // key. No evaluation running: if one is, the
+              // wrapper already started it for this choice and
+              // the poll has nothing to add — and calling
+              // onChoiceStart now would run its restore block
+              // and undo an in-flight fallback (the build 34
+              // case 4 shape: fallback fired, poll ticks, flag
+              // flipped back).
+              var key = pollChoiceKey(cw);
+              if (hasOptions && !evaluating && key !== pollHandledChoices) {
+                pollHandledChoices = key;
+                try { onChoiceStart(cw); } catch (e) {}
+              }
+              try { if (hasOptions) pollWasOpen = true; } catch (e) {}
+            } else if (pollWasOpen) {
+              pollWasOpen = false;
+            }
+          } catch (e) {}
+        }, 100);
+        // Build 60: the install line rides the errors ring
+        // (native: kind 'choice' lines starting 'choice
+        // install:' are written to iOSRPGM-errors.log before
+        // the 150-message cap), so a future log proves whether
+        // the watcher was installed even when the debug log is
+        // capped or evicted. The 'watchdog installed' substring
+        // is kept so the existing harness assertions still match.
+        send('choice install: Drill choice watchdog installed (poll active)');
       }
     })();
     """
