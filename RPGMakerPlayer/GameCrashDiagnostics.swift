@@ -224,6 +224,49 @@ import Foundation
 /// SceneManager.stop() never ran. The on-error fetch (generic
 /// frame parser) and the FILES addition capture lines
 /// 7890-7950 on the next run to confirm.
+///
+/// Build 54 — the MOG line-163 read, proven on device (Jose's
+/// 2026-12-08 16:43 PST test, log iOSRPGM-debug-c54bf6fd.log +
+/// errors file iOSRPGM-errors-aa309f77.log): the crash recurred
+/// on build 52, but the build 52 diagnostics captured it
+/// exactly — `TypeError: undefined is not an object
+/// (evaluating 'this._infoText[i]')` at
+/// MOG_AnimatedText.js:163:55 (via :154:61,
+/// Drill_MouseTriggerPicture.js:459:29, YEP driver :7930:20),
+/// and the ring holds the MOG lines L136-171. Line 163 reads
+/// `this._infoText[i]`; `this._infoText` is undefined on the
+/// Spriteset_Base whose update ran refreshInfoText.
+/// `this._infoText` is created by `createInfoTextField()`,
+/// which MOG's initialize wrapper (L142-146) calls — so on
+/// this spriteset the wrapper never ran or never set the
+/// field. Same bug class as Drill's `_drill_EMS` (init-only
+/// field missing), but on a Spriteset field, so the §6B
+/// Game_Event backfill does NOT cover it. Note the save DOES
+/// carry MOG data: the throw is at `this._infoText[i]`, not
+/// at `$gameSystem._infoTextData.length` (L162) — so
+/// `_infoTextData` exists and the save was made with MOG
+/// active; the spriteset is the thing missing its field.
+/// Which of the three hypotheses that is — (a) a plugin loaded
+/// after MOG (#206 of 278) replaces
+/// `Spriteset_Base.prototype.initialize` without chaining to
+/// MOG's wrapper, (b) the spriteset was created on a path
+/// that bypasses `initialize`, (c) `createInfoTextField`
+/// threw partway — is UNPROVEN from the VM (no plugin
+/// sources here; the game lives on the phone). Fix: the same
+/// backfill pattern as §6B, applied to the Spriteset — wrap
+/// `refreshInfoText` (the crash site) and
+/// `Spriteset_Base.prototype.initialize` so a missing
+/// `_infoText` is rebuilt via `createInfoTextField()` (or
+/// `[]` if that is unavailable), never overwriting an
+/// existing array, with one `crashdiag` line naming what was
+/// backfilled. Diagnose: fetch `createInfoTextField` /
+/// `createInfoText` / `disposeInfoText` from the running game
+/// (once per session, kind `crashdiag` so it survives in the
+/// ring), probe the installed `initialize` source for MOG's
+/// wrapper text, and record at extractSaveContents whether
+/// `_infoTextDataRefresh` was already true in the save — the
+/// three together discriminate (a) / (b) / (c) on the next
+/// device run.
 enum GameCrashDiagnostics {
     /// Injected at document start, after the boot diagnostics.
     /// It waits for DataManager to exist before wrapping, so it
@@ -386,6 +429,77 @@ enum GameCrashDiagnostics {
           }
         })(0, false);
       }
+
+      // ---------- MOG info-text function source (build 54) ----------
+      // Why: the build 52 device log proved the throw
+      // (`this._infoText[i]` at MOG:163) but not WHY
+      // `this._infoText` is undefined — `createInfoTextField`
+      // is the only place that sets it, and its source is not
+      // published anywhere searchable. So the running game is
+      // the only copy: fetch MOG_AnimatedText.js once per
+      // session, find the three info-text function definitions
+      // by name (indexOf, not regex — `createInfoText` is a
+      // prefix of `createInfoTextField`, so the character after
+      // the name must be a space, `=` or tab), and post each
+      // body as kind 'crashdiag' (ring — the main log evicts).
+      // A 404 says the game has no MOG_AnimatedText at all.
+      // Cost: ~15 ring lines, once per session.
+      var MOG_FNS = ['createInfoTextField', 'createInfoText', 'disposeInfoText'];
+      function mogFnDefAt(lines, fname) {
+        try {
+          for (var li = 0; li < lines.length; li++) {
+            var line = lines[li] || '';
+            var idx = line.indexOf('.' + fname);
+            if (idx < 0) continue;
+            var after = line.charAt(idx + 1 + fname.length);
+            if (after !== ' ' && after !== '=' && after !== '\\t') continue;
+            if (line.indexOf('function', idx) < 0) continue;
+            return li;
+          }
+        } catch (e) {}
+        return -1;
+      }
+      function fetchMogFunctions() {
+        try {
+          if (window.sessionStorage && window.sessionStorage.getItem('__iosrpgmMogFnDone') === '1') return;
+        } catch (e) {}
+        var markMogFnDone = function () {
+          try { if (window.sessionStorage) window.sessionStorage.setItem('__iosrpgmMogFnDone', '1'); } catch (e) {}
+        };
+        try {
+          fetch('js/plugins/MOG_AnimatedText.js').then(function (resp) {
+            if (!resp || !resp.ok) {
+              sendKind('crashdiag', 'crash mog fn: MOG_AnimatedText.js fetch failed (HTTP ' + (resp ? resp.status : '?') + ') — game has no MOG_AnimatedText?');
+              markMogFnDone();
+              return;
+            }
+            resp.text().then(function (text) {
+              var lines = String(text).split('\\n');
+              for (var fi = 0; fi < MOG_FNS.length; fi++) {
+                var fname = MOG_FNS[fi];
+                var start = mogFnDefAt(lines, fname);
+                if (start < 0) {
+                  sendKind('crashdiag', 'crash mog fn: ' + fname + ' NOT FOUND in MOG_AnimatedText.js (' + lines.length + ' lines)');
+                  continue;
+                }
+                var last = Math.min(start + 25, lines.length);
+                sendKind('crashdiag', 'crash mog fn: ' + fname + ' at L' + (start + 1) + ':');
+                for (var s = start + 1; s <= last; s += 6) {
+                  var e = Math.min(s + 5, last);
+                  var parts = [];
+                  for (var ln = s; ln <= e; ln++) parts.push(ln + ': ' + trunc(lines[ln - 1] || ''));
+                  sendKind('crashdiag', 'crash mog fn: ' + fname + ' L' + s + '-' + e + ': ' + parts.join(' | '));
+                }
+              }
+              markMogFnDone();
+            });
+          }).catch(function (err) {
+            sendKind('crashdiag', 'crash mog fn: fetch failed (' + (err && err.message ? err.message : String(err)) + ')');
+            markMogFnDone();
+          });
+        } catch (e) { markMogFnDone(); }
+      }
+      fetchMogFunctions();
 
       // ---------- on-error file lines (build 51) ----------
       // Why: the build 50 log proved the document-start file-lines
@@ -823,6 +937,172 @@ enum GameCrashDiagnostics {
         } catch (e) { clearInterval(drillGuardTimer); }
       }, 100);
 
+      // ---------- MOG _infoText guard + initialize wrap (build 54) ----------
+      // Root cause (device log, build 52 test): `refreshInfoText`
+      // reads `this._infoText[i]` at MOG:163 and `this._infoText`
+      // is undefined — `createInfoTextField()` (MOG's initialize
+      // wrapper, L142-146) never set it on this spriteset. Same
+      // class as the Drill `_drill_EMS` bug, but a Spriteset
+      // field, so the §6B Game_Event backfill cannot cover it.
+      // The guard backfills the field the way §6B backfills
+      // events, at both places it can be caught:
+      //   (a) `Spriteset_Base.prototype.initialize` — wrapped
+      //       outermost once MOG is loaded (the poll gates on
+      //       `refreshInfoText` existing, and MOG defines it
+      //       AFTER the initialize wrapper in the same file, so
+      //       MOG's wrapper is already installed when this
+      //       lands). After the original returns, a still-
+      //       missing `_infoText` means MOG's wrapper did not
+      //       run/set it on this instance — backfill it here and
+      //       log one `crashdiag` line. Init errors still
+      //       propagate (only the post-check is guarded).
+      //   (b) `refreshInfoText` itself — the crash site. If
+      //       `_infoText` is missing when a refresh fires,
+      //       rebuild it via `createInfoTextField()` (or `[]`
+      //       if that is unavailable / throws) and log one
+      //       `crashdiag` line with the constructor name,
+      //       whether `createInfoTextField` exists, and whether
+      //       the refresh flag came from the save
+      //       (`refreshAtLoad`, recorded at extractSaveContents)
+      //       or was set during the session. An existing
+      //       `_infoText` array is never touched. Also ensures
+      //       `$gameSystem._infoTextData` is an array (a missing
+      //       one would throw at L162 instead) and notes it.
+      //   The install line also probes the installed
+      //   `initialize` source for MOG's wrapper text
+      //   (`createInfoTextField` / `_mog_infoText`) — a direct
+      //   test of hypothesis (a) (a later plugin replacing
+      //   initialize without chaining). A plugin replacing
+      //   initialize AFTER this probe would discard this wrap
+      //   too, so the probe is a snapshot, not proof — the
+      //   post-initialize check and the refresh-site guard are
+      //   the live evidence. One control line per session when
+      //   the first spriteset initializes WITH `_infoText`
+      //   (the normal path works — the crash's spriteset then
+      //   bypassed initialize, hypothesis (b)).
+      var mogGuardTries = 0;
+      var mogGuardTimer = setInterval(function () {
+        mogGuardTries++;
+        try {
+          if (typeof window.Spriteset_Base !== 'undefined' && Spriteset_Base && Spriteset_Base.prototype &&
+              typeof Spriteset_Base.prototype.refreshInfoText === 'function') {
+            clearInterval(mogGuardTimer);
+            var initSrcHasMog = false;
+            try {
+              var initSrc = Function.prototype.toString.call(Spriteset_Base.prototype.initialize);
+              initSrcHasMog = initSrc.indexOf('createInfoTextField') >= 0 || initSrc.indexOf('_mog_infoText') >= 0;
+            } catch (e2) {}
+            var updateHasRefresh = false;
+            try {
+              var updSrc = Function.prototype.toString.call(Spriteset_Base.prototype.update);
+              updateHasRefresh = updSrc.indexOf('refreshInfoText') >= 0;
+            } catch (e2) {}
+            send('crash mog guard installed: refreshInfoText + Spriteset_Base.initialize (init source has MOG wrapper=' + initSrcHasMog + ', update calls refreshInfoText=' + updateHasRefresh + ')');
+            var mogInitOkLogged = false;
+            var mogGuardLogCount = 0;
+            function mogGuardLog(msg) {
+              try {
+                if (mogGuardLogCount >= 5) return;
+                mogGuardLogCount++;
+                sendKind('crashdiag', msg);
+              } catch (e2) {}
+            }
+            function mogCtorName(obj) {
+              try {
+                if (obj && obj.constructor && obj.constructor.name) return String(obj.constructor.name);
+              } catch (e2) {}
+              return '?';
+            }
+            function mogBackfillInfoText(obj) {
+              // Returns 'createInfoTextField' / '[]' / 'exists' /
+              // 'failed' — never throws.
+              try {
+                if (obj._infoText) return 'exists';
+                var hasField = false;
+                try { hasField = (typeof obj.createInfoTextField === 'function'); } catch (e2) {}
+                if (hasField) {
+                  try { obj.createInfoTextField(); } catch (e2) {}
+                  if (obj._infoText) return 'createInfoTextField';
+                }
+                try { obj._infoText = []; } catch (e2) {}
+                return obj._infoText ? '[]' : 'failed';
+              } catch (e2) { return 'failed'; }
+            }
+            function mogRefreshState() {
+              var st = { atLoad: 'unknown', now: false, dataLen: -1, dataFixed: false };
+              try {
+                if (typeof window.__iosrpgmInfoTextRefreshAtLoad !== 'undefined') {
+                  st.atLoad = window.__iosrpgmInfoTextRefreshAtLoad ? 'true' : 'false';
+                }
+              } catch (e2) {}
+              try {
+                var gs = (typeof window.$gameSystem !== 'undefined') ? window.$gameSystem : null;
+                if (gs) {
+                  st.now = !!gs._infoTextDataRefresh;
+                  if (gs._infoTextData && typeof gs._infoTextData.length === 'number') {
+                    st.dataLen = gs._infoTextData.length;
+                  } else {
+                    try { gs._infoTextData = []; st.dataFixed = true; st.dataLen = 0; } catch (e2) {}
+                  }
+                }
+              } catch (e2) {}
+              return st;
+            }
+            if (typeof Spriteset_Base.prototype.initialize === 'function' &&
+                !Spriteset_Base.prototype.initialize.__iosrpgmMogGuarded) {
+              var origSprBaseInit = Spriteset_Base.prototype.initialize;
+              var guardedSprBaseInit = function () {
+                var r = origSprBaseInit.apply(this, arguments);
+                try {
+                  if (!this._infoText) {
+                    var via = mogBackfillInfoText(this);
+                    mogGuardLog('crash mog diag: initialize returned with _infoText=undefined ctor=' + mogCtorName(this) +
+                      ' initHasMog=' + initSrcHasMog + ' — backfilled via ' + via);
+                  } else if (!mogInitOkLogged) {
+                    mogInitOkLogged = true;
+                    sendKind('crashdiag', 'crash mog diag: first Spriteset_Base.initialize set _infoText (ctor=' + mogCtorName(this) + ') — normal path OK');
+                  }
+                } catch (e2) {}
+                return r;
+              };
+              guardedSprBaseInit.__iosrpgmGuarded = true;
+              Spriteset_Base.prototype.initialize = guardedSprBaseInit;
+            }
+            if (!Spriteset_Base.prototype.refreshInfoText.__iosrpgmGuarded) {
+              var origRefreshInfoText = Spriteset_Base.prototype.refreshInfoText;
+              var guardedRefreshInfoText = function () {
+                try {
+                  if (!this._infoText) {
+                    var hasField = false;
+                    try { hasField = (typeof this.createInfoTextField === 'function'); } catch (e2) {}
+                    var via2 = mogBackfillInfoText(this);
+                    var st = mogRefreshState();
+                    mogGuardLog('crash mog guard: _infoText missing on ' + mogCtorName(this) +
+                      ' — backfilled via ' + via2 + ' createInfoTextField=' + (hasField ? 'exists' : 'missing') +
+                      ' refreshAtLoad=' + st.atLoad + ' refreshNow=' + st.now +
+                      ' infoTextDataLen=' + st.dataLen + ' infoTextDataFixed=' + st.dataFixed);
+                  } else {
+                    // Field exists — still make sure the data it
+                    // iterates is an array (L162 would throw
+                    // otherwise). Silent when nothing is fixed.
+                    var st2 = mogRefreshState();
+                    if (st2.dataFixed) {
+                      mogGuardLog('crash mog guard: $gameSystem._infoTextData was missing on ' + mogCtorName(this) + ' — set to []');
+                    }
+                  }
+                } catch (e2) {}
+                return origRefreshInfoText.apply(this, arguments);
+              };
+              guardedRefreshInfoText.__iosrpgmGuarded = true;
+              Spriteset_Base.prototype.refreshInfoText = guardedRefreshInfoText;
+            }
+          } else if (mogGuardTries >= 300) {
+            clearInterval(mogGuardTimer);
+            send('crash mog guard: Spriteset_Base.refreshInfoText never appeared after 30s — no MOG guard installed (game has no MOG_AnimatedText?)');
+          }
+        } catch (e) { clearInterval(mogGuardTimer); }
+      }, 100);
+
       // ---------- load + _drill_EMS count diagnostics (build 51, revised brief) ----------
       // Build 52: the two load lines now post as kind 'crashdiag' (ring)
       // instead of kind 'crash' (main log only) — build 51's log proved
@@ -899,6 +1179,18 @@ enum GameCrashDiagnostics {
               var origExtract = DataManager.extractSaveContents;
               var wrappedExtract = function (contents) {
                 var r = origExtract.apply(this, arguments);
+                // Build 54 — record whether the save itself had
+                // $gameSystem._infoTextDataRefresh set (MOG data
+                // in the save) and how many info-text entries it
+                // carries, so the MOG guard line can say whether
+                // the refresh flag came from the save or was set
+                // during the session. Unknown (never extracted)
+                // stays undefined until the first load.
+                try {
+                  var gs54 = (typeof window.$gameSystem !== 'undefined') ? window.$gameSystem : null;
+                  window.__iosrpgmInfoTextRefreshAtLoad = !!(gs54 && gs54._infoTextDataRefresh);
+                  window.__iosrpgmInfoTextDataLenAtLoad = (gs54 && gs54._infoTextData) ? gs54._infoTextData.length : -1;
+                } catch (e2) {}
                 try {
                   var t0 = Date.now();
                   var evs = ($gameMap && typeof $gameMap.events === 'function') ? $gameMap.events() : null;
