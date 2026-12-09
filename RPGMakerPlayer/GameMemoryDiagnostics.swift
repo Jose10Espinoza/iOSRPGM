@@ -44,6 +44,26 @@ import Foundation
 /// stale reading is distinguishable from a frozen cache (the
 /// kill-time heap reading was identical to the digit to one from
 /// ~6.7 minutes earlier).
+///
+/// Build 64: build 63's Pixi diagnostic produced NO numbers on
+/// device (pixiManaged / texPx / gcCount / gcMaxIdle appear
+/// ZERO times in the 2026-12-09 09:57 PST session logs) and the
+/// heap poll went silent after 17:51:51 because `shouldLog()`
+/// stopped firing (the cache was frozen at 202 items / 99M px,
+/// so no delta tripped, and the Pixi stores were all empty).
+/// The heap script now also merges the renderer-reachability
+/// fields from `__iosrpgmPixiStores()` — renderer type (webgl /
+/// canvas / unknown / none), textureGC / textureManager
+/// presence, whether Graphics exists, and total canvases freed
+/// — so the next log says which renderer the game uses and
+/// whether the Pixi reads can ever work. `shouldLog()` fires
+/// on a renderer-type change, and while the renderer is missing
+/// it fires at least once a minute so the poll proves the
+/// renderer is still missing instead of going silent (the heap
+/// line also rides the errors ring, so a once-a-minute line
+/// costs 5 lines in a 5-minute session, not a flood). Canvas
+/// freeing is logged on its own movement (≥10) like texture
+/// destroys.
 enum GameMemoryDiagnostics {
     /// Poll cadence: every 10 s while the player is open.
     static let pollInterval: TimeInterval = 10
@@ -133,6 +153,12 @@ enum GameMemoryDiagnostics {
         // by the sweeper (see GameImageCache). Read-only merge;
         // keys are omitted when the sweeper is not installed
         // or the renderer has no textureGC yet.
+        // Build 64: also merge the renderer-reachability
+        // fields — renderer type, textureGC / textureManager
+        // presence, whether Graphics exists, and total
+        // canvases freed on the no-BaseTexture path — so the
+        // heap line says which renderer the game uses and
+        // whether the Pixi reads can ever work.
         try {
           if (typeof window.__iosrpgmPixiStores === 'function') {
             var ps = JSON.parse(window.__iosrpgmPixiStores());
@@ -142,6 +168,11 @@ enum GameMemoryDiagnostics {
               if (typeof ps.gcCount === 'number') out.gcCount = ps.gcCount;
               if (typeof ps.gcMaxIdle === 'number') out.gcMaxIdle = ps.gcMaxIdle;
               if (typeof ps.texDestroyed === 'number') out.texDestroyed = ps.texDestroyed;
+              if (typeof ps.renderer === 'string') out.renderer = ps.renderer;
+              if (typeof ps.texGC === 'string') out.texGC = ps.texGC;
+              if (typeof ps.texMgr === 'string') out.texMgr = ps.texMgr;
+              if (typeof ps.graphics === 'string') out.graphics = ps.graphics;
+              if (typeof ps.canvasFreed === 'number') out.canvasFreed = ps.canvasFreed;
             }
           }
         } catch (e) {}
@@ -170,6 +201,14 @@ enum GameMemoryDiagnostics {
         let gcCount: Int?
         let gcMaxIdle: Int?
         let texturesDestroyed: Int?
+        // Build 64: renderer reachability (nil when the
+        // sweeper is not installed yet) + total canvases freed
+        // on the no-BaseTexture path.
+        let rendererType: String?
+        let textureGCPresent: String?
+        let textureManagerPresent: String?
+        let graphicsPresent: String?
+        let canvasesFreed: Int?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -188,6 +227,9 @@ enum GameMemoryDiagnostics {
         func count(_ key: String) -> Int? {
             (json[key] as? NSNumber)?.intValue
         }
+        func str(_ key: String) -> String? {
+            json[key] as? String
+        }
         return Reading(
             usedMB: mb("used"), totalMB: mb("total"), limitMB: mb("limit"),
             images: count("images"), imageCache: count("imageCache"),
@@ -195,6 +237,9 @@ enum GameMemoryDiagnostics {
             managedTextures: count("managed"), texturePixels: count("texPx"),
             gcCount: count("gcCount"), gcMaxIdle: count("gcMaxIdle"),
             texturesDestroyed: count("texDestroyed"),
+            rendererType: str("renderer"), textureGCPresent: str("texGC"),
+            textureManagerPresent: str("texMgr"), graphicsPresent: str("graphics"),
+            canvasesFreed: count("canvasFreed"),
             at: date
         )
     }
@@ -209,17 +254,32 @@ enum GameMemoryDiagnostics {
     /// frame's worth of change).
     static func shouldLog(_ reading: Reading, lastLogged: Reading?) -> Bool {
         guard let last = lastLogged else { return true }
+        // Build 64: the renderer diagnostic must not go silent
+        // — a renderer-type change is worth a line, and while
+        // the renderer is missing (nil = sweeper not up yet,
+        // "none" = no renderer) the poll logs at least once a
+        // minute, so the log proves the renderer is still
+        // missing instead of stopping. The 60 s throttle keeps
+        // the once-a-minute line from flooding the errors
+        // ring (the heap line also rides it).
+        if reading.rendererType != last.rendererType { return true }
+        if reading.rendererType == nil || reading.rendererType == "none" {
+            if reading.at.timeIntervalSince(last.at) >= 60 { return true }
+        }
         // Build 63: the live stores are logged on their own
         // movement, in either branch — managed textures moving
         // by 10+, GC maxIdle changing, textures destroyed moving
         // by 10+, or total texture pixels moving by 10M+ (about
         // 7 full-screen frames) is worth a line even when the
         // heap itself barely moved.
+        // Build 64: canvases freed moving by 10+ is the same
+        // signal on the no-BaseTexture path.
         let managedDelta = abs((reading.managedTextures ?? 0) - (last.managedTextures ?? 0))
         let destroyedDelta = abs((reading.texturesDestroyed ?? 0) - (last.texturesDestroyed ?? 0))
         let texPxDelta = abs((reading.texturePixels ?? 0) - (last.texturePixels ?? 0))
+        let canvasFreedDelta = abs((reading.canvasesFreed ?? 0) - (last.canvasesFreed ?? 0))
         let gcIdleChanged = reading.gcMaxIdle != last.gcMaxIdle
-        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || gcIdleChanged { return true }
+        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || gcIdleChanged { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -238,6 +298,8 @@ enum GameMemoryDiagnostics {
     /// Build 63 appends the live stores (Pixi managed-texture
     /// count + total texture pixels + GC count/maxIdle +
     /// textures destroyed) when present, in BOTH branches.
+    /// Build 64 appends the renderer reachability and the
+    /// total canvases freed in the same fragment.
     static func describe(_ reading: Reading) -> String {
         let stores = storesFragment(reading)
         if let used = reading.usedMB, let total = reading.totalMB, let limit = reading.limitMB {
@@ -254,6 +316,10 @@ enum GameMemoryDiagnostics {
 
     /// The live-stores fragment, appended (leading space) when
     /// at least one store is present, empty otherwise.
+    /// Build 64 appends the renderer reachability
+    /// (renderer=webgl|canvas|unknown|none texGC=yes|no
+    /// texMgr=yes|no, plus graphics=no only when Graphics
+    /// itself is missing) and the total canvases freed.
     private static func storesFragment(_ reading: Reading) -> String {
         var parts: [String] = []
         if let managed = reading.managedTextures { parts.append("pixiManaged=\(managed)") }
@@ -261,6 +327,11 @@ enum GameMemoryDiagnostics {
         if let gcCount = reading.gcCount { parts.append("gcCount=\(gcCount)") }
         if let gcMaxIdle = reading.gcMaxIdle { parts.append("gcMaxIdle=\(gcMaxIdle)") }
         if let destroyed = reading.texturesDestroyed { parts.append("texDestroyed=\(destroyed)") }
+        if let freed = reading.canvasesFreed { parts.append("canvasFreed=\(freed)") }
+        if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
+        if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
+        if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }
+        if let texMgr = reading.textureManagerPresent { parts.append("texMgr=\(texMgr)") }
         return parts.isEmpty ? "" : " " + parts.joined(separator: " ")
     }
 

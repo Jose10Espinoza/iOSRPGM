@@ -98,6 +98,51 @@ import Foundation
 /// reported: it would duplicate the nominal px already read
 /// (the canvas is sized to the bitmap), and a full scan of
 /// live canvases would cost more than it proves.
+///
+/// Build 64: build 63's destroy NEVER fired on device.
+/// Jose's 2026-12-09 09:57 PST session (logs
+/// iOSRPGM-debug-080a25b7.log + iOSRPGM-errors-5003b3c5.log)
+/// crashed again at 306 s uptime (Scene_Map, 6,625 serves /
+/// 5,860 unique, no TypeError, no save-menu activity, no
+/// rotation/background line before the kill — the kill
+/// happened during a small burst of character + Map__layer
+/// loads in the last 0.04 s), even though it got further in
+/// the game. texDestroyed = 0 in all 8 occurrences in both
+/// logs; sync eviction fired ~48 times and destroyed 0
+/// textures every time; pixiManaged / texPx / gcCount /
+/// gcMaxIdle appear ZERO times in either log — the Pixi
+/// diagnostic produced no numbers at all, only texDestroyed
+/// (= 0) came through. The MV cache was bounded at the kill
+/// (202 items / 99,063,429 px, under the 300/100M cap) and
+/// the heap reading at the kill is identical to the digit to
+/// the 17:51:51 reading (~4m20s earlier). Root cause,
+/// verified from destroyBitmap: it fails closed when a bitmap
+/// has no __baseTexture (returns false, clears nothing — but
+/// the canvas holds decoded pixels whether or not a
+/// BaseTexture exists, and in a ~270/s burst most evicted
+/// bitmaps were never drawn), and the 600-frame (10 s)
+/// touched guard is far too conservative for a 60fps
+/// sequence (a frame not drawn for 2 s is stale; the current
+/// frame is drawn every frame). So build 64: (1) when an
+/// evicted bitmap has NO BaseTexture, clear its canvas to 1x1
+/// and its Image src anyway, counted separately as canvases
+/// freed (NOT in texDestroyed) — the eviction already picks
+/// the OLDEST entries by touch, and a bitmap about to be
+/// drawn for the first time was requested within the last
+/// frame or two, so it is the NEWEST entry, not an eviction
+/// candidate; (2) the destroy threshold drops 600 -> 120
+/// frames (2 s) for bitmaps WITH a BaseTexture; (3) the
+/// Pixi stores reader now also reports renderer reachability
+/// (whether Graphics exists, whether _renderer exists, the
+/// renderer type — WebGL vs Canvas — and textureGC /
+/// textureManager presence) so the next log tells us
+/// definitively why the Pixi reads fail instead of guessing.
+/// The touched guard is NOT removed: a live sprite's texture
+/// source is still protected, and a bitmap whose BaseTexture
+/// is FRESH (within 120 frames) is never cleared. The cap,
+/// sync eviction, 5 s sweep, Pixi GC idle handling, server
+/// headers, game files, plugin order, choice watcher, and
+/// build 62 layer repair are all unchanged.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -203,27 +248,78 @@ enum GameImageCache {
       // so the decoded pixels are freed. Guarded by the
       // verified Pixi rule: destroy ONLY when the texture has
       // not been BOUND (drawn) for more than
-      // DESTROY_IDLE_FRAMES (600 = 10 s). A texture being
-      // drawn has `touched` refreshed on every bind
+      // DESTROY_IDLE_FRAMES. A texture being drawn has
+      // `touched` refreshed on every bind
       // (WebGLRenderer.bindTexture), so it is never destroyed.
       // Reads `__baseTexture` directly — NEVER the
       // `_baseTexture` getter, which would CREATE a
-      // BaseTexture for a bitmap that has none. If the bitmap
-      // has no BaseTexture, nothing is cleared (fail closed:
-      // a never-rendered bitmap may be held by a sprite about
-      // to draw it first time; its canvas is left for JS GC).
-      // If the GC count or the touched stamp cannot be read,
-      // fail closed (do not destroy). Never throws. Returns
-      // true when a texture was destroyed.
-      var DESTROY_IDLE_FRAMES = 600;
+      // BaseTexture for a bitmap that has none. If the GC
+      // count or the touched stamp cannot be read, fail
+      // closed (do not destroy). Never throws.
+      //
+      // Build 64 — the build 63 destroy NEVER fired on
+      // device (texDestroyed = 0 in all 8 occurrences in the
+      // 2026-12-09 09:57 PST session; sync eviction fired
+      // ~48 times, 0 textures each time), for two reasons
+      // verified from this function: (1) it returned false
+      // without clearing ANYTHING when the bitmap had no
+      // BaseTexture — but an MV Bitmap's canvas exists from
+      // construction and holds decoded pixels whether or not
+      // a BaseTexture was ever created, and in a ~270/s burst
+      // most evicted bitmaps were never drawn; (2) the guard
+      // was 600 frames (10 s) — a frame drawn 1 s ago was
+      // protected for 10 s, so even bitmaps WITH a BaseTexture
+      // were almost never destroyed while the sequence played.
+      // So: the threshold is now 120 frames (2 s) — a frame
+      // not drawn for 2 s in a 60fps game is not in the
+      // working set; the current frame is drawn every frame
+      // so its `touched` is always current and the guard
+      // still protects it. And a bitmap with NO BaseTexture
+      // now gets its canvas cleared to 1x1 and its Image src
+      // cleared anyway, counted separately as a freed canvas
+      // (canvasFreedTotal) — NOT in texDestroyed, so the log
+      // can tell "textures destroyed" from "canvases freed".
+      // Safety for the no-BaseTexture path: eviction already
+      // picks the OLDEST entries by cache `touch`, and a
+      // bitmap that was never drawn has no live texture
+      // binding, so no live sprite is currently drawing it.
+      // The only risk is a sprite about to draw it for the
+      // first time; that bitmap was requested (touch
+      // refreshed) within the last frame or two, so it is the
+      // NEWEST entry, not the oldest, and the oldest-first
+      // eviction will not pick it. A bitmap whose BaseTexture
+      // is FRESH (touched within the 120-frame threshold) is
+      // NEVER cleared — that is a live sprite's texture
+      // source. Returns 'texture' when a BaseTexture was
+      // destroyed, 'canvas' when there was no BaseTexture but
+      // a canvas or Image was freed, false when nothing was
+      // freed.
+      var DESTROY_IDLE_FRAMES = 120;
       var destroyedTotal = 0;
+      var canvasFreedTotal = 0;
       var sweepDestroyed = 0;
+      var sweepCanvasFreed = 0;
       function destroyBitmap(bm) {
         try {
           if (!bm) return false;
           var bt = null;
           try { bt = bm.__baseTexture || null; } catch (e) { bt = null; }
-          if (!bt) return false;
+          if (!bt) {
+            var freed = false;
+            try {
+              var cv0 = bm.__canvas || null;
+              if (cv0) { cv0.width = 1; cv0.height = 1; freed = true; }
+            } catch (e) {}
+            try {
+              if (bm._image) {
+                if (typeof bm._clearImgInstance === 'function') bm._clearImgInstance();
+                else { try { bm._image.src = ''; } catch (e2) {} }
+                freed = true;
+              }
+            } catch (e) {}
+            if (freed) { canvasFreedTotal++; return 'canvas'; }
+            return false;
+          }
           var gcCount = -1, touched = -1;
           try {
             var r = (typeof Graphics !== 'undefined') ? Graphics._renderer : null;
@@ -244,7 +340,7 @@ enum GameImageCache {
             }
           } catch (e) {}
           destroyedTotal++;
-          return true;
+          return 'texture';
         } catch (e) { return false; }
       }
 
@@ -295,7 +391,7 @@ enum GameImageCache {
             // itself does not log — only sweep() does), so the
             // next OOM investigation can tell the hook fired
             // instead of the 5 s sweep.
-            if (ev > 0) send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), destroyed ' + sweepDestroyed + ' texture(s), ' + cacheStatsText());
+            if (ev > 0) send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), ' + cacheStatsText());
           }
         } catch (e) {}
       }
@@ -310,11 +406,53 @@ enum GameImageCache {
       // is the sum of width*height across the managed
       // textures; a texture without numeric width/height is
       // skipped, and the key is omitted when none qualify.
+      //
+      // Build 64 — renderer reachability: the build 63 Pixi
+      // diagnostic produced NO numbers at all on device
+      // (pixiManaged / texPx / gcCount / gcMaxIdle appear
+      // ZERO times in the 2026-12-09 09:57 PST session logs;
+      // only texDestroyed = 0 came through), so the next log
+      // must say WHY instead of guessing. This reader now
+      // also reports whether `Graphics` exists at all, whether
+      // `Graphics._renderer` exists, the renderer TYPE
+      // (WebGL vs Canvas — from the constructor name, with a
+      // textureGC/textureManager fallback for a renderer whose
+      // constructor name is unfamiliar), and whether
+      // textureGC / textureManager exist. `renderer=none`
+      // means there is no renderer; `renderer=canvas` means a
+      // Canvas renderer, which has neither textureGC nor
+      // textureManager, so the Pixi fields will stay empty
+      // permanently and the diagnostic says so rather than
+      // silently omitting them. `graphics=no` is reported only
+      // when Graphics itself is missing (otherwise the
+      // renderer field already distinguishes "no renderer"
+      // from "Canvas renderer"). Total canvases freed by the
+      // no-BaseTexture path is reported alongside
+      // texDestroyed, so the two freeing paths stay
+      // distinguishable in the log.
       window.__iosrpgmPixiStores = function () {
         try {
           var out = {};
+          var graphics = false;
           var r = null;
-          try { r = (typeof Graphics !== 'undefined') ? Graphics._renderer : null; } catch (e) {}
+          try { graphics = (typeof Graphics !== 'undefined') && !!Graphics; } catch (e) { graphics = false; }
+          try { r = graphics ? (Graphics._renderer || null) : null; } catch (e) { r = null; }
+          if (!graphics) out.graphics = 'no';
+          var rt = 'none';
+          var hasGC = false, hasMgr = false;
+          if (r) {
+            var cn = '';
+            try { cn = (r.constructor && r.constructor.name) ? String(r.constructor.name) : ''; } catch (e) {}
+            if (/WebGL/i.test(cn)) rt = 'webgl';
+            else if (/Canvas/i.test(cn)) rt = 'canvas';
+            else if (r.textureGC || r.textureManager) rt = 'webgl';
+            else rt = 'unknown';
+            try { hasGC = !!r.textureGC; } catch (e) {}
+            try { hasMgr = !!r.textureManager; } catch (e) {}
+          }
+          out.renderer = rt;
+          out.texGC = hasGC ? 'yes' : 'no';
+          out.texMgr = hasMgr ? 'yes' : 'no';
           if (r) {
             try {
               var tm = r.textureManager || null;
@@ -337,6 +475,7 @@ enum GameImageCache {
             } catch (e) {}
           }
           try { out.texDestroyed = destroyedTotal; } catch (e) {}
+          try { out.canvasFreed = canvasFreedTotal; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -378,16 +517,21 @@ enum GameImageCache {
       // re-fetches from the local server via loadBitmap.
       // Build 63: after an entry is deleted, destroyBitmap()
       // releases its Pixi texture and canvas — but ONLY when
-      // the texture has not been bound in 600 frames (the
-      // touched guard inside destroyBitmap), so a playing
-      // sequence's frames are never destroyed. The destroy
-      // happens only AFTER the delete succeeds, so a failed
-      // delete can never strand a live entry with a destroyed
-      // bitmap. sweepDestroyed counts the destroys for the
-      // sweep log line.
+      // the texture has not been bound in 120 frames (build
+      // 64: was 600; the touched guard inside destroyBitmap),
+      // so a playing sequence's frames are never destroyed.
+      // Build 64: a bitmap with NO BaseTexture has its canvas
+      // and Image freed instead, counted in sweepCanvasFreed
+      // (NOT in sweepDestroyed). The destroy happens only
+      // AFTER the delete succeeds, so a failed delete can
+      // never strand a live entry with a destroyed bitmap.
+      // sweepDestroyed counts the texture destroys for the
+      // sweep log line; sweepCanvasFreed counts the canvases
+      // freed on the no-BaseTexture path.
       function evictToCap(im) {
         var evicted = 0;
         sweepDestroyed = 0;
+        sweepCanvasFreed = 0;
         try {
           var cache = im._imageCache || im._cache || null;
           if (!cache) return 0;
@@ -414,7 +558,7 @@ enum GameImageCache {
               var deleted = false;
               try { deleted = delete items[list[i].key]; } catch (e) { deleted = false; }
               if (!deleted) continue;
-              try { if (destroyBitmap(list[i].bm)) sweepDestroyed++; } catch (e) {}
+              try { var dr = destroyBitmap(list[i].bm); if (dr === 'texture') sweepDestroyed++; else if (dr === 'canvas') sweepCanvasFreed++; } catch (e) {}
               n--; p -= list[i].px; evicted++;
             }
             return evicted;
@@ -435,7 +579,7 @@ enum GameImageCache {
               var didDelete = false;
               try { didDelete = cache.delete(keys[j]); } catch (e) { didDelete = false; }
               if (!didDelete) continue;
-              try { if (destroyBitmap(v)) sweepDestroyed++; } catch (e) {}
+              try { var dr2 = destroyBitmap(v); if (dr2 === 'texture') sweepDestroyed++; else if (dr2 === 'canvas') sweepCanvasFreed++; } catch (e) {}
               evicted++; over--;
             }
             return evicted;
@@ -487,7 +631,7 @@ enum GameImageCache {
           }
           var evicted = evictToCap(im);
           if (evicted > 0) {
-            send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), ' + cacheStatsText());
+            send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), ' + cacheStatsText());
           } else if (released.length) {
             send('memory', 'cache sweep: released ' + released.length + ' stale reservation(s), ' + cacheStatsText());
           }
