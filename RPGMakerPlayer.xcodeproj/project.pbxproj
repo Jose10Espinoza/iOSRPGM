@@ -59,6 +59,7 @@
 		281978EA2725364D7E3402CE /* GameOptionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */; };
 		D0BF054CD1DB64B3C5A20695 /* GameAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C7737AAD5868F233F3EC17D /* GameAudio.swift */; };
 		58CFEEAC297443958D08169E /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58ECAF7E6E6547F4AE0D030E /* AppSettings.swift */; };
+		F501768ECD118C9FFC515505 /* AppBuildInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57A6F286534D9BD4C5C7261 /* AppBuildInfo.swift */; };
 		AAA6D749F643480CB650D462 /* SaveBackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */; };
 		004881872244475EA753AF4E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E0CC610E8441F5850B6D45 /* SettingsView.swift */; };
 		888BFBAEC6D8455C997FECF4 /* GameCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCDB145364DB4A6E8BD86F35 /* GameCover.swift */; };
@@ -237,6 +238,7 @@
 		DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameOptionsSheet.swift; sourceTree = "<group>"; };
 		5C7737AAD5868F233F3EC17D /* GameAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameAudio.swift; sourceTree = "<group>"; };
 		58ECAF7E6E6547F4AE0D030E /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+		D57A6F286534D9BD4C5C7261 /* AppBuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBuildInfo.swift; sourceTree = "<group>"; };
 		5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveBackupManager.swift; sourceTree = "<group>"; };
 		B8E0CC610E8441F5850B6D45 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		CCDB145364DB4A6E8BD86F35 /* GameCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameCover.swift; sourceTree = "<group>"; };
@@ -483,6 +485,7 @@
 			DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */,
 			5C7737AAD5868F233F3EC17D /* GameAudio.swift */,
 			58ECAF7E6E6547F4AE0D030E /* AppSettings.swift */,
+			D57A6F286534D9BD4C5C7261 /* AppBuildInfo.swift */,
 			5D26384954DD4E30B5E7B20D /* MediaConverter.swift */,
 			5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */,
 			B8E0CC610E8441F5850B6D45 /* SettingsView.swift */,
@@ -1000,6 +1003,7 @@
 			281978EA2725364D7E3402CE /* GameOptionsSheet.swift in Sources */,
 			D0BF054CD1DB64B3C5A20695 /* GameAudio.swift in Sources */,
 			58CFEEAC297443958D08169E /* AppSettings.swift in Sources */,
+			F501768ECD118C9FFC515505 /* AppBuildInfo.swift in Sources */,
 			B7A54D5EB44C4E11895D142D /* MediaConverter.swift in Sources */,
 			AAA6D749F643480CB650D462 /* SaveBackupManager.swift in Sources */,
 			004881872244475EA753AF4E /* SettingsView.swift in Sources */,
