@@ -248,6 +248,34 @@ import Foundation
 /// Pixi GC idle handling, live-sprite guard, server headers,
 /// game files, plugin order, choice watcher, and build 62
 /// layer repair are all unchanged.
+///
+/// Build 68: CORRECTION — build 65 did NOT fix the OOM.
+/// Jose's next build 65 session (2026-12-09 12:25 PST,
+/// logs iOSRPGM-debug-afc763f3.log +
+/// iOSRPGM-errors-87b12e25.log) crashed at 386 s uptime
+/// (Scene_Map, 8,424 serves / 8,424 unique paths, NO
+/// TypeError). The earlier ~6m33s session just exited
+/// before the kill. Decisive: imagesFreed froze at 6530
+/// from 19:48:09 to the kill (~5m50s, no heap lines after
+/// 19:48:09) while images kept loading — the image-clearing
+/// STOPS ~6 min in and memory then grows until the kill.
+/// The per-eviction lines that would say why were evicted
+/// from the 2,000-line debug log. So build 68 is a
+/// DIAGNOSTIC, not a fix — it changes NO behaviour, it only
+/// adds logging so the next crash reveals why the freeing
+/// stops: (1) cumulative evictions + live-sprite walk
+/// outcome counts (ok / null / throw + last failure reason)
+/// + latest eviction's live/skipped counts + whether a sync
+/// eviction fired in the last 30 s, reported in
+/// __iosrpgmPixiStores; (2) a 30 s freeing-health line on
+/// the ERRORS ring (PlayerView poll, unconditional — logged
+/// even when nothing changed, so a freeze shows as a flat
+/// line); (3) the walk-failure count, final evictions /
+/// freed / live / skipped totals, and hot size + hotPx in
+/// the termination block. The eviction, cap, sync eviction,
+/// 5 s sweep, Pixi GC idle handling, live-sprite guard, hot
+/// set, server headers, game files, plugin order, choice
+/// watcher, and build 62 layer repair are all unchanged.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -436,6 +464,26 @@ enum GameImageCache {
       var sweepImagesFreed = 0;
       var sweepLiveSkipped = 0;
       var sweepLiveCount = 0;
+      // Build 68 — freeing-health counters (diagnostic only,
+      // no behaviour change): cumulative evictions, and the
+      // live-sprite walk outcome counts. The walk is the
+      // guard for the Canvas eviction path, and the build
+      // 65 session proved the freeing can STOP for ~6
+      // minutes (imagesFreed froze at 6530) with no log
+      // line saying why — these counters are the evidence
+      // the next crash needs. walkOk counts walks that
+      // returned a live Set; walkNull counts walks that
+      // returned null because there was no SceneManager or
+      // no scene; walkThrow counts walks that returned null
+      // because the walk itself threw; walkLastFail is the
+      // reason of the LAST failure ('none' | 'no-scene' |
+      // 'throw') and is NOT reset by a later success, so
+      // the counts tell whether the walk recovered.
+      var evictedTotal = 0;
+      var walkOkTotal = 0;
+      var walkNullTotal = 0;
+      var walkThrowTotal = 0;
+      var walkLastFail = 'none';
 
       // Build 66 — pin the hot set: stop the first-open
       // pop-in and the 1-2 s choice delay (see the enum
@@ -685,11 +733,11 @@ enum GameImageCache {
         try {
           var sm = null;
           try { sm = (typeof SceneManager !== 'undefined') ? SceneManager : null; } catch (e) { sm = null; }
-          if (!sm) return null;
+          if (!sm) { walkNullTotal++; walkLastFail = 'no-scene'; return null; }
           var roots = [];
           try { if (sm._scene) roots.push(sm._scene); } catch (e) {}
           try { if (sm._nextScene) roots.push(sm._nextScene); } catch (e) {}
-          if (!roots.length) return null;
+          if (!roots.length) { walkNullTotal++; walkLastFail = 'no-scene'; return null; }
           var live = new Set();
           var seen = new Set();
           var stack = roots.slice();
@@ -737,8 +785,9 @@ enum GameImageCache {
               }
             } catch (e) {}
           }
+          walkOkTotal++;
           return live;
-        } catch (e) { return null; }
+        } catch (e) { walkThrowTotal++; walkLastFail = 'throw'; return null; }
       };
 
       // Build 65 — is the Pixi textureGC readable? On the
@@ -894,6 +943,8 @@ enum GameImageCache {
           if (!nums) return;
           if (nums.items > MAX_ITEMS * 1.5 || nums.pixels > MAX_PX * 1.5) {
             var ev = evictToCap(im);
+            // Build 68: cumulative evictions (diagnostic).
+            try { evictedTotal += ev; } catch (e) {}
             // The sync path logs its own line (evictToCap
             // itself does not log — only sweep() does), so the
             // next OOM investigation can tell the hook fired
@@ -994,6 +1045,24 @@ enum GameImageCache {
           // the pin is working and bounded.
           try { out.hot = hotCount; } catch (e) {}
           try { out.hotPx = hotPx; } catch (e) {}
+          // Build 68 — freeing health (diagnostic only):
+          // cumulative evictions, live-sprite walk outcome
+          // counts + last failure reason, the latest
+          // eviction's live/skipped counts, and whether a
+          // sync eviction fired in the last 30 s (the burst
+          // signal). These are the numbers the 30 s health
+          // line and the termination block report, so the
+          // next crash shows whether the freeing stopped and
+          // why — the build 65 session froze imagesFreed at
+          // 6530 for ~6 minutes with no line saying why.
+          try { out.evicted = evictedTotal; } catch (e) {}
+          try { out.walkOk = walkOkTotal; } catch (e) {}
+          try { out.walkNull = walkNullTotal; } catch (e) {}
+          try { out.walkThrow = walkThrowTotal; } catch (e) {}
+          try { out.walkLastFail = walkLastFail; } catch (e) {}
+          try { out.live = sweepLiveCount; } catch (e) {}
+          try { out.skipped = sweepLiveSkipped; } catch (e) {}
+          try { out.syncRecent = (Date.now() - lastSyncEvictAt < 30000) ? 'yes' : 'no'; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -1180,6 +1249,8 @@ enum GameImageCache {
             } catch (e) {}
           }
           var evicted = evictToCap(im);
+          // Build 68: cumulative evictions (diagnostic).
+          try { evictedTotal += evicted; } catch (e) {}
           if (evicted > 0) {
             send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText() + ', ' + hotStatsText());
           } else if (released.length) {

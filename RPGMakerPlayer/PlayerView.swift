@@ -159,6 +159,9 @@ final class GamePlayer: ObservableObject {
     let playerOpenedAt = Date()
     /// The 10 s heap poll timer (nil when stopped).
     private var heapTimer: Timer?
+    // Build 68: the freeing-health poll timer (30 s, same
+    // lifecycle as the heap poll — it only LOGS, unconditionally).
+    private var healthTimer: Timer?
     /// Last heap reading from any poll, and the last one that was
     /// actually worth logging (the throttle compares against the
     /// logged one, so a slow climb still shows).
@@ -672,10 +675,14 @@ final class GamePlayer: ObservableObject {
         }
         startServer()
         startHeapPolling()
+        // Build 68: the freeing-health line every 30 s —
+        // same lifecycle, unconditional (no shouldLog gate).
+        startHealthPolling()
     }
 
     deinit {
         heapTimer?.invalidate()
+        healthTimer?.invalidate()
         refitWorkItem?.cancel()
     }
 
@@ -722,6 +729,7 @@ final class GamePlayer: ObservableObject {
         baseURL = nil
         preloadURL = nil
         stopHeapPolling()
+        stopHealthPolling()
         consoleHandler.flushRepeatSummary()
         DebugLog.log("http server stopping game=\"\(game.title)\"")
         server.stop()
@@ -1009,6 +1017,45 @@ final class GamePlayer: ObservableObject {
         heapTimer = nil
     }
 
+    /// Build 68: poll the freeing health every 30 s while the
+    /// player is open — the same read-only heap script, but
+    /// the line is written UNCONDITIONALLY (no shouldLog
+    /// gate), so a freeze shows as a flat line instead of
+    /// silence. The build 65 session froze imagesFreed at
+    /// 6530 for ~6 minutes and the heap poll went silent
+    /// because shouldLog stopped firing; this line is the
+    /// evidence the next crash needs. It rides the errors
+    /// ring like the heap line (the 100-line ring survives;
+    /// the 2,000-line debug log does not). ~12 lines in a
+    /// 6-minute session.
+    private func startHealthPolling() {
+        healthTimer?.invalidate()
+        healthTimer = Timer.scheduledTimer(withTimeInterval: GameMemoryDiagnostics.healthInterval, repeats: true) { [weak self] _ in
+            self?.pollFreeingHealth()
+        }
+    }
+
+    /// Stop the health poll (the process died, or the player
+    /// is going away). Same lifecycle as the heap poll.
+    func stopHealthPolling() {
+        healthTimer?.invalidate()
+        healthTimer = nil
+    }
+
+    private func pollFreeingHealth() {
+        guard didLoadGame else { return }
+        webView.evaluateJavaScript(GameMemoryDiagnostics.heapScript) { [weak self] result, _ in
+            guard let self, let text = result as? String,
+                  let reading = GameMemoryDiagnostics.parse(text, at: Date()) else { return }
+            // The health poll keeps the termination report's
+            // last-heap reading fresh (at most 30 s old) even
+            // when the gated heap poll has gone silent.
+            self.lastHeapReading = reading
+            DebugLog.log(GameMemoryDiagnostics.healthLine(for: reading))
+            DebugLog.logError(GameMemoryDiagnostics.healthLine(for: reading))
+        }
+    }
+
     private func pollHeap() {
         guard didLoadGame else { return }
         webView.evaluateJavaScript(GameMemoryDiagnostics.heapScript) { [weak self] result, _ in
@@ -1143,6 +1190,8 @@ final class GamePlayer: ObservableObject {
         // Build 38: the poll stops when the process dies — restart
         // it for the reloaded page (idempotent when already running).
         startHeapPolling()
+        // Build 68: same for the freeing-health poll.
+        startHealthPolling()
         if serverIsRunning, let preloadURL {
             // Re-run the save sync first (it may have changed while
             // the player was open — e.g. a profile import), then the
@@ -1396,6 +1445,7 @@ struct GameWebView: UIViewRepresentable {
             // — the process is dead; reload() restarts it.
             player.logTerminationReport()
             player.stopHeapPolling()
+            player.stopHealthPolling()
             Task { @MainActor in
                 self.player.isLoading = false
                 self.player.loadError = "The game process stopped — this usually means it ran out of memory. Try reloading, and if it keeps happening, tell Kairi at what point it stops."

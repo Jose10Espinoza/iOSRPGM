@@ -101,9 +101,42 @@ import Foundation
 /// pop-in is NOT fixed by this build (too many/large to
 /// preload); only the menu icons, the choice buttons, and
 /// images reused 3+ times are.
+///
+/// Build 68: CORRECTION — build 65 did NOT fix the OOM.
+/// Jose's next build 65 session (2026-12-09 12:25 PST, logs
+/// iOSRPGM-debug-afc763f3.log + iOSRPGM-errors-87b12e25.log)
+/// crashed at 386 s uptime (Scene_Map, 8,424 serves / 8,424
+/// unique paths, NO TypeError); the earlier ~6m33s session
+/// just exited before the kill. Decisive: imagesFreed froze
+/// at 6530 from 19:48:09 to the kill (~5m50s, no heap lines
+/// after 19:48:09) while images kept loading — the
+/// image-clearing STOPS ~6 min in and memory then grows
+/// until the kill, and the heap poll went silent because
+/// `shouldLog()` stopped firing (nothing moved). So build 68
+/// is a DIAGNOSTIC, not a fix: it changes NO behaviour, it
+/// only adds logging so the next crash reveals why the
+/// freeing stops. The heap script merges the freeing-health
+/// fields (cumulative evictions, live-sprite walk outcome
+/// counts + last failure reason, latest eviction's
+/// live/skipped counts, whether a sync eviction fired in the
+/// last 30 s) from `__iosrpgmPixiStores()`; `describe()`
+/// appends them to the last-heap line, so the termination
+/// block carries the summary; and a separate 30 s
+/// freeing-health poll (PlayerView, `healthInterval`) writes
+/// `healthLine(for:)` UNCONDITIONALLY — no `shouldLog` gate
+/// — so a freeze shows as a flat line instead of silence.
+/// The line rides the errors ring like the heap line (the
+/// 100-line ring survives; the 2,000-line debug log does
+/// not). ~12 lines in a 6-minute session.
 enum GameMemoryDiagnostics {
     /// Poll cadence: every 10 s while the player is open.
     static let pollInterval: TimeInterval = 10
+
+    /// Freeing-health cadence (build 68): every 30 s while
+    /// the player is open. The line is written unconditionally
+    /// (no shouldLog gate) so a freeze shows as a flat line
+    /// instead of silence.
+    static let healthInterval: TimeInterval = 30
 
     /// How much the used JS heap must move before a poll writes a
     /// line (10 MB absolute or 10% relative, whichever trips
@@ -199,6 +232,13 @@ enum GameMemoryDiagnostics {
         // Build 66: also merge the hot-set size and px, so
         // the heap line proves the pin is working and
         // bounded.
+        // Build 68: also merge the freeing-health fields —
+        // cumulative evictions, live-sprite walk outcome
+        // counts + last failure reason, latest eviction's
+        // live/skipped counts, and whether a sync eviction
+        // fired in the last 30 s — so the health line and
+        // the termination block can report why the freeing
+        // stops.
         try {
           if (typeof window.__iosrpgmPixiStores === 'function') {
             var ps = JSON.parse(window.__iosrpgmPixiStores());
@@ -216,6 +256,14 @@ enum GameMemoryDiagnostics {
               if (typeof ps.imagesFreed === 'number') out.imagesFreed = ps.imagesFreed;
               if (typeof ps.hot === 'number') out.hot = ps.hot;
               if (typeof ps.hotPx === 'number') out.hotPx = ps.hotPx;
+              if (typeof ps.evicted === 'number') out.evicted = ps.evicted;
+              if (typeof ps.walkOk === 'number') out.walkOk = ps.walkOk;
+              if (typeof ps.walkNull === 'number') out.walkNull = ps.walkNull;
+              if (typeof ps.walkThrow === 'number') out.walkThrow = ps.walkThrow;
+              if (typeof ps.walkLastFail === 'string') out.walkLastFail = ps.walkLastFail;
+              if (typeof ps.live === 'number') out.live = ps.live;
+              if (typeof ps.skipped === 'number') out.skipped = ps.skipped;
+              if (typeof ps.syncRecent === 'string') out.syncRecent = ps.syncRecent;
             }
           }
         } catch (e) {}
@@ -259,6 +307,19 @@ enum GameMemoryDiagnostics {
         // when the sweeper is not installed yet).
         let hotCount: Int?
         let hotPixels: Int?
+        // Build 68: freeing health (nil when the sweeper is
+        // not installed yet) — cumulative evictions,
+        // live-sprite walk outcome counts + last failure
+        // reason, latest eviction's live/skipped counts, and
+        // whether a sync eviction fired in the last 30 s.
+        let evictionsTotal: Int?
+        let walkOk: Int?
+        let walkNull: Int?
+        let walkThrow: Int?
+        let walkLastFail: String?
+        let liveCount: Int?
+        let skippedCount: Int?
+        let syncRecent: String?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -293,6 +354,11 @@ enum GameMemoryDiagnostics {
             imagesFreed: count("imagesFreed"),
             hotCount: count("hot"),
             hotPixels: count("hotPx"),
+            evictionsTotal: count("evicted"),
+            walkOk: count("walkOk"), walkNull: count("walkNull"), walkThrow: count("walkThrow"),
+            walkLastFail: str("walkLastFail"),
+            liveCount: count("live"), skippedCount: count("skipped"),
+            syncRecent: str("syncRecent"),
             at: date
         )
     }
@@ -362,6 +428,9 @@ enum GameMemoryDiagnostics {
     /// Build 65 appends total Images freed on the Canvas
     /// eviction path.
     /// Build 66 appends the hot-set size and px.
+    /// Build 68 appends the freeing-health fields (cumulative
+    /// evictions, walk outcome counts + last failure reason,
+    /// live/skipped, sync eviction in the last 30 s).
     static func describe(_ reading: Reading) -> String {
         let stores = storesFragment(reading)
         if let used = reading.usedMB, let total = reading.totalMB, let limit = reading.limitMB {
@@ -382,7 +451,12 @@ enum GameMemoryDiagnostics {
     /// (renderer=webgl|canvas|unknown|none texGC=yes|no
     /// texMgr=yes|no, plus graphics=no only when Graphics
     /// itself is missing) and the total canvases freed.
-    /// Build 66 appends the hot-set size and px.
+    /// Build 68 appends the freeing-health fields (cumulative
+    /// evictions, live-sprite walk outcome counts + last
+    /// failure reason, latest eviction's live/skipped counts,
+    /// sync eviction in the last 30 s), so the termination
+    /// block's last-heap line carries the summary even if the
+    /// health lines are evicted.
     private static func storesFragment(_ reading: Reading) -> String {
         var parts: [String] = []
         if let managed = reading.managedTextures { parts.append("pixiManaged=\(managed)") }
@@ -394,11 +468,49 @@ enum GameMemoryDiagnostics {
         if let freed = reading.imagesFreed { parts.append("imagesFreed=\(freed)") }
         if let hot = reading.hotCount { parts.append("hot=\(hot)") }
         if let hotPx = reading.hotPixels { parts.append("hotPx=\(hotPx)") }
+        if let evicted = reading.evictionsTotal { parts.append("evicted=\(evicted)") }
+        if let ok = reading.walkOk { parts.append("walkOk=\(ok)") }
+        if let nulls = reading.walkNull { parts.append("walkNull=\(nulls)") }
+        if let throws = reading.walkThrow { parts.append("walkThrow=\(throws)") }
+        if let reason = reading.walkLastFail { parts.append("walkLastFail=\(reason)") }
+        if let live = reading.liveCount { parts.append("live=\(live)") }
+        if let skipped = reading.skippedCount { parts.append("skipped=\(skipped)") }
+        if let sync = reading.syncRecent { parts.append("syncRecent=\(sync)") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
         if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
         if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }
         if let texMgr = reading.textureManagerPresent { parts.append("texMgr=\(texMgr)") }
         return parts.isEmpty ? "" : " " + parts.joined(separator: " ")
+    }
+
+    /// Build 68: the one line the 30 s freeing-health poll
+    /// writes, UNCONDITIONALLY (no shouldLog gate) — so a
+    /// freeze shows as a flat line instead of silence. Only
+    /// fields present in the reading are included, in a fixed
+    /// order: cumulative evictions, the freed totals, the hot
+    /// set, the cache size, the live-sprite walk outcome
+    /// counts + last failure reason, the latest eviction's
+    /// live/skipped counts, and whether a sync eviction fired
+    /// in the last 30 s. Same timestamp format as the heap
+    /// line (the caller adds it); the "memory freeing health:"
+    /// prefix makes the line greppable in the errors ring.
+    static func healthLine(for reading: Reading) -> String {
+        var parts: [String] = []
+        if let evicted = reading.evictionsTotal { parts.append("evicted=\(evicted)") }
+        if let freed = reading.imagesFreed { parts.append("imagesFreed=\(freed)") }
+        if let destroyed = reading.texturesDestroyed { parts.append("texDestroyed=\(destroyed)") }
+        if let freed = reading.canvasesFreed { parts.append("canvasFreed=\(freed)") }
+        if let hot = reading.hotCount { parts.append("hot=\(hot)") }
+        if let hotPx = reading.hotPixels { parts.append("hotPx=\(hotPx)") }
+        if let cache = reading.imageCache { parts.append("cache=\(cache)") }
+        if let ok = reading.walkOk { parts.append("walkOk=\(ok)") }
+        if let nulls = reading.walkNull { parts.append("walkNull=\(nulls)") }
+        if let throws = reading.walkThrow { parts.append("walkThrow=\(throws)") }
+        if let reason = reading.walkLastFail { parts.append("walkLastFail=\(reason)") }
+        if let live = reading.liveCount { parts.append("live=\(live)") }
+        if let skipped = reading.skippedCount { parts.append("skipped=\(skipped)") }
+        if let sync = reading.syncRecent { parts.append("syncRecent=\(sync)") }
+        return "memory freeing health: " + (parts.isEmpty ? "no freeing data yet" : parts.joined(separator: " "))
     }
 
     /// ISO-8601 timestamp for a reading's date (build 63: the
