@@ -155,6 +155,75 @@ import Foundation
 /// plus an explicit line when the expected key
 /// `RPG FileRPG drill_global` is absent. Runs at document
 /// start (once LZString exists) and on every caught error.
+///
+/// Build 52 — the second crash exposed by the guard
+/// (MOG_AnimatedText:163), and build 51's diagnostics did NOT
+/// fire on device. Read from Jose's 2026-12-08 16:07 PST test
+/// (log iOSRPGM-debug-83078f88.log + errors file
+/// iOSRPGM-errors-3793c7be.log): a DIFFERENT save file crashed
+/// with top frame MOG_AnimatedText.js:163:55; the
+/// EventMutiSwitch guard HELD (no :210 frame anywhere). Why the
+/// build 51 diagnostics produced NOTHING — not eviction (the
+/// second error at 00:06:14 is INSIDE the visible main-log
+/// window, and the ring is never evicted): the stack proves the
+/// update path BYPASSES SceneManager.update — bottom frames are
+/// YEP_X_CoreUpdatesOpt:7930/7941 -> Drill wrappers :596/:326
+/// -> rpg_managers:2018 (updateScene), with NO
+/// SceneManager.update frame whose try/catch calls
+/// catchException. YEP_X_CoreUpdatesOpt replaces the
+/// SceneManager main-loop functions with 1.4.0/1.5.x base code
+/// (Yanfly's own wiki: "adds in the updates and new functions
+/// from the versions leading up to 1.5.2", "utilizing the 1.4.0
+/// source code"), so errors thrown in updateScene never reach
+/// catchException. The error is caught by YEP's own driver,
+/// whose only trace is a console.error(e.stack) call — which
+/// is why the ring has ONLY console.error entries. And the
+/// early poll-installed catchException wrap is likely clobbered
+/// anyway: YEP loads AFTER rpg_managers.js and redefines the
+/// SceneManager functions our wrap landed on. (No device log
+/// ever contains "crash wrap installed:
+/// SceneManager.catchException" — the wrap never survived to a
+/// device log.) Fix: hook the paths the error demonstrably
+/// takes, redundantly — (a) a continuous re-wrap watchdog
+/// (500 ms, never cleared) for catchException + onError, so a
+/// plugin redefinition cannot kill the wrap; (b) a
+/// Graphics.printError wrap (same watchdog): MV's
+/// catchException calls printError(e.name, e.message) before
+/// console.error, and the red error screen demonstrably
+/// appears on device, so printError IS called with (name,
+/// message) — the most reliable message capture, with a 2 s
+/// dedupe key so it never double-posts when the catchException
+/// wrap already posted the same error; (c) a console.error
+/// backstop in GameConsole (GameInput.swift): when
+/// console.error is called with a stack-like string, fire the
+/// crash-lines fetch — the path errors demonstrably take. The
+/// load diagnostics now post as kind 'crashdiag' (ring)
+/// instead of kind 'crash' (main log only, evicted by the
+/// 2000-line cap). MOG_AnimatedText (130-180, marks
+/// 144/154/163) and YEP_X_CoreUpdatesOpt (7890-7950, marks
+/// 7901/7930/7941) join the document-start FILES list, so the
+/// next log has the exact lines even if the on-error fetch
+/// fails. The MOG fix (Claude §6B, triggered because the guard
+/// exposed a second crash): a generic backfill after
+/// DataManager.extractSaveContents — for each map event,
+/// construct a fresh Game_Event and copy any OWN property the
+/// loaded object lacks; NEVER overwrite saved state. The exact
+/// MOG line-163 read is still UNCONFIRMED (Moghunter's source
+/// is only in the 108 MB master demo; the fixed diagnostic
+/// reads it from the running game on the next device run) —
+/// the backfill is the general remedy for the proven class of
+/// bug (init-only fields missing from JsonEx-restored old
+/// saves), and its summary line names the properties it
+/// added, so the next log shows whether the MOG field was
+/// among them. If the crash recurs, the ring will hold the
+/// message + the lines, and the next build targets the exact
+/// read. The second error (YEP_X_CoreUpdatesOpt:7901, 18 s
+/// after the first, main loop frozen at frameCount=11266883)
+/// is most likely the same broken state throwing again — the
+/// loop never stopped because catchException never ran, so
+/// SceneManager.stop() never ran. The on-error fetch (generic
+/// frame parser) and the FILES addition capture lines
+/// 7890-7950 on the next run to confirm.
 enum GameCrashDiagnostics {
     /// Injected at document start, after the boot diagnostics.
     /// It waits for DataManager to exist before wrapping, so it
@@ -204,7 +273,24 @@ enum GameCrashDiagnostics {
         // logs two 404 failure lines — that itself says the
         // game has no Drill plugins.
         { url: 'js/plugins/Drill_EventMutiSwitch.js', ranges: [[190, 220], [305, 320]], marks: [199, 210, 314] },
-        { url: 'js/plugins/Drill_EventAutoTrigger.js', ranges: [[872, 890], [1245, 1260], [1320, 1340]], marks: [881, 1251, 1329] }
+        { url: 'js/plugins/Drill_EventAutoTrigger.js', ranges: [[872, 890], [1245, 1260], [1320, 1340]], marks: [881, 1251, 1329] },
+        // Build 52 — the second crash exposed by the guard: a
+        // different save dies with top frame
+        // MOG_AnimatedText.js:163:55, via :154:61, called from
+        // Drill_MouseTriggerPicture.js:459 during Spriteset_Map
+        // update, with a second MOG frame at :144:42 (called
+        // from rpg_sprites.js:2261). Moghunter's source is only
+        // in the 108 MB master demo — not published anywhere
+        // searchable — so the running game is the only copy, the
+        // way the Drill lines above are read. The second error
+        // (YEP_X_CoreUpdatesOpt.js:7901:22, 18 s after the
+        // first) gets the same treatment: the driver frames
+        // :7930/:7941 sit at the BOTTOM of both stacks, i.e.
+        // YEP's code drives the update loop that bypasses
+        // SceneManager.update's try/catch — the next log must
+        // show what those lines do.
+        { url: 'js/plugins/MOG_AnimatedText.js', ranges: [[130, 180]], marks: [144, 154, 163] },
+        { url: 'js/plugins/YEP_X_CoreUpdatesOpt.js', ranges: [[7890, 7950]], marks: [7901, 7930, 7941] }
       ];
 
       function trunc(s) {
@@ -474,59 +560,197 @@ enum GameCrashDiagnostics {
         }, 100);
       })();
 
-      // ---------- SceneManager.catchException wrap (build 51) ----------
-      // Why: MV's catchException calls console.error(e.stack) — and
-      // JavaScriptCore's stack is frames only, no name/message line
-      // — so the build 50 error ring's first line was a stack frame
-      // and the message is still unknown. This wraps catchException
-      // (poll-installed, guarded against double-wrap) and posts
-      // e.name + ': ' + e.message plus the stack as ONE kind
-      // 'error' message, so the message is the ring's first line;
-      // then it fires the on-error file-lines fetch and the Drill
-      // state log, and calls the original — the red error screen
-      // still appears exactly as before. The wrapper also records
-      // the stack in window.__iosrpgmCaughtStack so the
-      // GameConsole console.error wrapper can skip the duplicate
-      // post MV's original makes a moment later (without the skip
-      // the ring would hold two ~60-line copies and the message
-      // line would be evicted — the ring keeps the last 100).
-      var catchTries = 0;
-      var catchTimer = setInterval(function () {
-        catchTries++;
+      // ---------- Error hooks watchdog (build 52) ----------
+      // Why the build 51 one-shot catchException wrap never
+      // fired on device (see the header comment): the update
+      // path bypasses SceneManager.update, and YEP redefines
+      // the SceneManager functions AFTER an early wrap lands.
+      // This watchdog runs every 500 ms for the whole session
+      // and (re-)wraps three functions whenever they exist and
+      // are not already ours:
+      //   SceneManager.catchException(e) — posts name+message+
+      //     stack as one kind 'error' message, fires the
+      //     on-error lines + drill state, then calls the
+      //     original (red screen intact).
+      //   SceneManager.onError — MV's window-error handler;
+      //     extracts a message + stack from whatever it is
+      //     called with (an Error, an ErrorEvent, or
+      //     window.onerror's (message, source, lineno, colno,
+      //     error) args) and posts the same way, then calls
+      //     the original.
+      //   Graphics.printError(name, message) — the most
+      //     reliable hook: MV's catchException calls
+      //     printError(name, message) before console.error,
+      //     and the red error screen demonstrably appears on
+      //     device, so printError IS called with the message.
+      //     Posts kind 'error' `name: message` (one line —
+      //     the stack follows from the console.error backstop),
+      //     fires the drill state, then calls the original
+      //     (the red screen still draws). A 2 s dedupe key
+      //     (window.__iosrpgmErrorPostedKey) stops it
+      //     double-posting when the catchException wrap already
+      //     posted the same error a moment earlier — and the
+      //     GameConsole 'error' listener consults the same key
+      //     (GameInput.swift) so an uncaught error is posted
+      //     once across all four hooks.
+      // Re-wraps are logged (capped at 5 per function, then a
+      // "further re-wraps suppressed" line) so the log shows a
+      // plugin redefining the functions without flooding.
+      function noteErrorPosted(key) {
         try {
-          if (typeof window.SceneManager !== 'undefined' && SceneManager &&
-              typeof SceneManager.catchException === 'function') {
-            clearInterval(catchTimer);
-            if (!SceneManager.catchException.__iosrpgmWrapped) {
-              var origCatch = SceneManager.catchException;
-              var wrappedCatch = function (e) {
-                try {
-                  var name = (e && e.name) ? String(e.name) : 'Error';
-                  var msg = (e && e.message) ? String(e.message) : String(e);
-                  var stack = (e && e.stack) ? String(e.stack) : '';
-                  try { window.__iosrpgmCaughtStack = stack; } catch (e2) {}
-                  try {
-                    window.webkit.messageHandlers.rpgConsole.postMessage({
-                      kind: 'error',
-                      message: name + ': ' + msg + (stack ? '\\n' + stack : ''),
-                      source: '', line: 0
-                    });
-                  } catch (e2) {}
-                  try { fetchCrashLinesForStack(stack); } catch (e2) {}
-                  try { logDrillState('crashdiag'); } catch (e2) {}
-                } catch (e2) {}
-                return origCatch.apply(this, arguments);
-              };
-              wrappedCatch.__iosrpgmWrapped = true;
-              SceneManager.catchException = wrappedCatch;
+          window.__iosrpgmErrorPostedKey = key;
+          window.__iosrpgmErrorPostedAt = Date.now();
+        } catch (e) {}
+      }
+      function errorPostedRecently(key) {
+        try {
+          if (!key) return false;
+          var pk = window.__iosrpgmErrorPostedKey;
+          var pa = window.__iosrpgmErrorPostedAt || 0;
+          if (!pk || (Date.now() - pa) >= 2000) return false;
+          return pk === key || pk.indexOf(key) >= 0 || key.indexOf(pk) >= 0;
+        } catch (e) {}
+        return false;
+      }
+      function postErrorMessage(name, msg, stack) {
+        try {
+          var key = name + ': ' + msg;
+          if (errorPostedRecently(key)) return false;
+          noteErrorPosted(key);
+          try { window.__iosrpgmCaughtStack = stack || ''; } catch (e2) {}
+          try {
+            window.webkit.messageHandlers.rpgConsole.postMessage({
+              kind: 'error',
+              message: key + (stack ? '\\n' + stack : ''),
+              source: '', line: 0
+            });
+          } catch (e2) {}
+          return true;
+        } catch (e) {}
+        return false;
+      }
+      var rewrapCounts = { catchException: 0, onError: 0, printError: 0 };
+      function logRewrap(fnName, slot) {
+        try {
+          rewrapCounts[slot] = (rewrapCounts[slot] || 0) + 1;
+          if (rewrapCounts[slot] <= 5) send('crash wrap re-installed: ' + fnName + ' (a plugin redefined it — count ' + rewrapCounts[slot] + ')');
+          else if (rewrapCounts[slot] === 6) send('crash wrap: further ' + fnName + ' re-wraps suppressed');
+        } catch (e) {}
+      }
+      var wrapState = { catchException: false, onError: false, printError: false };
+      function wrapCatchException() {
+        try {
+          if (typeof window.SceneManager === 'undefined' || !SceneManager ||
+              typeof SceneManager.catchException !== 'function') return false;
+          if (SceneManager.catchException.__iosrpgmWrapped) return false;
+          var origCatch = SceneManager.catchException;
+          var wrappedCatch = function (e) {
+            try {
+              var name = (e && e.name) ? String(e.name) : 'Error';
+              var msg = (e && e.message) ? String(e.message) : String(e);
+              var stack = (e && e.stack) ? String(e.stack) : '';
+              postErrorMessage(name, msg, stack);
+              try { fetchCrashLinesForStack(stack); } catch (e2) {}
+              try { logDrillState('crashdiag'); } catch (e2) {}
+            } catch (e2) {}
+            return origCatch.apply(this, arguments);
+          };
+          wrappedCatch.__iosrpgmWrapped = true;
+          SceneManager.catchException = wrappedCatch;
+          return true;
+        } catch (e) { return false; }
+      }
+      function wrapOnError() {
+        try {
+          if (typeof window.SceneManager === 'undefined' || !SceneManager ||
+              typeof SceneManager.onError !== 'function') return false;
+          if (SceneManager.onError.__iosrpgmWrapped) return false;
+          var origOnError = SceneManager.onError;
+          var wrappedOnError = function () {
+            try {
+              var name = 'Error', msg = '', stack = '';
+              var a0 = arguments[0];
+              if (a0 && typeof a0 === 'object') {
+                if (a0.error && a0.error.stack) {
+                  stack = String(a0.error.stack);
+                  msg = a0.message ? String(a0.message) : '';
+                  name = (a0.error.name) ? String(a0.error.name) : 'Error';
+                } else if (a0.stack) {
+                  stack = String(a0.stack);
+                  msg = a0.message ? String(a0.message) : String(a0);
+                  name = a0.name ? String(a0.name) : 'Error';
+                } else if (a0.message) {
+                  msg = String(a0.message);
+                }
+              } else if (typeof a0 === 'string') {
+                msg = a0;
+                var a4 = arguments[4];
+                if (a4 && a4.stack) {
+                  stack = String(a4.stack);
+                  name = a4.name ? String(a4.name) : 'Error';
+                }
+              }
+              if (msg) postErrorMessage(name, msg, stack);
+              if (stack) { try { fetchCrashLinesForStack(stack); } catch (e2) {} }
+              try { logDrillState('crashdiag'); } catch (e2) {}
+            } catch (e2) {}
+            return origOnError.apply(this, arguments);
+          };
+          wrappedOnError.__iosrpgmWrapped = true;
+          SceneManager.onError = wrappedOnError;
+          return true;
+        } catch (e) { return false; }
+      }
+      function wrapPrintError() {
+        try {
+          if (typeof window.Graphics === 'undefined' || !Graphics ||
+              typeof Graphics.printError !== 'function') return false;
+          if (Graphics.printError.__iosrpgmWrapped) return false;
+          var origPrintError = Graphics.printError;
+          var wrappedPrintError = function (name, message) {
+            try {
+              var n = (name != null) ? String(name) : 'Error';
+              var m = (message != null) ? String(message) : '';
+              if (m) {
+                postErrorMessage(n, m, '');
+                try { logDrillState('crashdiag'); } catch (e2) {}
+              }
+            } catch (e2) {}
+            return origPrintError.apply(this, arguments);
+          };
+          wrappedPrintError.__iosrpgmWrapped = true;
+          Graphics.printError = wrappedPrintError;
+          return true;
+        } catch (e) { return false; }
+      }
+      setInterval(function () {
+        try {
+          if (wrapCatchException()) {
+            if (!wrapState.catchException) {
+              wrapState.catchException = true;
               send('crash wrap installed: SceneManager.catchException (name+message first, then on-error lines + drill state)');
+            } else {
+              logRewrap('SceneManager.catchException', 'catchException');
             }
-          } else if (catchTries >= 300) {
-            clearInterval(catchTimer);
-            send('crash wrap: SceneManager.catchException never appeared after 30s — no message wrap installed');
           }
-        } catch (e) { clearInterval(catchTimer); }
-      }, 100);
+          if (wrapOnError()) {
+            if (!wrapState.onError) {
+              wrapState.onError = true;
+              send('crash wrap installed: SceneManager.onError (message + on-error lines)');
+            } else {
+              logRewrap('SceneManager.onError', 'onError');
+            }
+          }
+          if (wrapPrintError()) {
+            if (!wrapState.printError) {
+              wrapState.printError = true;
+              send('crash wrap installed: Graphics.printError (name+message for the red error screen)');
+            } else {
+              logRewrap('Graphics.printError', 'printError');
+            }
+          }
+        } catch (e) {}
+      }, 500);
 
       // ---------- Drill _drill_EMS guard + setupPage wrapper (build 51, revised brief) ----------
       // Root cause (Claude, from the plugin source): line 210 does
@@ -600,6 +824,10 @@ enum GameCrashDiagnostics {
       }, 100);
 
       // ---------- load + _drill_EMS count diagnostics (build 51, revised brief) ----------
+      // Build 52: the two load lines now post as kind 'crashdiag' (ring)
+      // instead of kind 'crash' (main log only) — build 51's log proved
+      // the 2000-line cap evicts them before Jose sends the log.
+      // The §6B generic backfill (below) rides the same install poll.
       // The old-save theory needs an on-device check: on every Load,
       // log the slot id + header; at the first Game_Map.setup after
       // a load, log how many $gameMap.events() lack _drill_EMS and
@@ -632,13 +860,99 @@ enum GameCrashDiagnostics {
                   } catch (e2) {}
                   var hText = '(none)';
                   try { hText = header ? JSON.stringify(header).slice(0, 200) : '(none)'; } catch (e2) {}
-                  send('crash load: slot=' + savefileId + ' header=' + hText);
+                  sendKind('crashdiag', 'crash load: slot=' + savefileId + ' header=' + hText);
                   lastLoadSlot = savefileId;
                 } catch (e2) {}
                 return origLoadGame.apply(this, arguments);
               };
               wrappedLoadGame.__iosrpgmWrapped = true;
               DataManager.loadGame = wrappedLoadGame;
+            }
+            // Build 52 — §6B generic backfill (Claude): the
+            // _drill_EMS guard exposed a second crash
+            // (MOG_AnimatedText:163 on a different save), same
+            // class — a field created only in initialize() is
+            // missing from a JsonEx-restored old save. After
+            // extractSaveContents, for each map event construct
+            // a fresh Game_Event and copy any OWN property the
+            // loaded object lacks; NEVER overwrite saved state.
+            // Full construction when the map data is there
+            // ($dataMap.events[eventId] exists — runs every
+            // initialize alias, including the plugin ones);
+            // otherwise a character-initialize-only template
+            // (Object.create(Game_Event.prototype) +
+            // Game_Character.prototype.initialize — map-data
+            // free, so it works on a fresh boot from the title
+            // when $dataMap is still null). Page-derived field
+            // NAMES are fixed by clearPageSettings and already
+            // present on any saved event, so a stale $dataMap
+            // can only supply init-time/plugin fields here.
+            // Per-event try/catch so one bad event can't break
+            // the load; events with no entry in $dataMap.events
+            // are skipped. One summary line as kind 'crashdiag'
+            // (ring): events backfilled / total, properties
+            // added, ms, property names (first 8, deduped) — so
+            // the next log shows whether the MOG field was
+            // among them.
+            if (typeof DataManager.extractSaveContents === 'function' &&
+                !DataManager.extractSaveContents.__iosrpgmWrapped) {
+              var origExtract = DataManager.extractSaveContents;
+              var wrappedExtract = function (contents) {
+                var r = origExtract.apply(this, arguments);
+                try {
+                  var t0 = Date.now();
+                  var evs = ($gameMap && typeof $gameMap.events === 'function') ? $gameMap.events() : null;
+                  var totalEv = evs ? evs.length : 0;
+                  var backfilled = 0, propsAdded = 0;
+                  var namesSeen = {}, namesList = [];
+                  if (evs && typeof window.Game_Event === 'function' &&
+                      typeof window.Game_Character === 'function') {
+                    for (var bi = 0; bi < evs.length; bi++) {
+                      try {
+                        var ev = evs[bi];
+                        if (!ev || typeof ev.eventId !== 'function') continue;
+                        var eid = ev.eventId();
+                        // When $dataMap exists but has no entry for this
+                        // event, skip it (not this map's event). When
+                        // $dataMap is null (fresh boot from the title),
+                        // proceed: the fallback template below needs no
+                        // map data, so the backfill still runs.
+                        var dataEv = ($dataMap && $dataMap.events) ? $dataMap.events[eid] : null;
+                        if ($dataMap && !dataEv) continue;
+                        var fresh = null;
+                        try {
+                          fresh = new Game_Event($gameMap.mapId(), eid);
+                        } catch (e4) { fresh = null; }
+                        if (!fresh) {
+                          try {
+                            fresh = Object.create(Game_Event.prototype);
+                            Game_Character.prototype.initialize.call(fresh);
+                            fresh._mapId = $gameMap.mapId();
+                            fresh._eventId = eid;
+                          } catch (e4) { fresh = null; }
+                        }
+                        if (!fresh) continue;
+                        var added = 0;
+                        for (var pk in fresh) {
+                          if (!Object.prototype.hasOwnProperty.call(fresh, pk)) continue;
+                          if (Object.prototype.hasOwnProperty.call(ev, pk)) continue;
+                          try { ev[pk] = fresh[pk]; added++; } catch (e4) {}
+                          if (!namesSeen[pk]) { namesSeen[pk] = true; namesList.push(pk); }
+                        }
+                        if (added > 0) { backfilled++; propsAdded += added; }
+                      } catch (e3) {}
+                    }
+                  }
+                  var ms = Date.now() - t0;
+                  sendKind('crashdiag', 'crash backfill: events=' + backfilled + '/' + totalEv +
+                    ' propsAdded=' + propsAdded + ' ms=' + ms +
+                    ' props=[' + namesList.slice(0, 8).join(',') + ']' +
+                    (namesList.length > 8 ? ' (+' + (namesList.length - 8) + ' more)' : ''));
+                } catch (e2) {}
+                return r;
+              };
+              wrappedExtract.__iosrpgmWrapped = true;
+              DataManager.extractSaveContents = wrappedExtract;
             }
             if (!DataManager.setupNewGame.__iosrpgmWrapped) {
               var origNewGame = DataManager.setupNewGame;
@@ -667,7 +981,7 @@ enum GameCrashDiagnostics {
                         }
                       } else { ok = false; }
                     } catch (e2) { ok = false; }
-                    send('crash load: slot=' + slot + ' map setup: _drill_EMS missing=' + missing + '/' + total +
+                    sendKind('crashdiag', 'crash load: slot=' + slot + ' map setup: _drill_EMS missing=' + missing + '/' + total +
                       (ok ? '' : ' (events unreadable)') + ' — imported save should show nonzero, fresh in-app save zero');
                   }
                 } catch (e2) {}

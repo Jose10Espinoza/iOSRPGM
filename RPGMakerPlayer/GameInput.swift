@@ -84,7 +84,24 @@ enum GameConsole {
           msg += ' | stack: ' + stack;
         }
         if (msg.length > 2000) msg = msg.slice(0, 2000);
-        send('error', msg, ev.filename || '', ev.lineno || 0);
+        // Build 52: share the dedupe key with the crash script's
+        // error hooks (catchException / onError / printError) so
+        // one error is posted once across all four hooks. If the
+        // crash script already posted this message in the last
+        // 2 s, skip the post (the fetch + drill state below still
+        // run — the fetch dedupes by stack). Otherwise record the
+        // key so the hooks can dedupe against this post.
+        var skipPost = false;
+        try {
+          var pk = window.__iosrpgmErrorPostedKey;
+          var pa = window.__iosrpgmErrorPostedAt || 0;
+          var em = ev.message || 'unknown error';
+          if (pk && (Date.now() - pa) < 2000 && (pk === em || pk.indexOf(em) >= 0 || em.indexOf(pk) >= 0)) skipPost = true;
+        } catch (e) {}
+        if (!skipPost) {
+          send('error', msg, ev.filename || '', ev.lineno || 0);
+          try { window.__iosrpgmErrorPostedKey = ev.message || 'unknown error'; window.__iosrpgmErrorPostedAt = Date.now(); } catch (e) {}
+        }
         // Build 51: uncaught errors never reach
         // SceneManager.catchException, so fire the on-error
         // file-lines fetch + drill state here too (the crash
@@ -129,6 +146,31 @@ enum GameConsole {
                 joined === window.__iosrpgmCaughtStack);
             } catch (e) {}
             if (!dup) send(kind, joined, '', 0);
+            // Build 52: the console.error backstop — YEP's driver
+            // catches the error and its only trace is
+            // console.error(e.stack), which never reaches
+            // catchException or the window 'error' listener. When
+            // console.error is called with a stack-like string
+            // (contains ".js:<digits>:" frames) or an argument
+            // with a .stack string, fire the crash-lines fetch
+            // with the stack text — the path errors demonstrably
+            // take. Runs even when the post above was skipped as
+            // a duplicate (the fetch dedupes identical stacks in
+            // JS), so a message-only dedupe can never lose the
+            // lines. The lines arrive as kind 'crashdiag' (ring).
+            if (kind === 'console.error') {
+              try {
+                var stackText = '';
+                if (/\\.js:\\d+:/.test(joined)) stackText = joined;
+                else {
+                  for (var si = 0; si < arguments.length; si++) {
+                    var sa = arguments[si];
+                    if (sa && typeof sa.stack === 'string' && sa.stack) { stackText = sa.stack; break; }
+                  }
+                }
+                if (stackText && typeof window.__iosrpgmFetchCrashLines === 'function') window.__iosrpgmFetchCrashLines(stackText);
+              } catch (e2) {}
+            }
           } catch (e) {}
           orig.apply(console, arguments);
         };
