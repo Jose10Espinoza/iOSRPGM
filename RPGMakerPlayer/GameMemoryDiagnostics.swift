@@ -83,6 +83,24 @@ import Foundation
 /// fires on its movement (≥10) like texture destroys and
 /// canvases freed, so the poll does not go silent while the
 /// new counter moves.
+///
+/// Build 66: build 65 fixed the OOM (Jose's 2026-12-09 11:35
+/// PST session, logs iOSRPGM-debug-ba2a7302.log +
+/// iOSRPGM-errors-1c43998a.log: NO webContentProcessDidTerminate
+/// in ~6m33s, normal "server stopping" exit; imagesFreed
+/// climbed 779 -> 3140 -> 6530), but eviction clears Images,
+/// so menu / CG / choice images must re-fetch + re-decode on
+/// first use in a session (1-2 s pop-in). The sweeper now pins
+/// the hot set (URLs loaded 3+ times, max 100 URLs / 50M px)
+/// and warms it at boot from localStorage. The heap script
+/// merges the hot-set size and px (`hot` / `hotPx`) from
+/// `__iosrpgmPixiStores()`, `shouldLog()` fires on hot-set
+/// movement (size by >=5, px by >=5M), and `describe()`
+/// appends `hot=<n> hotPx=<n>` — so the next log proves the
+/// pin is working and bounded. The CG gallery first-open
+/// pop-in is NOT fixed by this build (too many/large to
+/// preload); only the menu icons, the choice buttons, and
+/// images reused 3+ times are.
 enum GameMemoryDiagnostics {
     /// Poll cadence: every 10 s while the player is open.
     static let pollInterval: TimeInterval = 10
@@ -178,6 +196,9 @@ enum GameMemoryDiagnostics {
         // canvases freed on the no-BaseTexture path — so the
         // heap line says which renderer the game uses and
         // whether the Pixi reads can ever work.
+        // Build 66: also merge the hot-set size and px, so
+        // the heap line proves the pin is working and
+        // bounded.
         try {
           if (typeof window.__iosrpgmPixiStores === 'function') {
             var ps = JSON.parse(window.__iosrpgmPixiStores());
@@ -193,6 +214,8 @@ enum GameMemoryDiagnostics {
               if (typeof ps.graphics === 'string') out.graphics = ps.graphics;
               if (typeof ps.canvasFreed === 'number') out.canvasFreed = ps.canvasFreed;
               if (typeof ps.imagesFreed === 'number') out.imagesFreed = ps.imagesFreed;
+              if (typeof ps.hot === 'number') out.hot = ps.hot;
+              if (typeof ps.hotPx === 'number') out.hotPx = ps.hotPx;
             }
           }
         } catch (e) {}
@@ -232,6 +255,10 @@ enum GameMemoryDiagnostics {
         // Build 65: total Images freed on the Canvas eviction
         // path (live-set-guarded Image clear).
         let imagesFreed: Int?
+        // Build 66: hot-set size and total nominal px (nil
+        // when the sweeper is not installed yet).
+        let hotCount: Int?
+        let hotPixels: Int?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -264,6 +291,8 @@ enum GameMemoryDiagnostics {
             textureManagerPresent: str("texMgr"), graphicsPresent: str("graphics"),
             canvasesFreed: count("canvasFreed"),
             imagesFreed: count("imagesFreed"),
+            hotCount: count("hot"),
+            hotPixels: count("hotPx"),
             at: date
         )
     }
@@ -298,13 +327,18 @@ enum GameMemoryDiagnostics {
         // heap itself barely moved.
         // Build 64: canvases freed moving by 10+ is the same
         // signal on the no-BaseTexture path.
+        // Build 66: hot-set movement is the same signal for
+        // the pin — size by 5+, px by 5M+ (about 3-4
+        // full-screen frames).
         let managedDelta = abs((reading.managedTextures ?? 0) - (last.managedTextures ?? 0))
         let destroyedDelta = abs((reading.texturesDestroyed ?? 0) - (last.texturesDestroyed ?? 0))
         let texPxDelta = abs((reading.texturePixels ?? 0) - (last.texturePixels ?? 0))
         let canvasFreedDelta = abs((reading.canvasesFreed ?? 0) - (last.canvasesFreed ?? 0))
         let imagesFreedDelta = abs((reading.imagesFreed ?? 0) - (last.imagesFreed ?? 0))
+        let hotDelta = abs((reading.hotCount ?? 0) - (last.hotCount ?? 0))
+        let hotPxDelta = abs((reading.hotPixels ?? 0) - (last.hotPixels ?? 0))
         let gcIdleChanged = reading.gcMaxIdle != last.gcMaxIdle
-        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || gcIdleChanged { return true }
+        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || hotDelta >= 5 || hotPxDelta >= 5_000_000 || gcIdleChanged { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -327,6 +361,7 @@ enum GameMemoryDiagnostics {
     /// total canvases freed in the same fragment.
     /// Build 65 appends total Images freed on the Canvas
     /// eviction path.
+    /// Build 66 appends the hot-set size and px.
     static func describe(_ reading: Reading) -> String {
         let stores = storesFragment(reading)
         if let used = reading.usedMB, let total = reading.totalMB, let limit = reading.limitMB {
@@ -347,6 +382,7 @@ enum GameMemoryDiagnostics {
     /// (renderer=webgl|canvas|unknown|none texGC=yes|no
     /// texMgr=yes|no, plus graphics=no only when Graphics
     /// itself is missing) and the total canvases freed.
+    /// Build 66 appends the hot-set size and px.
     private static func storesFragment(_ reading: Reading) -> String {
         var parts: [String] = []
         if let managed = reading.managedTextures { parts.append("pixiManaged=\(managed)") }
@@ -356,6 +392,8 @@ enum GameMemoryDiagnostics {
         if let destroyed = reading.texturesDestroyed { parts.append("texDestroyed=\(destroyed)") }
         if let freed = reading.canvasesFreed { parts.append("canvasFreed=\(freed)") }
         if let freed = reading.imagesFreed { parts.append("imagesFreed=\(freed)") }
+        if let hot = reading.hotCount { parts.append("hot=\(hot)") }
+        if let hotPx = reading.hotPixels { parts.append("hotPx=\(hotPx)") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
         if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
         if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }

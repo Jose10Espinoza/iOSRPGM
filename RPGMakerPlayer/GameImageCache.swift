@@ -217,6 +217,37 @@ import Foundation
 /// handling, server headers, game files, plugin order,
 /// choice watcher, and build 62 layer repair are all
 /// unchanged.
+///
+/// Build 66: build 65 fixed the OOM (Jose's 2026-12-09 11:35
+/// PST session, logs iOSRPGM-debug-ba2a7302.log +
+/// iOSRPGM-errors-1c43998a.log: NO webContentProcessDidTerminate
+/// in ~6m33s, 19:26:32 -> 19:33:05, normal "server stopping"
+/// exit — longer than all three kills, 443 s / 306 s / 122 s;
+/// imagesFreed climbed 779 -> 3140 -> 6530; exit heap
+/// imageCache=300, cacheReserved=272, renderer=canvas), but
+/// the fix has a cost Jose reported with a video: first-open
+/// pop-in — the pause menu / CG textures load one by one the
+/// first time, then instant; the choice menu takes 1-2 s to
+/// pop up after the question. The mechanism is the trade-off
+/// of the eviction: evicted images must re-fetch from the
+/// local server and re-decode on first use. So build 66 pins
+/// the hot set: a URL loaded 3 times becomes hot and is then
+/// exempt from eviction (5 s sweep + sync hook) and from
+/// Image clearing, bounded to 100 URLs / 50M nominal px, and
+/// its cache entry is reserved with a dedicated id so the
+/// engine's own _truncateCache (10M-px budget, holds only
+/// reserved / not-ready bitmaps) cannot evict it either; the
+/// hot URL list is persisted to localStorage and warmed at
+/// boot (3 at a time, only under the cap and with no burst in
+/// progress) so the first menu/choice in a session is instant
+/// for images that were hot last session. The CG gallery
+/// first-open pop-in is NOT fixed by this build — the CG
+/// thumbnails are too many and too large to preload; only the
+/// menu icons, the choice buttons, and images reused 3+ times
+/// are. The cap (300/100M), sync eviction (1.5x), 5 s sweep,
+/// Pixi GC idle handling, live-sprite guard, server headers,
+/// game files, plugin order, choice watcher, and build 62
+/// layer repair are all unchanged.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -405,6 +436,225 @@ enum GameImageCache {
       var sweepImagesFreed = 0;
       var sweepLiveSkipped = 0;
       var sweepLiveCount = 0;
+
+      // Build 66 — pin the hot set: stop the first-open
+      // pop-in and the 1-2 s choice delay (see the enum
+      // comment). A URL becomes HOT once it has been loaded
+      // 3 times (tracked in the reserve/load hooks, keyed by
+      // the engine's cache key — verified in the game's own
+      // rpg_managers.js, MV 1.6.1: ImageManager.loadBitmap
+      // builds path = folder + encodeURIComponent(filename)
+      // + '.png' and loadNormalBitmap keys it as
+      // _generateCacheKey(path, hue) = path + ':' + hue;
+      // reserveBitmap / reserveNormalBitmap use the same
+      // key; `folder` already ends in '/', the filename is
+      // bare). Hot URLs are exempt from eviction (evictToCap
+      // skips them when building its list, both the MV and
+      // the MZ branches) AND from Image clearing, and their
+      // cache entry is reserved with HOT_RESERVATION_ID so
+      // the ENGINE's own _truncateCache (which runs on every
+      // add, 10M-px budget, and holds only reserved /
+      // not-ready bitmaps — rpg_core.js v1.6.1,
+      // _truncateCache / _mustBeHeld) cannot evict them
+      // either. Bounded: at most 100 hot URLs and 50M total
+      // nominal px at pin time (about 34 full-screen
+      // frames); a candidate that would exceed either bound
+      // is NOT pinned and stays evictable. The load counters
+      // are in-memory only (one small number per unique URL
+      // ever loaded — a few thousand entries in a long
+      // session, negligible, and never pruned: a URL loaded
+      // once an hour ago and again now is still a reuse);
+      // the hot SET (URLs) is persisted to localStorage
+      // under HOT_LS_KEY whenever a URL becomes hot, and
+      // warmed at boot (see tryWarmup). The px is read at
+      // pin time (0 if the bitmap has not decoded yet — the
+      // bound is a safety valve, and the URL count is the
+      // primary bound). Never throws.
+      var HOT_THRESHOLD = 3;
+      var HOT_MAX_URLS = 100;
+      var HOT_MAX_PX = 50000000;
+      var HOT_RESERVATION_ID = '__iosrpgmHot';
+      var HOT_LS_KEY = '__iosrpgmHotImages';
+      var hotCounts = {};
+      var hotSet = {};
+      var hotPx = 0;
+      var hotCount = 0;
+      var lastSyncEvictAt = 0;
+      var warmingUp = false;
+      var warmDone = false;
+      var warmQueue = null;
+
+      // The engine's cache key for a (folder, filename,
+      // hue) triple — see the comment above.
+      function hotCacheKey(folder, filename, hue) {
+        try {
+          return String(folder || '') + encodeURIComponent(String(filename || '')) + '.png:' + (hue || 0);
+        } catch (e) { return String(folder || '') + String(filename || '') + '.png:' + (hue || 0); }
+      }
+
+      function hotStatsText() {
+        try { return 'hot=' + hotCount + ' hotPx=' + hotPx; } catch (e) { return 'hot=?'; }
+      }
+
+      // Reserve a hot bitmap's cache entry with the
+      // dedicated id so the engine's _truncateCache holds
+      // it. Only when the entry exists and holds this
+      // bitmap — never creates an entry (reserve() would
+      // create one for a missing key, which would corrupt
+      // the cache). Never throws. Overwrites any sequence
+      // reservation id on the entry: the hot id protects it
+      // more strongly, and the app's sweep releases only ids
+      // in its own `reservations` map, never this one.
+      function reserveHot(im, key, bm) {
+        try {
+          if (!im) return;
+          var cache = im._imageCache || im._cache || null;
+          if (!cache || !cache._items) return;
+          var it = cache._items[key];
+          if (!it || it.bitmap !== bm) return;
+          if (typeof cache.reserve === 'function') cache.reserve(key, bm, HOT_RESERVATION_ID);
+          else it.reservationId = HOT_RESERVATION_ID;
+        } catch (e) {}
+      }
+
+      // Persist the hot URL list (just the URLs, capped at
+      // 100) to localStorage whenever a URL becomes hot.
+      // Guarded: a localStorage failure never throws.
+      function saveHotSet() {
+        try {
+          if (typeof localStorage === 'undefined') return;
+          var urls = Object.keys(hotSet);
+          if (urls.length > HOT_MAX_URLS) urls = urls.slice(0, HOT_MAX_URLS);
+          localStorage.setItem(HOT_LS_KEY, JSON.stringify(urls));
+        } catch (e) {}
+      }
+
+      function readStoredHotSet() {
+        try {
+          if (typeof localStorage === 'undefined') return null;
+          var raw = localStorage.getItem(HOT_LS_KEY);
+          if (!raw) return null;
+          var arr = JSON.parse(raw);
+          if (!Array.isArray(arr)) return null;
+          return arr.filter(function (u) { return typeof u === 'string' && u.length > 0; }).slice(0, HOT_MAX_URLS);
+        } catch (e) { return null; }
+      }
+
+      // Parse a stored hot URL (cache key) back into the
+      // (folder, filename, hue) triple loadBitmap needs:
+      // key = path + ':' + hue, path = folder + '/' +
+      // encodeURIComponent(filename) + '.png'. The last ':'
+      // is the hue separator (encodeURIComponent escapes ':'
+      // in filenames as %3A) and the last '/' is the folder
+      // separator (filenames escape '/' as %2F). Returns
+      // null for a malformed URL (skipped, never throws).
+      function parseHotUrl(url) {
+        try {
+          var i = url.lastIndexOf(':');
+          if (i < 0) return null;
+          var hue = parseInt(url.slice(i + 1), 10);
+          if (isNaN(hue)) hue = 0;
+          var path = url.slice(0, i);
+          if (path.slice(-4) !== '.png') return null;
+          path = path.slice(0, -4);
+          var j = path.lastIndexOf('/');
+          if (j < 0) return null;
+          var folder = path.slice(0, j + 1);
+          var filename = '';
+          try { filename = decodeURIComponent(path.slice(j + 1)); } catch (e) { return null; }
+          if (!filename) return null;
+          return { folder: folder, filename: filename, hue: hue };
+        } catch (e) { return null; }
+      }
+
+      // Count a load toward the hot set. Called from the
+      // reserve/load hooks after the original call returns,
+      // with the bitmap it returned (for the pin-time px).
+      // A URL becomes hot at 3 loads; the pin is bounded
+      // (100 URLs / 50M px — a candidate over either bound
+      // stays evictable). An already-hot URL re-reserves its
+      // entry on every load (the game may have cleared the
+      // cache and re-loaded it, dropping the hot
+      // reservation). Never throws.
+      function noteHotLoad(im, folder, filename, hue, bm) {
+        try {
+          if (!filename) return;
+          var key = hotCacheKey(folder, filename, hue);
+          var c = (hotCounts[key] || 0) + 1;
+          hotCounts[key] = c;
+          if (hotSet[key]) { reserveHot(im, key, bm); return; }
+          if (c < HOT_THRESHOLD) return;
+          if (hotCount >= HOT_MAX_URLS) return;
+          var px = 0;
+          try { px = (bm && typeof bm.width === 'number' && typeof bm.height === 'number') ? bm.width * bm.height : 0; } catch (e) { px = 0; }
+          if (hotPx + px > HOT_MAX_PX) return;
+          hotSet[key] = px;
+          hotPx += px;
+          hotCount++;
+          reserveHot(im, key, bm);
+          saveHotSet();
+        } catch (e) {}
+      }
+
+      // Build 66 — warm the persisted hot set at boot. Runs
+      // once per session (warmDone): 2 s after the sweeper
+      // installs, load each stored hot URL in the background
+      // via the normal loadBitmap path (so it goes through
+      // the cache and counts as a load), at most 3 at a time
+      // with 500 ms between batches. Before the first batch
+      // and before every batch, the cache must be under the
+      // cap AND no burst may be in progress (no sync
+      // eviction in the last 5 s — a sync eviction is the
+      // burst signal); if either check fails, the warm-up
+      // stops for this session (warmDone stays true, the
+      // remaining URLs are abandoned — the next session
+      // tries again). Warm-up loads set `warmingUp` so
+      // maybeEvictSync never fires from a warm-up load.
+      // Never preloads anything not in the stored hot set.
+      // Never throws. The ready signal is the sweeper being
+      // installed (ImageManager available) — the warm-up
+      // needs nothing else, and the 2 s delay lets the
+      // title's own load burst start first.
+      function warmBatch() {
+        try {
+          if (!warmQueue || !warmQueue.length) { warmQueue = null; return; }
+          var nums = cacheNumbers();
+          if (!nums || nums.items > MAX_ITEMS || nums.pixels > MAX_PX) { warmQueue = null; return; }
+          if (Date.now() - lastSyncEvictAt < 5000) { warmQueue = null; return; }
+          var im = null;
+          try { im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null; } catch (e) { im = null; }
+          if (!im || typeof im.loadBitmap !== 'function') { warmQueue = null; return; }
+          var batch = warmQueue.splice(0, 3);
+          for (var i = 0; i < batch.length; i++) {
+            try {
+              warmingUp = true;
+              im.loadBitmap(batch[i].folder, batch[i].filename, batch[i].hue, true);
+            } catch (e) {} finally { warmingUp = false; }
+          }
+          if (warmQueue.length) setTimeout(warmBatch, 500);
+          else warmQueue = null;
+        } catch (e) { warmQueue = null; }
+      }
+
+      function tryWarmup() {
+        try {
+          if (warmDone) return;
+          var urls = readStoredHotSet();
+          if (!urls || !urls.length) { warmDone = true; return; }
+          var nums = cacheNumbers();
+          if (!nums || nums.items > MAX_ITEMS || nums.pixels > MAX_PX) { warmDone = true; return; }
+          if (Date.now() - lastSyncEvictAt < 5000) { warmDone = true; return; }
+          var queue = [];
+          for (var i = 0; i < urls.length; i++) {
+            var p = parseHotUrl(urls[i]);
+            if (p) queue.push(p);
+          }
+          if (!queue.length) { warmDone = true; return; }
+          warmQueue = queue;
+          warmDone = true;
+          warmBatch();
+        } catch (e) { warmDone = true; warmQueue = null; }
+      }
 
       // Build 65 — the live-sprite guard. Walks the current
       // scene's display list from SceneManager._scene (and
@@ -633,6 +883,10 @@ enum GameImageCache {
       var hookLoads = 0;
       function maybeEvictSync(im) {
         try {
+          // Build 66: never let a warm-up load trigger a sync
+          // eviction — the warm-up checks the cap itself, and
+          // its loads are opportunistic, not load pressure.
+          if (warmingUp) return;
           hookLoads++;
           if (hookLoads < HOOK_CHECK_EVERY) return;
           hookLoads = 0;
@@ -644,7 +898,13 @@ enum GameImageCache {
             // itself does not log — only sweep() does), so the
             // next OOM investigation can tell the hook fired
             // instead of the 5 s sweep.
-            if (ev > 0) send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText());
+            if (ev > 0) {
+              // Build 66: a sync eviction is the burst
+              // signal the warm-up checks (no burst in the
+              // last 5 s).
+              try { lastSyncEvictAt = Date.now(); } catch (e) {}
+              send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText() + ', ' + hotStatsText());
+            }
           }
         } catch (e) {}
       }
@@ -730,6 +990,10 @@ enum GameImageCache {
           try { out.texDestroyed = destroyedTotal; } catch (e) {}
           try { out.canvasFreed = canvasFreedTotal; } catch (e) {}
           try { out.imagesFreed = imagesFreedTotal; } catch (e) {}
+          // Build 66: the hot set, so the heap line proves
+          // the pin is working and bounded.
+          try { out.hot = hotCount; } catch (e) {}
+          try { out.hotPx = hotPx; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -826,6 +1090,8 @@ enum GameImageCache {
             for (var k in items) {
               var it = items[k];
               if (!it) continue;
+              // Build 66: hot URLs are exempt from eviction.
+              if (hotSet[k]) continue;
               var bm = it.bitmap || null;
               var ready = true;
               try { ready = bm && typeof bm.isReady === 'function' ? bm.isReady() : true; } catch (e) { ready = false; }
@@ -853,6 +1119,8 @@ enum GameImageCache {
             cache.forEach(function (v, kk) { keys.push(kk); });
             var over = keys.length - MAX_ITEMS;
             for (var j = 0; j < keys.length && over > 0; j++) {
+              // Build 66: hot URLs are exempt from eviction.
+              if (hotSet[keys[j]]) continue;
               var v = null;
               try { v = cache.get(keys[j]); } catch (e) { v = null; }
               var rdy = true;
@@ -913,7 +1181,7 @@ enum GameImageCache {
           }
           var evicted = evictToCap(im);
           if (evicted > 0) {
-            send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText());
+            send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText() + ', ' + hotStatsText());
           } else if (released.length) {
             send('memory', 'cache sweep: released ' + released.length + ' stale reservation(s), ' + cacheStatsText());
           }
@@ -945,16 +1213,26 @@ enum GameImageCache {
               }
             } catch (e) {}
             var rr = origReserve.apply(this, arguments);
+            // Build 66: count the load toward the hot set.
+            try { noteHotLoad(im, folder, filename, hue, rr); } catch (e) {}
             try { maybeEvictSync(im); } catch (e) {}
             return rr;
           };
           im.loadBitmap = function (folder, filename, hue, smooth) {
             try { lastLoad[fileKey(folder, filename)] = Date.now(); } catch (e) {}
             var rl = origLoad.apply(this, arguments);
+            // Build 66: count the load toward the hot set.
+            try { noteHotLoad(im, folder, filename, hue, rl); } catch (e) {}
             try { maybeEvictSync(im); } catch (e) {}
             return rl;
           };
           setInterval(sweep, SWEEP_MS);
+          // Build 66 — warm the persisted hot set once per
+          // session, 2 s after install (the title has started
+          // loading by then). Exposed as __iosrpgmWarmHotSet
+          // for the harness; the game never calls it.
+          window.__iosrpgmWarmHotSet = tryWarmup;
+          setTimeout(tryWarmup, 2000);
           // Harness hook: run one sweep on demand and return
           // the stats. The game never calls it.
           window.__iosrpgmSweepNow = function () {
