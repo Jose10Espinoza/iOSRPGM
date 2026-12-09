@@ -143,6 +143,80 @@ import Foundation
 /// sync eviction, 5 s sweep, Pixi GC idle handling, server
 /// headers, game files, plugin order, choice watcher, and
 /// build 62 layer repair are all unchanged.
+///
+/// Build 65: build 64 crashed AGAIN on device — Jose's
+/// 2026-12-09 11:07 PST session (logs
+/// iOSRPGM-debug-1c5186ea.log + iOSRPGM-errors-2990abd5.log):
+/// `webContentProcessDidTerminate` at 19:06:40.044Z, uptime
+/// 122 s, Scene_Map, 5,828 image serves / 5,828 unique
+/// paths, NO TypeError. Last activity: face/expression
+/// pictures, a save persist at 19:06:37, one more image at
+/// 19:06:38, kill at 19:06:40. Uptime dropped across the
+/// three kills (443 s -> 306 s -> 122 s) because the burst
+/// rate rose (5,828 serves in 122 s = ~48/s vs 6,625 in
+/// 306 s = ~22/s) — the user is in a heavier scene, not
+/// because the builds made it worse. The builds did not make
+/// it worse; their fixes simply never fired. Three decisive
+/// facts from those logs: (1) the renderer is definitively
+/// CANVAS: `renderer=canvas texGC=no texMgr=no` (heap lines
+/// + termination report) — the build 64 diagnostic worked.
+/// There are no GPU textures, no textureGC, no
+/// textureManager, so the build 63 destroy path (which needs
+/// `textureGC.count`) can NEVER fire on this game — it is
+/// permanently fail-closed. (2) canvasFreed = 0 AND
+/// texDestroyed = 0 in all occurrences; sync eviction lines
+/// read "destroyed 0 texture(s), freed 0 canvas(es)". Build
+/// 64 Fix 1 ALSO never fired. Why, verified from the game's
+/// own files (rpg_core.js): a decoded never-drawn bitmap HAS
+/// a `__baseTexture` (from `Bitmap.decode()`, rpg_core.js:
+/// 1590-1598 — `if(!this.__canvas) this._createBaseTexture
+/// (this._image)`, backed by the Image, `touched = 0`) and
+/// NO canvas (the canvas backing field `__canvas` is lazy
+/// via `_createCanvas`, rpg_core.js:754-756). So it matches
+/// NEITHER Fix 1 (which requires NO BaseTexture) NOR the
+/// destroy path (which requires a readable GC count, absent
+/// on Canvas). The bitmap's decoded pixels live ONLY in its
+/// `_image` (HTMLImageElement). (3) The game does NOT force
+/// Canvas — no `rendererType` setting in the game files;
+/// `Graphics._rendererType` defaults to `'auto'`
+/// (rpg_core.js:1737) -> autoDetect -> WebGL if supported,
+/// Canvas fallback — so WebGL context creation failed at
+/// boot in this WKWebView. Forcing WebGL is OUT OF SCOPE for
+/// this build: the app's scripts run atDocumentStart
+/// (PlayerView.swift, before rpg_core.js defines `Graphics`),
+/// so the renderer type cannot be set by a simple assignment,
+/// and synchronous script tags mean no timer can run between
+/// rpg_core.js defining Graphics and main.js creating the
+/// renderer — it would need index.html injection. So build
+/// 65: Canvas-aware eviction. (1) A live-sprite guard —
+/// `__iosrpgmLiveBitmaps()` walks the current scene's
+/// display list from `SceneManager._scene` (+ `_nextScene`)
+/// and collects every Bitmap referenced by a live node, from
+/// KNOWN bitmap fields only (`node.bitmap` / `node._bitmap`
+/// — the Sprite/TilingSprite accessor, rpg_core.js:3990 and
+/// 5974 — and `node.bitmaps` / `node._bitmaps` arrays — the
+/// Tilemap tileset array is `this.bitmaps`, rpg_core.js:4550;
+/// `_bitmaps` is a defensive extra for plugin variants),
+/// never enumerating all properties; cycle-safe (visited
+/// set), never throws, returns null ("unknown") on any
+/// error or when there is no scene. The walk runs at
+/// EVICTION time, not per frame. (2) On the Canvas renderer
+/// (or whenever textureGC is unreadable), for each evicted
+/// bitmap NOT in the live set, clear the Image src
+/// (`_clearImgInstance()` — rpg_core.js:787, clears the src,
+/// nulls the handlers, reuses the Image element — or
+/// `_image.src = ''`) AND clear the canvas to 1x1 if one
+/// exists, counted separately as images freed
+/// (`imagesFreedTotal`, NOT in texDestroyed/canvasFreed).
+/// If the bitmap IS in the live set, skip it; if the walk
+/// returned null, skip ALL clearing for that eviction (fail
+/// closed). On Canvas there is no `touched` to read, so the
+/// live set is the ONLY guard. The WebGL destroy path (120-
+/// frame touched guard) is unchanged for when the renderer
+/// IS WebGL. The cap, sync eviction, 5 s sweep, Pixi GC idle
+/// handling, server headers, game files, plugin order,
+/// choice watcher, and build 62 layer repair are all
+/// unchanged.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -292,55 +366,234 @@ enum GameImageCache {
       // NEVER cleared — that is a live sprite's texture
       // source. Returns 'texture' when a BaseTexture was
       // destroyed, 'canvas' when there was no BaseTexture but
-      // a canvas or Image was freed, false when nothing was
-      // freed.
+      // a canvas or Image was freed, 'image' when the Image
+      // was cleared on the Canvas path (build 65), false when
+      // nothing was freed.
+      //
+      // Build 65 — Canvas-aware eviction. The renderer is
+      // definitively CANVAS on device (build 64 diagnostic:
+      // renderer=canvas texGC=no texMgr=no), so the WebGL
+      // destroy path can never fire, and a decoded never-
+      // drawn bitmap HAS a __baseTexture (decode() creates it
+      // from the Image, no canvas) — so build 64 Fix 1 never
+      // fired either. On Canvas the decoded pixels live ONLY
+      // in the Bitmap's _image. So destroyBitmap now takes
+      // (bm, liveSet, canvasMode): canvasMode is chosen once
+      // per eviction by whether textureGC.count is readable.
+      // On WebGL (canvasMode false) the path is exactly build
+      // 64: 120-frame touched guard for bitmaps WITH a
+      // BaseTexture, canvas+Image clear for bitmaps WITHOUT
+      // one. On Canvas (canvasMode true) the live set — walked
+      // once per eviction by __iosrpgmLiveBitmaps — is the
+      // ONLY guard (there is no `touched` to read): a bitmap
+      // in the live set is skipped (counted in
+      // sweepLiveSkipped); a null live set means NO clearing
+      // at all in that eviction (fail closed); anything else
+      // gets its Image src cleared (+ canvas to 1x1 when one
+      // exists), counted as images freed ('image') when it
+      // HAD a BaseTexture or canvases freed ('canvas') when
+      // it had none — never in texDestroyed. A bitmap whose
+      // BaseTexture is FRESH is still protected on WebGL by
+      // the touched guard; on Canvas a live bitmap is
+      // protected by the live set. Never throws.
       var DESTROY_IDLE_FRAMES = 120;
       var destroyedTotal = 0;
       var canvasFreedTotal = 0;
+      var imagesFreedTotal = 0;
       var sweepDestroyed = 0;
       var sweepCanvasFreed = 0;
-      function destroyBitmap(bm) {
+      var sweepImagesFreed = 0;
+      var sweepLiveSkipped = 0;
+      var sweepLiveCount = 0;
+
+      // Build 65 — the live-sprite guard. Walks the current
+      // scene's display list from SceneManager._scene (and
+      // SceneManager._nextScene when a transition is pending)
+      // and collects every Bitmap referenced by a live node,
+      // returned as a Set (or null when unknown). Collects
+      // ONLY from known bitmap fields — `node.bitmap` /
+      // `node._bitmap` (the Sprite/TilingSprite accessor,
+      // rpg_core.js:3990 and 5974 — the getter just returns
+      // `_bitmap`) and `node.bitmaps` / `node._bitmaps` arrays
+      // (the Tilemap tileset array is `this.bitmaps`,
+      // rpg_core.js:4550; `_bitmaps` is a defensive extra for
+      // plugin variants) — never enumerating all object
+      // properties, which could invoke getters and throw.
+      // Window contents need no separate field: a Window's
+      // contents bitmap lives on its `_windowContentsSprite`
+      // child (rpg_core.js:6638), reached by the `children`
+      // walk like any other sprite. Weather bitmaps are the
+      // same: assigned to sprites via `sprite.bitmap`
+      // (rpg_core.js:7391). Cycle-safe (a visited set of
+      // nodes — a child can point back at its parent), and
+      // every read is guarded: on any error, or when there
+      // is no scene at all, returns null meaning "unknown".
+      // Runs at EVICTION time (inside evictToCap), not per
+      // frame — a few hundred node reads per eviction is
+      // trivial next to a 270/s load burst.
+      window.__iosrpgmLiveBitmaps = function () {
+        try {
+          var sm = null;
+          try { sm = (typeof SceneManager !== 'undefined') ? SceneManager : null; } catch (e) { sm = null; }
+          if (!sm) return null;
+          var roots = [];
+          try { if (sm._scene) roots.push(sm._scene); } catch (e) {}
+          try { if (sm._nextScene) roots.push(sm._nextScene); } catch (e) {}
+          if (!roots.length) return null;
+          var live = new Set();
+          var seen = new Set();
+          var stack = roots.slice();
+          while (stack.length) {
+            var node = stack.pop();
+            if (!node || typeof node !== 'object') continue;
+            if (seen.has(node)) continue;
+            seen.add(node);
+            try {
+              var b1 = null;
+              try { b1 = node.bitmap || null; } catch (e) { b1 = null; }
+              if (b1 && typeof b1 === 'object') live.add(b1);
+            } catch (e) {}
+            try {
+              var b2 = null;
+              try { b2 = node._bitmap || null; } catch (e) { b2 = null; }
+              if (b2 && typeof b2 === 'object') live.add(b2);
+            } catch (e) {}
+            try {
+              var arr = node.bitmaps || null;
+              if (arr && typeof arr.length === 'number') {
+                for (var i = 0; i < arr.length; i++) {
+                  var ab = null;
+                  try { ab = arr[i]; } catch (e) {}
+                  if (ab && typeof ab === 'object') live.add(ab);
+                }
+              }
+            } catch (e) {}
+            try {
+              var arr2 = node._bitmaps || null;
+              if (arr2 && typeof arr2.length === 'number') {
+                for (var j = 0; j < arr2.length; j++) {
+                  var ab2 = null;
+                  try { ab2 = arr2[j]; } catch (e) {}
+                  if (ab2 && typeof ab2 === 'object') live.add(ab2);
+                }
+              }
+            } catch (e) {}
+            try {
+              var ch = node.children || null;
+              if (ch && typeof ch.length === 'number') {
+                for (var k = 0; k < ch.length; k++) {
+                  try { if (ch[k]) stack.push(ch[k]); } catch (e) {}
+                }
+              }
+            } catch (e) {}
+          }
+          return live;
+        } catch (e) { return null; }
+      };
+
+      // Build 65 — is the Pixi textureGC readable? On the
+      // WebGL renderer it is (textureGC.count); on the Canvas
+      // renderer there is no textureGC at all, so this is
+      // false and the eviction takes the Canvas branch. Read
+      // once per eviction (the renderer never changes mid-
+      // session), not once per bitmap.
+      function isTextureGCReadable() {
+        try {
+          var r = (typeof Graphics !== 'undefined') ? Graphics._renderer : null;
+          return !!(r && r.textureGC && typeof r.textureGC.count === 'number');
+        } catch (e) { return false; }
+      }
+
+      // Build 65 — free a bitmap's decoded pixels without
+      // touching any Pixi texture: clear the canvas to 1x1
+      // when one exists and clear the Image src (via
+      // _clearImgInstance when present — it clears the src,
+      // nulls the handlers and reuses the Image element,
+      // rpg_core.js:787 — else `_image.src = ''`). Returns
+      // true when anything was freed. Never throws. Does NOT
+      // read `__baseTexture` and never creates one.
+      function clearImageAndCanvas(bm) {
+        var freed = false;
+        try {
+          var cv = null;
+          try { cv = bm.__canvas || null; } catch (e) { cv = null; }
+          if (cv) { cv.width = 1; cv.height = 1; freed = true; }
+        } catch (e) {}
+        try {
+          if (bm._image) {
+            if (typeof bm._clearImgInstance === 'function') bm._clearImgInstance();
+            else { try { bm._image.src = ''; } catch (e2) {} }
+            freed = true;
+          }
+        } catch (e) {}
+        return freed;
+      }
+
+      function destroyBitmap(bm, liveSet, canvasMode) {
         try {
           if (!bm) return false;
           var bt = null;
           try { bt = bm.__baseTexture || null; } catch (e) { bt = null; }
-          if (!bt) {
-            var freed = false;
-            try {
-              var cv0 = bm.__canvas || null;
-              if (cv0) { cv0.width = 1; cv0.height = 1; freed = true; }
-            } catch (e) {}
-            try {
-              if (bm._image) {
-                if (typeof bm._clearImgInstance === 'function') bm._clearImgInstance();
-                else { try { bm._image.src = ''; } catch (e2) {} }
-                freed = true;
-              }
-            } catch (e) {}
-            if (freed) { canvasFreedTotal++; return 'canvas'; }
+          if (bt) {
+            if (!canvasMode) {
+              // WebGL path (build 63/64, unchanged): destroy
+              // ONLY when the texture has not been BOUND for
+              // more than DESTROY_IDLE_FRAMES (120 = 2 s). A
+              // texture being drawn has `touched` refreshed on
+              // every bind, so the working set is never
+              // destroyed. If the GC count or the touched
+              // stamp cannot be read, fail closed.
+              var gcCount = -1, touched = -1;
+              try {
+                var r = (typeof Graphics !== 'undefined') ? Graphics._renderer : null;
+                if (r && r.textureGC && typeof r.textureGC.count === 'number') gcCount = r.textureGC.count;
+              } catch (e) {}
+              try { touched = (typeof bt.touched === 'number') ? bt.touched : -1; } catch (e) { touched = -1; }
+              if (gcCount < 0 || touched < 0) return false;
+              if (gcCount - touched <= DESTROY_IDLE_FRAMES) return false;
+              try { if (typeof bt.destroy === 'function') bt.destroy(); } catch (e) {}
+              clearImageAndCanvas(bm);
+              destroyedTotal++;
+              return 'texture';
+            }
+            // Canvas path (build 65): there is no textureGC
+            // and no `touched` to read, so the live set is
+            // the ONLY guard. Null live set (unknown) fails
+            // closed — clear nothing. A live bitmap is
+            // skipped. Otherwise clear the Image src + canvas:
+            // the decoded pixels live ONLY in the _image here
+            // (decode() created the BaseTexture from the
+            // Image, no canvas), so this is the freeing that
+            // builds 63/64 never did. Counted separately as
+            // images freed, NOT in texDestroyed/canvasFreed.
+            // The BaseTexture itself is NOT destroyed: it
+            // holds no pixels on Canvas (its source is the
+            // now-cleared Image).
+            if (!liveSet) return false;
+            if (liveSet.has(bm)) { sweepLiveSkipped++; return false; }
+            if (clearImageAndCanvas(bm)) { imagesFreedTotal++; return 'image'; }
             return false;
           }
-          var gcCount = -1, touched = -1;
-          try {
-            var r = (typeof Graphics !== 'undefined') ? Graphics._renderer : null;
-            if (r && r.textureGC && typeof r.textureGC.count === 'number') gcCount = r.textureGC.count;
-          } catch (e) {}
-          try { touched = (typeof bt.touched === 'number') ? bt.touched : -1; } catch (e) { touched = -1; }
-          if (gcCount < 0 || touched < 0) return false;
-          if (gcCount - touched <= DESTROY_IDLE_FRAMES) return false;
-          try { if (typeof bt.destroy === 'function') bt.destroy(); } catch (e) {}
-          try {
-            var cv = bm.__canvas || null;
-            if (cv) { cv.width = 1; cv.height = 1; }
-          } catch (e) {}
-          try {
-            if (bm._image) {
-              if (typeof bm._clearImgInstance === 'function') bm._clearImgInstance();
-              else { try { bm._image.src = ''; } catch (e2) {} }
-            }
-          } catch (e) {}
-          destroyedTotal++;
-          return 'texture';
+          // No BaseTexture.
+          if (canvasMode) {
+            // Canvas path: same live-set guard as above. A
+            // bitmap with no BaseTexture, no canvas and no
+            // Image frees nothing and is counted in neither
+            // counter.
+            if (!liveSet) return false;
+            if (liveSet.has(bm)) { sweepLiveSkipped++; return false; }
+            if (clearImageAndCanvas(bm)) { canvasFreedTotal++; return 'canvas'; }
+            return false;
+          }
+          // WebGL path, no BaseTexture (build 64, unchanged):
+          // clear the canvas to 1x1 and the Image src anyway.
+          // Safety: eviction picks the OLDEST entries by
+          // cache `touch`, and a bitmap about to be drawn for
+          // the first time was requested within the last frame
+          // or two, so it is the NEWEST entry, not an
+          // eviction candidate.
+          if (clearImageAndCanvas(bm)) { canvasFreedTotal++; return 'canvas'; }
+          return false;
         } catch (e) { return false; }
       }
 
@@ -391,7 +644,7 @@ enum GameImageCache {
             // itself does not log — only sweep() does), so the
             // next OOM investigation can tell the hook fired
             // instead of the 5 s sweep.
-            if (ev > 0) send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), ' + cacheStatsText());
+            if (ev > 0) send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText());
           }
         } catch (e) {}
       }
@@ -476,6 +729,7 @@ enum GameImageCache {
           }
           try { out.texDestroyed = destroyedTotal; } catch (e) {}
           try { out.canvasFreed = canvasFreedTotal; } catch (e) {}
+          try { out.imagesFreed = imagesFreedTotal; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -528,16 +782,44 @@ enum GameImageCache {
       // sweepDestroyed counts the texture destroys for the
       // sweep log line; sweepCanvasFreed counts the canvases
       // freed on the no-BaseTexture path.
+      // Build 65: on the Canvas renderer (textureGC
+      // unreadable) the branch is chosen once per eviction
+      // and the live set is walked once per eviction, not per
+      // bitmap; a null live set means NO clearing at all in
+      // that eviction (fail closed — entries are still
+      // deleted). sweepImagesFreed counts the Images freed
+      // on the Canvas path (NOT in sweepDestroyed or
+      // sweepCanvasFreed); sweepLiveCount is the live set's
+      // size and sweepLiveSkipped the bitmaps skipped as
+      // live, both for the sweep/sync log lines.
       function evictToCap(im) {
         var evicted = 0;
         sweepDestroyed = 0;
         sweepCanvasFreed = 0;
+        sweepImagesFreed = 0;
+        sweepLiveSkipped = 0;
+        sweepLiveCount = 0;
         try {
           var cache = im._imageCache || im._cache || null;
           if (!cache) return 0;
           var nums = cacheNumbers();
           if (!nums) return 0;
           if (nums.items <= MAX_ITEMS && nums.pixels <= MAX_PX) return 0;
+          // Build 65: branch once per eviction on whether
+          // textureGC is readable (WebGL) or not (Canvas).
+          // On Canvas the live set is walked ONCE here, not
+          // per bitmap, and its size is logged; a null live
+          // set (unknown) means NO clearing at all in this
+          // eviction — destroyBitmap fails closed per bitmap
+          // and the entries are still deleted. On WebGL the
+          // live set is not needed (the touched guard is the
+          // protection), so it stays null.
+          var canvasMode = !isTextureGCReadable();
+          var liveSet = null;
+          if (canvasMode) {
+            try { liveSet = window.__iosrpgmLiveBitmaps(); } catch (e) { liveSet = null; }
+            if (liveSet) { try { sweepLiveCount = liveSet.size; } catch (e) { sweepLiveCount = 0; } }
+          }
           var items = cache._items || null;
           if (items) {
             var list = [];
@@ -558,7 +840,7 @@ enum GameImageCache {
               var deleted = false;
               try { deleted = delete items[list[i].key]; } catch (e) { deleted = false; }
               if (!deleted) continue;
-              try { var dr = destroyBitmap(list[i].bm); if (dr === 'texture') sweepDestroyed++; else if (dr === 'canvas') sweepCanvasFreed++; } catch (e) {}
+              try { var dr = destroyBitmap(list[i].bm, liveSet, canvasMode); if (dr === 'texture') sweepDestroyed++; else if (dr === 'canvas') sweepCanvasFreed++; else if (dr === 'image') sweepImagesFreed++; } catch (e) {}
               n--; p -= list[i].px; evicted++;
             }
             return evicted;
@@ -579,7 +861,7 @@ enum GameImageCache {
               var didDelete = false;
               try { didDelete = cache.delete(keys[j]); } catch (e) { didDelete = false; }
               if (!didDelete) continue;
-              try { var dr2 = destroyBitmap(v); if (dr2 === 'texture') sweepDestroyed++; else if (dr2 === 'canvas') sweepCanvasFreed++; } catch (e) {}
+              try { var dr2 = destroyBitmap(v, liveSet, canvasMode); if (dr2 === 'texture') sweepDestroyed++; else if (dr2 === 'canvas') sweepCanvasFreed++; else if (dr2 === 'image') sweepImagesFreed++; } catch (e) {}
               evicted++; over--;
             }
             return evicted;
@@ -631,7 +913,7 @@ enum GameImageCache {
           }
           var evicted = evictToCap(im);
           if (evicted > 0) {
-            send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), ' + cacheStatsText());
+            send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText());
           } else if (released.length) {
             send('memory', 'cache sweep: released ' + released.length + ' stale reservation(s), ' + cacheStatsText());
           }

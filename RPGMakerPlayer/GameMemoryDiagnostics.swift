@@ -64,6 +64,25 @@ import Foundation
 /// costs 5 lines in a 5-minute session, not a flood). Canvas
 /// freeing is logged on its own movement (≥10) like texture
 /// destroys.
+///
+/// Build 65: build 64 crashed AGAIN on device (Jose's
+/// 2026-12-09 11:07 PST session, logs
+/// iOSRPGM-debug-1c5186ea.log + iOSRPGM-errors-2990abd5.log):
+/// kill at 19:06:40.044Z, uptime 122 s, Scene_Map, 5,828
+/// serves / 5,828 unique, NO TypeError — and the build 64
+/// diagnostic settled the renderer question: it is
+/// definitively CANVAS (`renderer=canvas texGC=no texMgr=no`),
+/// so there are no GPU textures and the build 63 destroy
+/// path can never fire; and canvasFreed = 0 AND texDestroyed
+/// = 0, so build 64 Fix 1 never fired either (a decoded
+/// never-drawn bitmap HAS a __baseTexture from
+/// `Bitmap.decode()`, backed by the Image, and NO canvas —
+/// its decoded pixels live ONLY in its `_image`). The heap
+/// script now also merges total Images freed on the build 65
+/// Canvas eviction path (`imagesFreed`), and `shouldLog()`
+/// fires on its movement (≥10) like texture destroys and
+/// canvases freed, so the poll does not go silent while the
+/// new counter moves.
 enum GameMemoryDiagnostics {
     /// Poll cadence: every 10 s while the player is open.
     static let pollInterval: TimeInterval = 10
@@ -173,6 +192,7 @@ enum GameMemoryDiagnostics {
               if (typeof ps.texMgr === 'string') out.texMgr = ps.texMgr;
               if (typeof ps.graphics === 'string') out.graphics = ps.graphics;
               if (typeof ps.canvasFreed === 'number') out.canvasFreed = ps.canvasFreed;
+              if (typeof ps.imagesFreed === 'number') out.imagesFreed = ps.imagesFreed;
             }
           }
         } catch (e) {}
@@ -209,6 +229,9 @@ enum GameMemoryDiagnostics {
         let textureManagerPresent: String?
         let graphicsPresent: String?
         let canvasesFreed: Int?
+        // Build 65: total Images freed on the Canvas eviction
+        // path (live-set-guarded Image clear).
+        let imagesFreed: Int?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -240,6 +263,7 @@ enum GameMemoryDiagnostics {
             rendererType: str("renderer"), textureGCPresent: str("texGC"),
             textureManagerPresent: str("texMgr"), graphicsPresent: str("graphics"),
             canvasesFreed: count("canvasFreed"),
+            imagesFreed: count("imagesFreed"),
             at: date
         )
     }
@@ -278,8 +302,9 @@ enum GameMemoryDiagnostics {
         let destroyedDelta = abs((reading.texturesDestroyed ?? 0) - (last.texturesDestroyed ?? 0))
         let texPxDelta = abs((reading.texturePixels ?? 0) - (last.texturePixels ?? 0))
         let canvasFreedDelta = abs((reading.canvasesFreed ?? 0) - (last.canvasesFreed ?? 0))
+        let imagesFreedDelta = abs((reading.imagesFreed ?? 0) - (last.imagesFreed ?? 0))
         let gcIdleChanged = reading.gcMaxIdle != last.gcMaxIdle
-        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || gcIdleChanged { return true }
+        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || gcIdleChanged { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -300,6 +325,8 @@ enum GameMemoryDiagnostics {
     /// textures destroyed) when present, in BOTH branches.
     /// Build 64 appends the renderer reachability and the
     /// total canvases freed in the same fragment.
+    /// Build 65 appends total Images freed on the Canvas
+    /// eviction path.
     static func describe(_ reading: Reading) -> String {
         let stores = storesFragment(reading)
         if let used = reading.usedMB, let total = reading.totalMB, let limit = reading.limitMB {
@@ -328,6 +355,7 @@ enum GameMemoryDiagnostics {
         if let gcMaxIdle = reading.gcMaxIdle { parts.append("gcMaxIdle=\(gcMaxIdle)") }
         if let destroyed = reading.texturesDestroyed { parts.append("texDestroyed=\(destroyed)") }
         if let freed = reading.canvasesFreed { parts.append("canvasFreed=\(freed)") }
+        if let freed = reading.imagesFreed { parts.append("imagesFreed=\(freed)") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
         if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
         if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }
