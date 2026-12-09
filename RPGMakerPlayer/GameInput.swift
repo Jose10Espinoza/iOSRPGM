@@ -438,9 +438,21 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         // from the catchException wrapper) rides the ring too —
         // they belong next to the error — but does NOT count as
         // an error and never becomes the first-error line.
-        if kind == "error" || kind == "console.error" || kind == "crashdiag" {
+        // Build 59: the choice pixel verdict ('choice pixels:'
+        // lines — render truth + readPixels drawn / NOTHING
+        // DRAWN) rides the ring too. It is the only evidence
+        // that proves whether the Drill buttons actually draw,
+        // and the build 58 session proved it is otherwise
+        // lost twice over: the 150-message cap dropped it
+        // (cap hit at 07:27:06, the choice opened after), and
+        // the 2000-line main-log cap evicts it under the
+        // image-serve flood. Pixel lines do NOT count as
+        // errors and never become the first-error line — the
+        // ring is their carrier, not their verdict.
+        let isPixelLine = kind == "choice" && text.hasPrefix("choice pixels:")
+        if kind == "error" || kind == "console.error" || kind == "crashdiag" || isPixelLine {
             DebugLog.logError(logLine)
-            if kind != "crashdiag" {
+            if kind != "crashdiag" && !isPixelLine {
                 errorCount += 1
                 if firstErrorLine == nil { firstErrorLine = logLine }
             }

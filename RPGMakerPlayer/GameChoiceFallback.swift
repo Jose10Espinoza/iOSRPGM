@@ -267,6 +267,44 @@ import Foundation
 ///   last Mode B choice logged one fade line and never "ok"
 ///   because the watcher died here when the choice closed, and
 ///   the log showed nothing.
+///
+/// Build 59 — the pixel check never ran, and its evidence never
+/// survived (read from Jose's 2026-12-08 build 58 log,
+/// iOSRPGM-debug-746fb2cc.log + iOSRPGM-errors-42e3c379.log):
+/// - The build 58 session has NO 'choice' lines at all, and no
+///   'choice pixels' line in any log so far — yet the buttons
+///   still do not draw. Two causes, both in this file's contract
+///   with the native logger, not in the buttons:
+///   (a) The 150-message JS cap (RPGConsoleHandler) was hit at
+///   07:27:06 — "js log cap reached (150) — further JS messages
+///   dropped" — and the choice opened after it, so every choice
+///   line was dropped before reaching the log. The pixel result
+///   now also rides the errors ring (native: kind 'choice'
+///   lines starting 'choice pixels:' are written to
+///   iOSRPGM-errors.log before the cap), so the verdict cannot
+///   be dropped or evicted. Each pixel line names the choice
+///   (option count + first option text) so the ring holds one
+///   verdict per choice and the native dedupe cannot collapse
+///   two choices into one.
+///   (b) An ok-before-pixel race: evaluate() could declare
+///   "drill ok" at ~500 ms on the lying sprite properties,
+///   before the pixel check's 1 s trigger — and finish()
+///   stopped the evaluation, so the pixel check never ran at
+///   all. The ok decision is now gated on the pixel verdict
+///   having landed (pixelChecked && !pixelPending); a pending
+///   verdict falls through to the deadline/give-up checks, so
+///   a frozen render still hits the 2 s fallback. When the
+///   verdict is NOTHING DRAWN the fallback in pixelCheck fires
+///   and pixelFailed blocks any later ok; when it is drawn, ok
+///   proceeds.
+/// - The fallback re-assert was 30 frames (~0.5 s at 60 fps,
+///   ~2-3 s at this phone's ~12-15 fps) — a choice Jose sits on
+///   for 11 s outlived it. It now runs for the whole choice
+///   (until fallbackArmed clears on close, 1800-frame runaway
+///   guard) and also re-asserts opacity/contentsOpacity to 255,
+///   because the standard watch (and its per-frame opacity
+///   assert) stops after 3 s while a per-frame opacity hook
+///   would keep zeroing it.
 enum GameChoiceFallback {
     /// Injected at document start, after the input bridge. It waits
     /// for the choice-window class to exist before installing, so it
@@ -794,6 +832,14 @@ enum GameChoiceFallback {
             if (!g || !g.layer) { send('choice pixels: no Drill layer at pixel check'); return; }
             var tank = g.layer._drill_button_spriteTank || [];
             if (!tank.length) { send('choice pixels: no buttons at pixel check'); return; }
+            // Build 59: name the choice in every pixel line
+            // (option count + first option text). The native
+            // handler dedupes identical message prefixes, and
+            // the errors ring must hold one verdict per choice —
+            // without the identity, two choices with the same
+            // rgba would collapse into one line. The tag sits at
+            // the front so it is inside the dedupe prefix.
+            var tag = texts.length + ' options, first="' + (texts[0] || '') + '"';
             var parts = [];
             for (var i = 0; i < tank.length; i++) {
               var s = tank[i]; if (!s) continue;
@@ -871,7 +917,7 @@ enum GameChoiceFallback {
             } else {
               glInfo = ' no WebGL context';
             }
-            send('choice pixels: ' + parts.join(' ; ') + ' | ancestors[0]=' + (chain.length ? chain.join(' < ') : 'none') + zinfo + canvasSample + glInfo);
+            send('choice pixels: [' + tag + '] ' + parts.join(' ; ') + ' | ancestors[0]=' + (chain.length ? chain.join(' < ') : 'none') + zinfo + canvasSample + glInfo);
             // readPixels: button 0's center vs a point outside the
             // buttons (top-center, y=100). Button 0 is the most
             // faded-in (smallest stagger), so at ~1 s its opacity
@@ -896,7 +942,7 @@ enum GameChoiceFallback {
               var safety = null;
               try {
                 safety = setTimeout(function () {
-                  if (!sampled) { sampled = true; pixelPending = false; restore(); send('choice pixels: no render observed within 1s — readPixels skipped'); }
+                  if (!sampled) { sampled = true; pixelPending = false; restore(); send('choice pixels: [' + tag + '] no render observed within 1s — readPixels skipped'); }
                 }, 1000);
               } catch (e2) {}
               pixelPending = true;
@@ -922,7 +968,7 @@ enum GameChoiceFallback {
                     gl.readPixels(ogx, ogy, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, ox);
                     var same = true;
                     for (var k = 0; k < 16; k++) { if (Math.abs(px[k] - ox[k]) > 3) { same = false; break; } }
-                    send('choice pixels: readPixels buttonCenter rgba=[' + px[0] + ',' + px[1] + ',' + px[2] + ',' + px[3] + '] outside rgba=[' + ox[0] + ',' + ox[1] + ',' + ox[2] + ',' + ox[3] + '] ' + (same ? 'NOTHING DRAWN' : 'drawn'));
+                    send('choice pixels: [' + tag + '] readPixels buttonCenter rgba=[' + px[0] + ',' + px[1] + ',' + px[2] + ',' + px[3] + '] outside rgba=[' + ox[0] + ',' + ox[1] + ',' + ox[2] + ',' + ox[3] + '] ' + (same ? 'NOTHING DRAWN' : 'drawn'));
                     if (same) {
                       pixelFailed = true;
                       phase = 2;
@@ -979,13 +1025,25 @@ enum GameChoiceFallback {
             }
             // Drill fully visible: EVERY button actually rendering.
             if (report.allVisible && report.total === texts.length) {
-              // Pixel sample outstanding (build 53): the readPixels
-              // result arrives on the next render, a frame after
-              // the check was triggered. Do not declare ok until
-              // it lands — if it proves nothing is drawn, the
-              // fallback (not ok) is the answer. At most one frame
-              // (or the 1 s safety timeout) of delay.
-              if (pixelPending) return;
+              // Pixel verdict outstanding (build 59): the sprite
+              // properties can all look fine while nothing draws
+              // (Mode B), and the 1 s pixel check is the ground
+              // truth — so do NOT declare ok until it has run
+              // and its verdict has landed. Before build 59 the
+              // ok below could fire at ~500 ms, before the pixel
+              // check's 1 s trigger, and finish() stopped the
+              // evaluation — the pixel check never ran at all,
+              // which is why no build 58 log has a 'choice
+              // pixels' line even though the buttons "rendered".
+              // A pending verdict does NOT block the deadline /
+              // give-up below: this block falls through to them,
+              // so a frozen render still hits the 2 s fallback
+              // (and the 1 s readPixels safety timeout unblocks
+              // the verdict anyway). When the verdict lands as
+              // NOTHING DRAWN the fallback in pixelCheck has
+              // already fired and pixelFailed blocks this ok;
+              // when it lands as drawn, ok proceeds here.
+              if (pixelChecked && !pixelPending) {
               if (phase === 2) {
                 if (pixelFailed) {
                   // Pixels proved the buttons draw nothing; their
@@ -1025,6 +1083,10 @@ enum GameChoiceFallback {
               finish();
               send('choice drill ok: ' + report.rendering + '/' + report.total + ' buttons rendering - standard window left as the game left it - ' + report.detail);
               return;
+              }
+              // Pixel verdict pending: no ok this tick. Fall
+              // through to the allErrored / deadline / give-up
+              // checks below.
             }
             // All bitmaps errored: no ramp-in can save these. In
             // phase 1 the standard window takes over (Drill eval
@@ -1390,17 +1452,32 @@ enum GameChoiceFallback {
           //    Drill evaluation.
           try { stopStandardWatch = watchStandard(win, { value: false }, texts || [], gw || 0, gh || 0, true, null); }
           catch (e) { evaluating = false; }
-          // Re-assert for a few frames in case a per-frame
+          // Re-assert for the whole choice in case a per-frame
           // visibility hook races the one-time show; stops the
           // moment the choice closes (fallbackArmed clears).
+          // Build 59: was 30 frames (~0.5 s at 60 fps, ~2-3 s
+          // at this phone's ~12-15 fps) — a choice Jose sits on
+          // for 11 s outlived it, and Drill's updatePlacement
+          // re-parks the window every frame it runs, so the
+          // re-assert must live as long as the choice does. The
+          // 1800-frame bound (~30 s) is only a runaway guard;
+          // fallbackArmed clearing on close is the real stop.
           var reassert = 0;
           function reassertTick() {
             if (!fallbackArmed) return;
-            if (reassert++ >= 30) return;
+            if (reassert++ >= 1800) return;
             try {
               if (win && win.visible !== true) win.visible = true;
               try { if (win && typeof win.isOpen === 'function' && !win.isOpen()) win.open(); } catch (e2) {}
               try { if (win) win.activate(); } catch (e3) {}
+              // Build 59: also re-assert opacity. The standard
+              // watch (and its per-frame opacity assert) stops
+              // after 3 s, but a per-frame hook that zeroes
+              // opacity (Mode A) would then win for the rest of
+              // the choice — so the re-assert holds opacity and
+              // contentsOpacity at 255 too, for the whole choice.
+              try { if (win && typeof win.opacity === 'number' && win.opacity < 255) win.opacity = 255; } catch (e2) {}
+              try { if (win && typeof win.contentsOpacity === 'number' && win.contentsOpacity < 255) win.contentsOpacity = 255; } catch (e2) {}
             } catch (e) {}
             requestAnimationFrame(reassertTick);
           }

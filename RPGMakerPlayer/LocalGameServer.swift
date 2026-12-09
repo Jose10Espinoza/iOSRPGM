@@ -405,6 +405,38 @@ final class LocalGameServer {
                 serveFile(resolved, method: method, headers: headerLines(lines), on: connection)
                 return
             }
+            // Build 59: a MISSING audio file must never 404.
+            // A game that ships no system SEs (Cursor3 /
+            // Decision2 / Cancel2 / Buzzer1) makes the engine
+            // throw LoadError on the first cursor move and freeze
+            // the main loop — the splash never advances and the
+            // red error screen is all Jose sees. The audio
+            // equivalent of build 56's placeholder PNG: serve
+            // silence (0.5 s AAC, decodes natively) with HTTP
+            // 200, so the buffer loads and the game plays on.
+            // Applies to any missing audio file (any folder
+            // under audio/, any of the engine's audio
+            // extensions), not just the four system SEs — a
+            // game missing any SE/BGM/ME cannot LoadError-crash.
+            // A converted .m4a sibling is preferred over
+            // silence when one exists (the .ogg was deleted
+            // after import converted it); the files on disk
+            // are never touched. Logged loudly once per path.
+            if isMissingAudioRequest(relative) {
+                if relative.lowercased().hasSuffix(".ogg"),
+                   let m4a = convertedAudioSibling(for: fileURL),
+                   FileManager.default.fileExists(atPath: m4a.path) {
+                    DebugLog.log("serving converted .m4a sibling for missing audio \"\(relative)\"")
+                    serveFile(m4a, method: method, headers: headerLines(lines), on: connection)
+                    return
+                }
+                if !silentAudioPaths.contains(relative) {
+                    silentAudioPaths.insert(relative)
+                    DebugLog.log("serving silent audio for missing audio \"\(relative)\" (no file on disk — silence instead of 404)")
+                }
+                serveData(Self.silentAudio, contentType: "audio/mp4", method: method, headers: headerLines(lines), on: connection)
+                return
+            }
             // Log only — never serve a sibling file for a different
             // extension. The sibling note answers whether the game
             // ships the file under another extension (.ogg instead of
@@ -665,6 +697,32 @@ final class LocalGameServer {
     private static let placeholderPNG: Data = {
         Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!
     }()
+
+    /// Build 59: 0.5 s of silence, AAC in an M4A container
+    /// (1054 bytes), served in place of a MISSING audio file.
+    /// A game that ships no system SEs (Cursor3/Decision2/
+    /// Cancel2/Buzzer1) makes the engine throw LoadError on the
+    /// first cursor move and freeze the main loop at the splash
+    /// screen — the engine never recovers from a failed audio
+    /// load. Silence is the audio equivalent of build 56's 1x1
+    /// placeholder PNG: the bytes decode cleanly, the buffer
+    /// loads, and the game plays on in silence. AAC is used
+    /// (not Vorbis) because it is what the server already serves
+    /// for .ogg URLs — the converted-audio swap — and
+    /// decodeAudioData decodes it natively in this WKWebView,
+    /// while Vorbis does not decode natively. Generated with
+    /// ffmpeg (anullsrc, 44.1 kHz stereo, 0.5 s) and verified
+    /// by decoding it back; the harness re-decodes the embedded
+    /// bytes so a bad payload can never ship silently.
+    private static let silentAudio: Data = {
+        Data(base64Encoded: "AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAA1dtb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAB9AABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACgXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAB9AAAAAAAAAAAAAAAAQEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAAfQAAAQAAAEAAAAAAfltZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAKxEAABaIlXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAAGkbWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAFoc3RibAAAAGpzdHNkAAAAAAAAAAEAAABabXA0YQAAAAAAAAABAAAAAAAAAAAAAgAQAAAAAKxEAAAAAAA2ZXNkcwAAAAADgICAJQABAASAgIAXQBUAAAAAAH0AAAAJQQWAgIAFEhBW5QAGgICAAQIAAAAgc3R0cwAAAAAAAAACAAAAFgAABAAAAAABAAACIgAAABxzdHNjAAAAAAAAAAEAAAABAAAAFwAAAAEAAABwc3RzegAAAAAAAAAAAAAAFwAAABcAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAAFHN0Y28AAAAAAAAAAQAAA4MAAAAac2dwZAEAAAByb2xsAAAAAgAAAAH//wAAABxzYmdwAAAAAHJvbGwAAAABAAAAFwAAAAEAAABidWR0YQAAAFptZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAC1pbHN0AAAAJal0b28AAAAdZGF0YQAAAAEAAAAATGF2ZjYyLjEyLjEwMgAAAAhmcmVlAAAAo21kYXTeAgBMYXZjNjIuMjguMTAyAEIgCMEYOCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHCEQBGCMHA==")!
+    }()
+
+    /// Build 59: audio paths already served silence for, this
+    /// server session (first occurrence only — a missing SE
+    /// requested once per keypress would otherwise spam the log
+    /// the way the 404s did before build 30's counting).
+    private var silentAudioPaths: Set<String> = []
 
     /// Sniff the first and last bytes of a PNG/JPEG file and say
     /// whether it can decode (build 56). A file the decrypter
@@ -944,6 +1002,25 @@ final class LocalGameServer {
         default: return nil
         }
         return fileURL.deletingPathExtension().appendingPathExtension(plain)
+    }
+
+    /// Build 59: is this request for an audio file? Any of the
+    /// engine's audio extensions, in any folder — the missing-
+    /// audio rule is general (a game missing any SE/BGM/ME
+    /// cannot LoadError-crash), not limited to audio/se or to
+    /// the four stock system SE names.
+    private func isMissingAudioRequest(_ relative: String) -> Bool {
+        let ext = (relative as NSString).pathExtension.lowercased()
+        return ext == "ogg" || ext == "m4a" || ext == "mp3" || ext == "wav"
+    }
+
+    /// Build 59: the converted .m4a next to a requested .ogg
+    /// (import converted it, the .ogg was later deleted). Nil
+    /// for any other extension. Only the URL is returned — the
+    /// caller checks the file exists before serving it.
+    private func convertedAudioSibling(for fileURL: URL) -> URL? {
+        guard fileURL.pathExtension.lowercased() == "ogg" else { return nil }
+        return fileURL.deletingPathExtension().appendingPathExtension("m4a")
     }
 
     /// For a 404: does the same base name exist on disk under a
