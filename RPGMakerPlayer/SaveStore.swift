@@ -131,6 +131,36 @@ enum SaveStore {
         }
     }
 
+    /// Delete a whole profile folder, including every save file
+    /// inside it. Returns false when the name is blank or the
+    /// folder could not be removed. A profile with no folder yet
+    /// (e.g. Profile 1 before the first save) is a success —
+    /// there is nothing to delete. Backups are never touched:
+    /// they live in Documents/Saves/<game>/backups/, outside
+    /// profiles/, so removing a profile folder cannot delete
+    /// them. Deleting Profile 1 removes its folder and saves,
+    /// but the name stays in the picker as an empty default
+    /// (profiles(for:) always inserts it).
+    @discardableResult
+    static func deleteProfile(named name: String, for game: GameInfo) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let dir = profileDir(for: game, profile: trimmed)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path) else {
+            DebugLog.log("saves: deleted profile \"\(trimmed)\" for \"\(game.folderName)\" (no folder yet)")
+            return true
+        }
+        do {
+            try fm.removeItem(at: dir)
+            DebugLog.log("saves: deleted profile \"\(trimmed)\" for \"\(game.folderName)\"")
+            return true
+        } catch {
+            DebugLog.log("saves: couldn't delete profile \"\(trimmed)\": \(error.localizedDescription)")
+            return false
+        }
+    }
+
     /// (save count, last-modified date) for a profile, from its
     /// files on disk.
     static func profileSummary(for game: GameInfo, profile: String) -> (count: Int, modified: Date?) {

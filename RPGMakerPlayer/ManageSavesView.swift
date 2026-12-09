@@ -26,6 +26,7 @@ struct ManageSavesView: View {
     @State private var showShare = false
     @State private var shareURLs: [URL] = []
     @State private var showNewProfile = false
+    @State private var showDeleteProfileConfirm = false
     @State private var newProfileName = ""
     @State private var isWorking = false
 
@@ -70,6 +71,9 @@ struct ManageSavesView: View {
                             }
                         }
                         Button("New") { showNewProfile = true }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Button("Delete", role: .destructive) { showDeleteProfileConfirm = true }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                     }
@@ -207,6 +211,22 @@ struct ManageSavesView: View {
             } message: {
                 Text("This deletes the save files from this profile. It can't be undone from here — back up first if these saves matter.")
             }
+            .confirmationDialog(
+                "Delete profile \"\(profile)\"?",
+                isPresented: $showDeleteProfileConfirm
+            ) {
+                Button("Delete", role: .destructive) {
+                    deleteCurrentProfile()
+                }
+                Button("Keep It", role: .cancel) {}
+            } message: {
+                let count = SaveStore.profileSummary(for: game, profile: profile).count
+                var text = "This deletes all \(count) save(s) in this profile. It can't be undone from here — back up first if these saves matter."
+                if profile == SaveStore.defaultProfile {
+                    text += " Profile 1 will remain as an empty default profile."
+                }
+                return Text(text)
+            }
             .fileImporter(
                 isPresented: $showImporter,
                 allowedContentTypes: [.json, .zip, .data],
@@ -242,6 +262,36 @@ struct ManageSavesView: View {
         selectMode = false
         refresh()
         message = "Now using “\(name)”."
+    }
+
+    /// Delete the profile shown in the picker. If it was the
+    /// active profile, the active profile switches to Profile 1
+    /// so the next launch loads Profile 1's saves; deleting a
+    /// non-active profile leaves the active one unchanged.
+    /// Deleting Profile 1 removes its folder and saves, but the
+    /// name stays in the picker as an empty default (profiles
+    /// always lists it). Deleting an empty profile is a harmless
+    /// no-op. Other profiles, game data, and backups are never
+    /// touched — backups live outside profiles/.
+    private func deleteCurrentProfile() {
+        let deleted = profile
+        let wasActive = SaveStore.activeProfile(for: game) == deleted
+        if SaveStore.deleteProfile(named: deleted, for: game) {
+            if wasActive {
+                SaveStore.setActiveProfile(SaveStore.defaultProfile, for: game)
+                profile = SaveStore.defaultProfile
+            }
+            selection.removeAll()
+            selectMode = false
+            refresh()
+            if deleted == SaveStore.defaultProfile {
+                message = "Deleted profile “\(deleted)”. It remains as an empty default profile."
+            } else {
+                message = "Deleted profile “\(deleted)”."
+            }
+        } else {
+            message = "Couldn't delete profile “\(deleted)”."
+        }
     }
 
     private func selectAll() {
