@@ -377,6 +377,7 @@
 		BE4814E3432A745EF99BCAEB /* setup_8.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_8.h; sourceTree = "<group>"; };
 		33A22BF3A2A24CDD49931E5A /* setup_X.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_X.h; sourceTree = "<group>"; };
 		7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RPGMakerPlayer-Bridging-Header.h; sourceTree = "<group>"; };
+		1C2D20EC68C293C7D597773F /* RPGMakerPlayer.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RPGMakerPlayer.entitlements; sourceTree = "<group>"; };
 		55A207D1DCDB9599844B5C58 /* crctable.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/crctable.h; sourceTree = "<group>"; };
 		A4A9BF2A97444FDBA8128B9A /* vpx_codec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = vpx_codec.c; sourceTree = "<group>"; };
 		E057D2061077402BB9E9D07D /* vpx_decoder.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = vpx_decoder.c; sourceTree = "<group>"; };
@@ -508,6 +509,7 @@
 			15F3D066D4B749B79F0ABB3F /* VP8 */,
 			C5BBC9D6A1B772768F06DBE7 /* SevenZip */,
 			7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */,
+			1C2D20EC68C293C7D597773F /* RPGMakerPlayer.entitlements */,
 			7DA096501A41748927740C65 /* ZIPFoundation */,
 				1EBC2402BE7BAD856C54430B /* Assets.xcassets */, 
 			);
@@ -1274,6 +1276,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "RPGMakerPlayer/RPGMakerPlayer.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
@@ -1306,6 +1309,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "RPGMakerPlayer/RPGMakerPlayer.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";

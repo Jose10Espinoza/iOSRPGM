@@ -55,6 +55,23 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
+      - name: Copy entitlements into app bundle
+        # The build is unsigned, so xcodebuild does NOT embed the
+        # entitlements into a signature — there is none. Copy the
+        # entitlements file into the .app so the IPA carries the
+        # request (build 69: Increased Memory Limit). Fail hard if
+        # it is missing: an IPA without it must not ship silently.
+        # The entitlement only takes effect when SideStore re-signs
+        # at install AND the capability is enabled on the App ID
+        # (GetMoreRam, then reinstall).
+        run: |
+          ENTITLEMENTS=$(find . -maxdepth 4 -name "RPGMakerPlayer.entitlements" | head -1)
+          APP="build/Build/Products/Release-iphoneos/RPGMakerPlayer.app"
+          if [ -z "$ENTITLEMENTS" ]; then echo "ERROR: RPGMakerPlayer.entitlements not found"; exit 1; fi
+          if [ ! -d "$APP" ]; then echo "ERROR: built app not found at $APP"; exit 1; fi
+          cp "$ENTITLEMENTS" "$APP/RPGMakerPlayer.entitlements"
+          echo "Packaged entitlements into $APP: $ENTITLEMENTS"
+
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
