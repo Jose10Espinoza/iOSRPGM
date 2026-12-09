@@ -97,6 +97,13 @@ final class LocalGameServer {
                 DebugLog.log("http 404 \"\(path)\" (x\(count) total — repeats suppressed)")
             }
             self.notFoundCounts.removeAll()
+            // Build 57: how many .png paths were really JPEG
+            // content (served as-is — see sniffImage). One line,
+            // not one per path: SAO has 819 of them.
+            if !self.jpegAsPngPaths.isEmpty {
+                DebugLog.log("sniff: \(self.jpegAsPngPaths.count) .png path(s) are JPEG content — served as-is (browsers decode by magic number)")
+            }
+            self.jpegAsPngPaths.removeAll()
         }
     }
 
@@ -127,12 +134,25 @@ final class LocalGameServer {
     /// (below) — a file that is not a decodable image gets the
     /// placeholder PNG on every serve, and the sniff runs once
     /// per image per server lifetime, not once per request.
-    /// The verdict is what the log line names.
+    /// The verdict is what the log line names. Build 57: the
+    /// verdict carries the DETECTED format, because the game
+    /// ships JPEG bytes under .png names (819 files in SAO) —
+    /// the format is content, not extension, and the stop()
+    /// summary counts how many .png paths were really JPEG.
     private enum ImageSniff: Equatable {
-        case valid
+        case valid(DetectedFormat)
         case invalid(String) // reason, for the log line
     }
+    private enum DetectedFormat: Equatable { case png, jpeg, unknown }
     private var imageSniffResults: [String: ImageSniff] = [:]
+
+    /// Build 57: .png paths whose bytes are really JPEG
+    /// (SOI + EOI, not the PNG signature). Served as-is —
+    /// browsers decode by magic number — and counted here so
+    /// stop() can say how many, instead of logging one line
+    /// per path (819 of them drowned the log in the build 56
+    /// test).
+    private var jpegAsPngPaths: Set<String> = []
 
     /// Build 38: every image response served this server session
     /// (repeats counted — a tileset requested a hundred times is
@@ -476,7 +496,7 @@ final class LocalGameServer {
         // server served that file with HTTP 200 and zero 404s,
         // so the failure was in the bytes, not the routing. On
         // the first serve of each distinct PNG/JPEG path, sniff
-        // the first and last bytes: a PNG must start with the
+        // the bytes (see sniffImage): a PNG must start with the
         // 8-byte signature and end with the 12-byte IEND chunk
         // (a missing IEND = truncated); a JPEG must start with
         // SOI (FF D8) and end with EOI (FF D9). A file that
@@ -491,6 +511,17 @@ final class LocalGameServer {
         // primary fix for those; this layer covers the PNG/JPEG
         // paths the engine actually uses for pictures and
         // action sequences.
+        // Build 57: the sniff is by CONTENT, not extension.
+        // Build 56 branched on the extension first, so a JPEG
+        // under a .png name was rejected as "bad PNG signature"
+        // — Jose's 2026-12-08 18:24 PST test served the
+        // placeholder for 819 real images (476 in
+        // img/Menu__layer_gif, 343 in img/Special__actionSeq,
+        // all head ffd8ffe0) and the CG scenes went missing.
+        // Browsers decode by magic number, so a JPEG under a
+        // .png name loads fine and must be served as-is; only
+        // the count is logged (in stop(), one line), never one
+        // line per path.
         if ext == "png" || ext == "jpg" || ext == "jpeg" {
             let verdict: ImageSniff
             if let cached = imageSniffResults[relative] {
@@ -500,6 +531,8 @@ final class LocalGameServer {
                 imageSniffResults[relative] = verdict
                 if case .invalid(let reason) = verdict {
                     DebugLog.log("serving placeholder PNG for undecodable image \"\(relative)\" (\(reason))")
+                } else if case .valid(.jpeg) = verdict, ext == "png" {
+                    jpegAsPngPaths.insert(relative)
                 }
             }
             if case .invalid = verdict {
@@ -641,35 +674,46 @@ final class LocalGameServer {
     /// file is reported valid — the plain serveFile path below
     /// handles it (404/empty), and the sniff must never hide a
     /// serving failure behind a placeholder.
+    /// Build 57: sniff by CONTENT, not extension. Build 56
+    /// branched on the extension first (`if ext == "png"`),
+    /// so JPEG bytes under a .png name were rejected as "bad
+    /// PNG signature" — 819 real images in SAO (head
+    /// ffd8ffe0: SOI + JFIF APP0) got the placeholder and the
+    /// CG scenes went missing/green. The format is decided by
+    /// the magic bytes: FFD8 -> JPEG (needs EOI at the end),
+    /// PNG signature -> PNG (needs IEND at the end), anything
+    /// else -> invalid. A JPEG under a .png name is valid and
+    /// is served as-is; browsers decode by magic number.
     private func sniffImage(at fileURL: URL) -> ImageSniff {
-        guard let data = try? Data(contentsOf: fileURL) else { return .valid }
-        let ext = fileURL.pathExtension.lowercased()
-        if ext == "png" {
-            if data.count < 8 { return .invalid("only \(data.count) bytes") }
-            let pngSig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-            if !data.prefix(8).elementsEqual(pngSig) {
-                if data.count >= 5 && data[0] == 0x52 && data[1] == 0x50 && data[2] == 0x47 && data[3] == 0x4D && data[4] == 0x56 {
-                    return .invalid("RPGMV header — never decrypted")
-                }
-                return .invalid("bad PNG signature (head \(data.prefix(8).map { String(format: "%02x", $0) }.joined()))")
-            }
-            let iend: [UInt8] = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]
-            if data.count < 12 || !data.suffix(12).elementsEqual(iend) {
-                return .invalid("truncated — no IEND chunk (\(data.count) bytes)")
-            }
-            return .valid
-        }
-        if ext == "jpg" || ext == "jpeg" {
-            if data.count < 2 { return .invalid("only \(data.count) bytes") }
-            if !(data[0] == 0xFF && data[1] == 0xD8) {
-                return .invalid("bad JPEG SOI marker")
-            }
+        guard let data = try? Data(contentsOf: fileURL) else { return .valid(.unknown) }
+        // JPEG first: SOI (FF D8) at the head, EOI (FF D9) at
+        // the tail. A .png name is irrelevant — the game ships
+        // JPEG bytes under .png names.
+        if data.count >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
+            if data.count < 4 { return .invalid("only \(data.count) bytes") }
             if !(data[data.count - 2] == 0xFF && data[data.count - 1] == 0xD9) {
                 return .invalid("truncated — no EOI marker (\(data.count) bytes)")
             }
-            return .valid
+            return .valid(.jpeg)
         }
-        return .valid
+        // PNG: 8-byte signature at the head, 12-byte IEND
+        // chunk at the tail.
+        if data.count >= 8 {
+            let pngSig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+            if data.prefix(8).elementsEqual(pngSig) {
+                let iend: [UInt8] = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]
+                if data.count < 12 || !data.suffix(12).elementsEqual(iend) {
+                    return .invalid("truncated — no IEND chunk (\(data.count) bytes)")
+                }
+                return .valid(.png)
+            }
+        }
+        // Still encrypted: the decrypter missed this file.
+        if data.count >= 5 && data[0] == 0x52 && data[1] == 0x50 && data[2] == 0x47 && data[3] == 0x4D && data[4] == 0x56 {
+            return .invalid("RPGMV header — never decrypted")
+        }
+        if data.count < 8 { return .invalid("only \(data.count) bytes") }
+        return .invalid("bad image signature (head \(data.prefix(8).map { String(format: "%02x", $0) }.joined()))")
     }
 
     /// serveFile. The body is sent in one sendBytes — HTML

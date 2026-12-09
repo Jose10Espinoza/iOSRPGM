@@ -93,6 +93,32 @@ import Foundation
 /// updateFrameCount does Graphics.frameCount++ from
 /// updateMain, same save-restore pattern.)
 ///
+/// Build 57 — the isGameActive gate, PROVEN. Stock
+/// SceneManager.updateScene calls scene.update() ONLY when
+/// isGameActive() is true, and stock isGameActive is
+/// window.top.document.hasFocus() (MZ rmmz_managers.js L2113;
+/// updateScene L2102; isGameActive also gates the effekseer
+/// update at L2076). In this WKWebView document.hasFocus() is
+/// false forever: every stuck line in the Solgante sessions
+/// (logs iOSRPGM-debug-bd1471ea.log, sessions 02:25:34 and
+/// 02:26:23) and the caves session (iOSRPGM-debug-4b815387.log)
+/// reads hasFocus=false, the plugin splash wait stays 150, the
+/// stock splash wait stays 0, and after the watchdog forces
+/// Scene_Title the screen stays black — the forced scene's
+/// update() never runs either, so the title never draws (the
+/// caves title image is valid on disk, served HTTP 200, yet
+/// cached at 0 nominal pixels: imageCache=1 cacheNominalPx=0).
+/// A tap does NOT restore focus (Solgante session 2: the tap
+/// fired the video gesture unlock yet the 20 s stuck line still
+/// reads hasFocus=false). The fix is a JS wrap forcing
+/// isGameActive true, installed here the moment SceneManager
+/// exists, plus a native becomeFirstResponder attempt
+/// (PlayerView.swift) so hasFocus() itself can become true
+/// where possible. The webview only runs while the app is
+/// foreground — iOS suspends it when backgrounded — so
+/// always-true is safe for a fullscreen game player. The
+/// 20 s / 1200-frame watchdog budget is unchanged.
+///
 /// The boot diagnostics (GameBootDiagnostics.swift) log the same
 /// stuck state every 10 s (frameCount delta, focus, started,
 /// readiness gate, splash counters, font states), so the next
@@ -168,8 +194,52 @@ enum GameSplashWatchdog {
           return null;
         }
 
+        // Build 57 — the isGameActive gate (see the header).
+        // SceneManager.updateScene calls scene.update() ONLY
+        // when isGameActive() is true, and stock isGameActive
+        // is window.top.document.hasFocus(), which is false
+        // forever in this WKWebView — so no scene ever updates:
+        // splash waits never decrement and forced titles never
+        // draw. Force it true the moment SceneManager exists.
+        // The webview only runs while the app is foreground
+        // (iOS suspends it when backgrounded), so always-true
+        // is safe for a fullscreen game player. The install
+        // line logs the ORIGINAL value, so the next device log
+        // confirms the gate was actually closed at install.
+        var activeWrapFn = function() { return true; };
+        var activeReinstallLogged = false;
+        try {
+          if (typeof SceneManager.isGameActive === 'function' && !window.__iosrpgmGameActiveWrapped) {
+            var origActive = null;
+            try { origActive = SceneManager.isGameActive(); } catch (e) {}
+            SceneManager.isGameActive = activeWrapFn;
+            window.__iosrpgmGameActiveWrapped = true;
+            send('game active wrap: SceneManager.isGameActive forced true (was ' + origActive + ' document.hasFocus=' + hasFocus() + ')');
+          }
+        } catch (e) {
+          send('game active wrap: install threw: ' + (e && e.message ? e.message : String(e)));
+        }
+
         setInterval(function () {
           try {
+            // Build 57 — re-assert the wrap if a later plugin
+            // replaced isGameActive (the build 52 lesson: YEP
+            // clobbered the catchException wrap the same way).
+            // No plugin in either game touches it (verified:
+            // Solgante js/ and the caves game's plugins have
+            // zero isGameActive matches outside the stock
+            // engine), so this should never fire — it is
+            // insurance, logged once.
+            try {
+              if (window.__iosrpgmGameActiveWrapped && typeof SceneManager.isGameActive === 'function' &&
+                  SceneManager.isGameActive !== activeWrapFn) {
+                SceneManager.isGameActive = activeWrapFn;
+                if (!activeReinstallLogged) {
+                  activeReinstallLogged = true;
+                  send('game active wrap: re-installed (isGameActive was replaced)');
+                }
+              }
+            } catch (e) {}
             var now = Date.now();
             var scene = sceneName();
             var fc = frameCount();

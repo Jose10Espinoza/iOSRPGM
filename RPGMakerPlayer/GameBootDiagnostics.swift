@@ -60,6 +60,13 @@ import Foundation
 /// (waitCount, enabled, background bitmap) in the stuck line,
 /// so the next log names the stuck gate instead of staying
 /// silent.
+/// Build 57 — the isGameActive gate. The stuck line now also
+/// reports SceneManager.isGameActive() alongside hasFocus, so
+/// the next log shows the gate itself, not just focus: a
+/// healthy session after the watchdog's wrap reads
+/// hasFocus=false gameActive=true (focus false, gate forced
+/// open); a session before the wrap lands reads both false.
+/// The wrap itself lives in GameSplashWatchdog.swift.
 enum GameBootDiagnostics {
     /// Injected at document start, after the choice fallback. It
     /// waits for the game to exist before installing, so it never
@@ -355,6 +362,18 @@ enum GameBootDiagnostics {
         function hasFocus() {
           try { return !!document.hasFocus(); } catch (e) { return null; }
         }
+        // Build 57 — the isGameActive gate. Stock updateScene
+        // calls scene.update() ONLY when isGameActive() is true,
+        // and stock isGameActive is document.hasFocus(), so
+        // focus alone does not name the gate: after the
+        // watchdog's wrap this reads true while hasFocus stays
+        // false. Reported in the stuck line next to hasFocus.
+        function gameActive() {
+          try {
+            if (typeof window.SceneManager !== 'undefined' && SceneManager && typeof SceneManager.isGameActive === 'function') return !!SceneManager.isGameActive();
+          } catch (e) {}
+          return null;
+        }
         function sceneStarted() {
           try {
             if (typeof window.SceneManager !== 'undefined' && SceneManager._scene) return !!SceneManager._scene._started;
@@ -511,7 +530,7 @@ enum GameBootDiagnostics {
               lastStuckSceneTick = ticks;
               var stuckDetail = 'boot scene stuck ' + scene + ' ' + (ticks - sceneSinceTick) + 's: frameCount=' + fc +
                 ' (+' + (fc >= 0 && lastFrameCount >= 0 ? (fc - lastFrameCount) : '?') + ' in 10s)' +
-                ' hasFocus=' + hasFocus() + ' started=' + sceneStarted() + ' ' + readiness();
+                ' hasFocus=' + hasFocus() + ' gameActive=' + gameActive() + ' started=' + sceneStarted() + ' ' + readiness();
               var ss = splashState();
               if (ss) stuckDetail += ' splash[' + ss + ']';
               var fs = fontStates();

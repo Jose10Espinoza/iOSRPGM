@@ -1241,6 +1241,14 @@ struct GameWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let webView = player.webView
         webView.navigationDelegate = context.coordinator
+        // Build 57 — native focus attempt (see Coordinator.
+        // webViewTapped): a tap asks the webview to become first
+        // responder so document.hasFocus() can become true.
+        // cancelsTouchesInView=false so the game's own touch
+        // handling still receives the tap.
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.webViewTapped(_:)))
+        tap.cancelsTouchesInView = false
+        webView.addGestureRecognizer(tap)
         return webView
     }
 
@@ -1250,6 +1258,16 @@ struct GameWebView: UIViewRepresentable {
         private let player: GamePlayer
 
         init(player: GamePlayer) { self.player = player }
+
+        // Build 57 — native focus attempt. document.hasFocus()
+        // is false forever in this webview (see
+        // GameSplashWatchdog.swift), which freezes every scene
+        // update. A tap asks the webview to become first
+        // responder so hasFocus() itself can become true. Best
+        // effort — the JS isGameActive wrap is the guarantee.
+        @objc func webViewTapped(_ sender: UITapGestureRecognizer) {
+            sender.view?.becomeFirstResponder()
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             // The preload page (a blank document from the game
@@ -1649,6 +1667,12 @@ struct PlayerView: View {
             showPad = settings.autoActivatePad
             // Auto-rotate off: lock to landscape while a game is open.
             AppDelegate.orientationLock = settings.autoRotate ? .all : .landscape
+            // Build 57 — native focus attempt: ask the webview
+            // to become first responder now that it is in the
+            // window, so document.hasFocus() can become true.
+            // Best effort; the JS isGameActive wrap is the
+            // guarantee.
+            player.webView.becomeFirstResponder()
         }
         .onDisappear {
             // Build 34: video outcome first — the evaluate is

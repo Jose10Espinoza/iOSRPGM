@@ -213,6 +213,18 @@ enum GameVideoPlayback {
       // 'data:video/mp4') — never the full URL or file name.
       var videoState = { seen: false, observed: false, src: '', readyState: 0, played: 0, duration: 0, paused: true,
                          error: '', mp4Served: false, rewrites: 0, plays: 0, lastReject: '' };
+      // Build 57: how many times the movie request entry
+      // points were actually called. Jose's 2026-12-08 18:24
+      // PST test (build 56): the exit summary said the video
+      // element was seen but never given a src, and the title
+      // screen rendered green — but no playVideo /
+      // videoFileExt / canPlayVideoType line ever appeared, so
+      // the trigger never ran and nothing logs the trigger
+      // state at the title. The title check below reads these
+      // counters; a zero everywhere proves the trigger never
+      // fired (an event Jose didn't reach), not a serving
+      // failure.
+      var playVideoCalls = 0, videoFileExtCalls = 0, canPlayCalls = 0, getVideoFileExtCalls = 0;
       function srcKind(s) {
         try {
           s = String(s || '');
@@ -651,6 +663,7 @@ enum GameVideoPlayback {
             if (typeof Graphics.playVideo === 'function' && !Graphics.playVideo.__iosrpgmWrapped) {
               var origPlayVideo = Graphics.playVideo;
               Graphics.playVideo = function (src) {
+                try { playVideoCalls++; } catch (e) {}
                 try {
                   var fr = stackFrames(6);
                   send('video playVideo: src=' + shortSrc(src) + ' from ' + (fr.length ? fr.join(' <- ') : '?'));
@@ -664,6 +677,7 @@ enum GameVideoPlayback {
               var canPlaySeen = {};
               Graphics.canPlayVideoType = function (type) {
                 var r = origCanPlay.apply(this, arguments);
+                try { canPlayCalls++; } catch (e) {}
                 try {
                   if (!canPlaySeen[type]) {
                     canPlaySeen[type] = true;
@@ -720,6 +734,7 @@ enum GameVideoPlayback {
             var origVFE = Game_Interpreter.prototype.videoFileExt;
             Game_Interpreter.prototype.videoFileExt = function () {
               var r = origVFE.apply(this, arguments);
+              try { videoFileExtCalls++; } catch (e) {}
               try {
                 var webm = '?';
                 try { webm = String(Graphics.canPlayVideoType('video/webm')); } catch (e) {}
@@ -737,6 +752,7 @@ enum GameVideoPlayback {
             var origIVFE = ImageManager.getVideoFileExt;
             ImageManager.getVideoFileExt = function () {
               var r = origIVFE.apply(this, arguments);
+              try { getVideoFileExtCalls++; } catch (e) {}
               try { send('video ImageManager.getVideoFileExt: -> ' + r); } catch (e) {}
               return r;
             };
@@ -848,6 +864,92 @@ enum GameVideoPlayback {
             }
           } catch (e) {}
         }, 500);
+      } catch (e) {}
+
+      // ---- title check (build 57) ----
+      // Jose's 2026-12-08 18:24 PST test (build 56): the exit
+      // summary said the video element was seen but never given
+      // a src (movie never started) and the title screen
+      // rendered green — but the cause of NEITHER is proven
+      // from that log. The movie hooks above never fired, so
+      // the trigger never ran; and nothing logged what the
+      // title background actually is (real image vs the 1x1
+      // placeholder) or what covers the screen (a video
+      // element? the page background?). This poll logs ONE
+      // line the first time Scene_Title has been current for
+      // 5 s, naming the discriminating facts; it never touches
+      // playback. A zero in every call counter proves the
+      // trigger never fired (an event Jose didn't reach), not
+      // a serving failure. A 1x1 titleBg proves the background
+      // is the placeholder; a full-size one proves the green is
+      // elsewhere (a tone/filter/video overlay), not the
+      // background image. The poll stops after logging, or
+      // after 5 minutes without a title.
+      try {
+        var titleCheckLogged = false;
+        var titleSeenMs = -1;
+        var titleCheckTicks = 0;
+        var titleCheckTimer = setInterval(function () {
+          try {
+            titleCheckTicks++;
+            if (titleCheckLogged || titleCheckTicks > 300) { clearInterval(titleCheckTimer); return; }
+            if (typeof window.SceneManager === 'undefined' || !SceneManager._scene) return;
+            var sceneName = '';
+            try { sceneName = SceneManager._scene.constructor ? SceneManager._scene.constructor.name : ''; } catch (e) {}
+            if (sceneName !== 'Scene_Title') { titleSeenMs = -1; return; }
+            var nowMs = Date.now();
+            if (titleSeenMs < 0) titleSeenMs = nowMs;
+            if (nowMs - titleSeenMs < 5000) return;
+            titleCheckLogged = true;
+            clearInterval(titleCheckTimer);
+            var started = '?';
+            try {
+              if (typeof SceneManager.isCurrentSceneStarted === 'function') started = String(SceneManager.isCurrentSceneStarted());
+              else if (typeof SceneManager._sceneStarted !== 'undefined') started = String(SceneManager._sceneStarted);
+            } catch (e) {}
+            var fc = '?';
+            try { if (typeof window.Graphics !== 'undefined' && Graphics && typeof Graphics.frameCount === 'number') fc = String(Graphics.frameCount); } catch (e) {}
+            var mp4n = 0;
+            try { var mp4list = mp4Map(); mp4n = mp4list ? mp4list.length : 0; } catch (e) {}
+            var vel = 'none';
+            try {
+              var vids = document.querySelectorAll ? document.querySelectorAll('video') : [];
+              if (vids.length) {
+                var v = vids[0];
+                var r = null;
+                try { r = v.getBoundingClientRect(); } catch (e) {}
+                var vsrc = '';
+                try { vsrc = v.currentSrc || v.src || ''; } catch (e) {}
+                var verr = 'none';
+                try { if (v.error && v.error.code) verr = 'code=' + v.error.code; } catch (e) {}
+                vel = 'rect ' + (r ? Math.round(r.width) + 'x' + Math.round(r.height) : '?') +
+                  ' src=' + srcKind(vsrc) + ' readyState=' + (v.readyState || 0) +
+                  ' error=' + verr + ' paused=' + !!v.paused;
+              }
+            } catch (e) { vel = '?'; }
+            var bg = 'none';
+            try {
+              var sc = SceneManager._scene;
+              var bs = sc && sc._backSprite;
+              var bm = bs && bs.bitmap;
+              if (bm) {
+                var bu = '';
+                try { bu = bm.url || ''; } catch (e) {}
+                var bw = 0, bh = 0;
+                try { bw = bm.width || 0; bh = bm.height || 0; } catch (e) {}
+                bg = bw + 'x' + bh + ' url=' + srcKind(bu);
+              }
+            } catch (e) { bg = '?'; }
+            var bodyBg = '?';
+            try {
+              if (window.getComputedStyle && document.body) bodyBg = getComputedStyle(document.body).backgroundColor || '?';
+            } catch (e) {}
+            send('video title check: scene=Scene_Title started=' + started + ' frameCount=' + fc +
+              ' playVideo=' + playVideoCalls + ' videoFileExt=' + videoFileExtCalls +
+              ' canPlay=' + canPlayCalls + ' getVideoFileExt=' + getVideoFileExtCalls +
+              ' mp4Movies=' + mp4n + ' videoEl=' + vel + ' titleBg=' + bg + ' bodyBg=' + bodyBg);
+          } catch (e) {}
+        }, 1000);
       } catch (e) {}
     })();
     """
