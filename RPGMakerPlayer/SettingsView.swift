@@ -1,4 +1,5 @@
 import SwiftUI
+import Security
 
 /// App settings, reachable from the library ⋯ menu.
 ///
@@ -18,6 +19,12 @@ struct SettingsView: View {
 
     @State private var showResetConfirm = false
     @State private var searchText = ""
+    /// Memory readout (About section): whether the installed app
+    /// carries the Increased Memory Limit entitlement, and the
+    /// current headroom before the jetsam limit. Recomputed every
+    /// time Settings appears (see refreshMemoryReadout).
+    @State private var memoryLimitOn: Bool? = nil
+    @State private var memoryAvailableText: String = "Unknown"
 
     var body: some View {
         NavigationStack {
@@ -32,6 +39,7 @@ struct SettingsView: View {
             .searchable(text: $searchText, prompt: "Search settings")
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { refreshMemoryReadout() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -137,15 +145,21 @@ struct SettingsView: View {
     // MARK: - About
 
     private var aboutSection: some View {
-        Section("About") {
+        Section {
             LabeledContent("App", value: "iOSRPGM")
             LabeledContent("Version", value: AppBuildInfo.displayedBuildLabel)
             LabeledContent("Platform", value: "iPhone")
+            LabeledContent("Increased Memory Limit", value: memoryLimitText)
+            LabeledContent("Memory available", value: memoryAvailableText)
             Button(role: .destructive) {
                 showResetConfirm = true
             } label: {
                 Label("Reset to Defaults", systemImage: "arrow.uturn.backward")
             }
+        } header: {
+            Text("About")
+        } footer: {
+            Text("Increased Memory Limit shows whether the installed app carries Apple's increased-memory-limit entitlement — On means iOS lets it use more RAM before closing it. Memory available is the headroom before that limit, refreshed each time Settings opens.")
         }
     }
 
@@ -162,5 +176,65 @@ struct SettingsView: View {
         } footer: {
             Text("The build installed on this phone. Check this number to confirm which build you are testing.")
         }
+    }
+
+    // MARK: - Memory readout
+
+    /// "On" / "Off" / "Unknown" for the Increased Memory Limit row.
+    /// "Unknown" means the signing information could not be read —
+    /// a failure of the check, never evidence the entitlement is
+    /// absent, so it is never shown as "Off".
+    private var memoryLimitText: String {
+        switch memoryLimitOn {
+        case true: return "On"
+        case false: return "Off"
+        case nil: return "Unknown"
+        }
+    }
+
+    /// Recompute the Memory readout. Called every time Settings
+    /// appears: the headroom changes as the process allocates, so a
+    /// launch-time value would go stale.
+    private func refreshMemoryReadout() {
+        memoryLimitOn = MemoryReadout.increasedMemoryLimitOn()
+        let bytes = os_proc_available_memory()
+        memoryAvailableText = bytes > 0
+            ? String(format: "%.1f GB", Double(bytes) / 1_073_741_824)
+            : "Unknown"
+    }
+}
+
+/// Runtime memory readout for the Settings About section.
+private enum MemoryReadout {
+    /// Whether com.apple.developer.kernel.increased-memory-limit
+    /// is present in the app's own code signature.
+    /// - true: the installed app carries the entitlement (On).
+    /// - false: the signature's entitlements dictionary is present
+    ///   but does not contain the entitlement (Off).
+    /// - nil: the signing information could not be read at all
+    ///   (Unknown) — a failure of the check, not evidence the
+    ///   entitlement is absent. Callers must display "Unknown",
+    ///   never "Off", for nil.
+    ///
+    /// Uses the Security framework (SecCodeCopySelf +
+    /// SecCodeCopySigningInformation) and reads the entitlements
+    /// dictionary from the returned signing information. This is the
+    /// definitive check of whether the installed app carries the
+    /// entitlement — it reads what iOS actually signed, not what the
+    /// IPA asked for.
+    static func increasedMemoryLimitOn() -> Bool? {
+        var code: SecCode?
+        guard SecCodeCopySelf(kSecCSDefaultFlags, &code) == errSecSuccess,
+              let code else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) == errSecSuccess,
+              let info else { return nil }
+        guard let entitlements = (info as NSDictionary)[kSecCodeInfoEntitlements as String] as? NSDictionary else {
+            return nil
+        }
+        // The entitlement key is present-and-true only when the
+        // installed app was signed with it. Absent (or false) means
+        // the app does not carry it.
+        return (entitlements["com.apple.developer.kernel.increased-memory-limit"] as? Bool) == true
     }
 }

@@ -6,6 +6,11 @@
 // MediaConverter uses the first two and only SevenZipExtractor
 // uses the third; the runtime WASM shim in GameAudio is untouched
 // and stays as the fallback for unconverted files.
+//
+// os_proc_available_memory(): the bytes this process may still
+// allocate before hitting its jetsam limit (iOS 13+). Used by the
+// Settings Memory readout.
+#include <os/proc.h>
 #include "Vorbis/VorbisDecode.h"
 #include "VP8/WebmVpxDecode.h"
 #include "SevenZip/SevenZipExtract.h"
