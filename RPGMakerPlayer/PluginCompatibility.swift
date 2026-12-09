@@ -888,37 +888,130 @@ enum PluginScriptRepair {
         }
         return nil
     }
+}
 
-    /// The range of the `[...]` array literal after
-    /// `var $plugins =` in the file text. String-aware: a `[`
-    /// or `]` inside a quoted string (or after a backslash
-    /// escape) does not count. Nil when the file has no such
-    /// array.
-    private static func pluginsArrayRange(in text: String) -> Range<String.Index>? {
-        guard let varRange = text.range(of: "var $plugins") else { return nil }
-        guard let open = text[varRange.upperBound...].firstIndex(of: "[") else { return nil }
-        var depth = 0
-        var inString = false
-        var escaped = false
-        var i = open
-        while i < text.endIndex {
-            let ch = text[i]
-            if inString {
-                if escaped { escaped = false }
-                else if ch == "\\" { escaped = true }
-                else if ch == "\"" { inString = false }
-            } else {
-                if ch == "\"" { inString = true }
-                else if ch == "[" { depth += 1 }
-                else if ch == "]" {
-                    depth -= 1
-                    if depth == 0 { return open..<text.index(after: i) }
-                }
-            }
-            i = text.index(after: i)
+/// Build 62 — in-memory `plugins.js` param repair for the Drill
+/// choice-button layer (Claude's fade-sprite occlusion fix).
+/// The game's Drill_DialogChoiceButton styles 1, 3 and 4 put the
+/// button group on the picture layer (`地图层级 = 图片层`), which
+/// is created inside `Spriteset_Map.createPictures` — BEFORE
+/// `createScreenSprites` adds `_fadeSprite` as the top child of
+/// the Spriteset. After a Fadeout Screen (`$gameScreen.brightness()
+/// == 0`) the fade sprite is fully black (opacity 255) and covers
+/// the buttons, so the player sees only the question text (the
+/// message window is Scene-level, above the Spriteset) and a black
+/// screen. The fix moves the group to the top layer (`最顶层`):
+/// `Scene_Map._drill_SenceTopArea`, a Scene-level child added after
+/// `createAllWindows`, above the Spriteset entirely — above the
+/// fade sprite and above the windows. Same technique as the
+/// Load-button quote repair (build 49): the game's files on disk
+/// are never touched; the repair happens on the served bytes only,
+/// at the same point the server already patches plugins.js.
+/// Only the three styles that use the picture layer are changed
+/// (1, 3, 4); style 2 and style 10 are already on the upper layer
+/// (or empty) and are left alone, as is every other parameter
+/// (战斗层级, 图片层级, button images) and every other plugin.
+/// Accepted side effect (per Claude): buttons draw above the
+/// message window. Style 1 sits at screen centre (720,336), the
+/// message window at the bottom, so overlap should be minimal.
+/// Never throws: on any failure the original text is returned
+/// with no repairs, so the game is never left without its
+/// plugins file.
+enum PluginLayerRepair {
+
+    /// The Drill choice-button styles whose map layer is repaired.
+    static let repairedStyleKeys = ["对话选项样式-1", "对话选项样式-3", "对话选项样式-4"]
+
+    /// The layer the buttons are moved to (Scene-level top area).
+    static let topLayer = "最顶层"
+
+    /// The layer the buttons are moved from (Spriteset picture area).
+    static let pictureLayer = "图片层"
+
+    /// Repair the served plugins.js text. Returns the (possibly
+    /// unchanged) text and a human-readable list of repairs made,
+    /// e.g. `Drill_DialogChoiceButton 对话选项样式-1 地图层级 图片层→最顶层`.
+    static func repair(pluginsJS: String) -> (text: String, repairs: [String]) {
+        guard let arrayRange = pluginsArrayRange(in: pluginsJS) else {
+            return (pluginsJS, [])
         }
-        return nil
+        let arrayText = String(pluginsJS[arrayRange])
+        guard let data = arrayText.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data),
+              var plugins = parsed as? [[String: Any]] else {
+            return (pluginsJS, [])
+        }
+        var repairs: [String] = []
+        for pi in plugins.indices {
+            guard (plugins[pi]["name"] as? String) == "Drill_DialogChoiceButton",
+                  var params = plugins[pi]["parameters"] as? [String: Any] else { continue }
+            let pluginName = "Drill_DialogChoiceButton"
+            var changed = false
+            for key in repairedStyleKeys {
+                guard let value = params[key] as? String,
+                      let structData = value.data(using: .utf8),
+                      let structParsed = try? JSONSerialization.jsonObject(with: structData),
+                      var structDict = structParsed as? [String: Any],
+                      let layer = structDict["地图层级"] as? String,
+                      layer == pictureLayer else { continue }
+                structDict["地图层级"] = topLayer
+                guard let newStructData = try? JSONSerialization.data(withJSONObject: structDict),
+                      let newStruct = String(data: newStructData, encoding: .utf8) else { continue }
+                params[key] = newStruct
+                changed = true
+                repairs.append("\(pluginName) \(key) 地图层级 \(pictureLayer)→\(topLayer)")
+            }
+            if changed { plugins[pi]["parameters"] = params }
+        }
+        guard !repairs.isEmpty,
+              let outData = try? JSONSerialization.data(withJSONObject: plugins),
+              var outText = String(data: outData, encoding: .utf8) else {
+            return (pluginsJS, [])
+        }
+        // JSON is a subset of JS except for U+2028/U+2029 in
+        // string literals — escape them so the served file is
+        // valid JS even if a plugin name or parameter contains
+        // one.
+        outText = outText
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        let head = String(pluginsJS[..<arrayRange.lowerBound])
+        let tail = String(pluginsJS[arrayRange.upperBound...])
+        return (head + outText + tail, repairs)
     }
+}
+
+/// The range of the `[...]` array literal after
+/// `var $plugins =` in the file text. String-aware: a `[`
+/// or `]` inside a quoted string (or after a backslash
+/// escape) does not count. Nil when the file has no such
+/// array. Shared by PluginScriptRepair (build 49) and
+/// PluginLayerRepair (build 62) — both patch the served
+/// plugins.js in memory.
+fileprivate func pluginsArrayRange(in text: String) -> Range<String.Index>? {
+    guard let varRange = text.range(of: "var $plugins") else { return nil }
+    guard let open = text[varRange.upperBound...].firstIndex(of: "[") else { return nil }
+    var depth = 0
+    var inString = false
+    var escaped = false
+    var i = open
+    while i < text.endIndex {
+        let ch = text[i]
+        if inString {
+            if escaped { escaped = false }
+            else if ch == "\\" { escaped = true }
+            else if ch == "\"" { inString = false }
+        } else {
+            if ch == "\"" { inString = true }
+            else if ch == "[" { depth += 1 }
+            else if ch == "]" {
+                depth -= 1
+                if depth == 0 { return open..<text.index(after: i) }
+            }
+        }
+        i = text.index(after: i)
+    }
+    return nil
 }
 
 // MARK: - Runtime crash recorder

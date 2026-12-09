@@ -374,6 +374,37 @@ import Foundation
 ///   because the watcher never started the evaluation. Once
 ///   the watcher fires, the pixel check decides and the
 ///   fallback must actually run on NOTHING DRAWN.
+///
+/// Build 62 — the cause is SOLVED (Claude's answer, 2026-12-09,
+/// verified against the game's own files): it is OCCLUSION, not
+/// a draw failure and not memory. The Drill button group for
+/// style 1 sits on the Spriteset picture layer
+/// (`_drill_mapPicArea`, created in `createPictures`), which is
+/// UNDER `_fadeSprite` (added last in `createScreenSprites`,
+/// opacity = 255 - brightness). Both failing choices run right
+/// after a Fadeout Screen (CE 186 [0] and CE 194 [0], both
+/// calling CE 199) with NO Fadein before them, so brightness is
+/// 0 and the fade sprite is fully black over the buttons; the
+/// message window is Scene-level, so the question text shows
+/// over black and input works. The Map002 working choices have
+/// no Fadeout on their path. The fix itself is NOT in this file
+/// — it is the in-memory plugins.js layer repair
+/// (PluginLayerRepair, build 62): styles 1, 3, 4 move from
+/// 图片层 to 最顶层 (`Scene_Map._drill_SenceTopArea`, above the
+/// Spriteset). This file only gains the one-run discriminator
+/// ('choice fade:' in onChoiceStart: brightness, fade opacity,
+/// picture-area and fade display-list indices, riding the
+/// errors ring) that proves the mechanism on device. The
+/// `__iosrpgm_choiceWrapped` guard was verified sound in build
+/// 62: install() is only called after the boot gate proves
+/// Window_ChoiceList exists with a start function, and the
+/// flag assignment sits inside a try/catch that reads the
+/// prototype first — an undefined Window_ChoiceList throws
+/// BEFORE the assignment, so the flag can never be set while
+/// the class is missing. No fix was needed; the missing
+/// 'choice install:' line in the latest logs means the
+/// installed build was older than 60 (build 61's Settings
+/// build number settles which on device).
 enum GameChoiceFallback {
     /// Injected at document start, after the input bridge. It waits
     /// for the choice-window class to exist before installing, so it
@@ -807,6 +838,36 @@ enum GameChoiceFallback {
             ' drillVer=' + flag.ver +
             ' group=' + groupDesc + ' buttons=' + buttonCount(g0) + ' win[' + winState(win) + ']' +
             ' Graphics=' + gw + 'x' + gh + ' canvas=' + cw + 'x' + ch + ' inner=' + iw + 'x' + ih);
+          // Build 62 — one-run discriminator for the fade-sprite
+          // occlusion theory (Claude §3). At choice open, log the
+          // screen brightness, the Spriteset fade sprite's
+          // opacity, and the display-list indices of the Drill
+          // picture area and the fade sprite, in one line to the
+          // errors ring ('choice fade:' rides the ring, like
+          // 'choice pixels:' and 'choice install:'). Prediction
+          // for the failing choices (both run right after a
+          // Fadeout Screen, brightness still 0): brightness=0,
+          // fadeOpacity=255, picAreaIdx below fadeIdx. For the
+          // Map002 choices (no Fadeout on that path): brightness
+          // 255, fadeOpacity 0. -1 means the value was not
+          // reachable (no $gameScreen / no spriteset / sprite
+          // not a child). The line proves the pre-fix screen
+          // state on device even though this build also applies
+          // the layer fix.
+          try {
+            var br = -1, fo = -1, pa = -1, fa = -1;
+            try { if (window.$gameScreen && typeof $gameScreen.brightness === 'function') br = $gameScreen.brightness(); } catch (e) {}
+            try {
+              var sc62 = window.SceneManager && SceneManager._scene;
+              var ss62 = sc62 && sc62._spriteset;
+              if (ss62) {
+                try { if (ss62._fadeSprite && typeof ss62._fadeSprite.opacity === 'number') fo = ss62._fadeSprite.opacity; } catch (e) {}
+                try { if (ss62.children && ss62._drill_mapPicArea) pa = ss62.children.indexOf(ss62._drill_mapPicArea); } catch (e) {}
+                try { if (ss62.children && ss62._fadeSprite) fa = ss62.children.indexOf(ss62._fadeSprite); } catch (e) {}
+              }
+            } catch (e) {}
+            send('choice fade: brightness=' + br + ' fadeOpacity=' + fo + ' picAreaIdx=' + pa + ' fadeIdx=' + fa);
+          } catch (e) {}
           // Stale tank at open (build 53): the group at start holds
           // the PREVIOUS choice's buttons — Drill rebuilds a frame
           // or two after start — so a count mismatch here is

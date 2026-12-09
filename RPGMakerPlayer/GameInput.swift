@@ -288,12 +288,23 @@ enum GameConsole {
     /// alone is ~24 messages, and the crash-context block must never
     /// be dropped by the cap. The debug log itself holds 2000 lines,
     /// so 150 JS messages still leaves ample room.)
+    /// Build 62: kind 'choice' messages get a reserved quota
+    /// (choiceMessageQuota) that survives the general cap — see
+    /// RPGConsoleHandler.userContentController.
     static let maxMessagesPerSession = 150
+    static let choiceMessageQuota = 40
 }
 
 final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     private var forwarded = 0
     private var capLogged = false
+    /// Build 62: how many kind 'choice' messages have been
+    /// forwarded to the debug log this session (counted both
+    /// before and after the general cap is hit). The choice
+    /// quota is a floor, not a second cap: choice lines keep
+    /// flowing after the 150-message cap until this reaches
+    /// GameConsole.choiceMessageQuota.
+    private var choiceForwarded = 0
     /// Called for every JS error whose source is a plugin file
     /// (js/plugins/<Name>.js), with the plugin file name and the
     /// error text — build 27's runtime detection. The player
@@ -454,16 +465,45 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         // so a future log proves whether the watcher was
         // installed even when the debug log is capped or
         // evicted. It also does NOT count as an error.
+        // Build 62: the fade-sprite discriminator line
+        // ('choice fade:' — brightness, fade-sprite opacity,
+        // picture-area and fade display-list indices at choice
+        // open) rides the ring too, for the same reason: it is
+        // the one line that proves the occlusion mechanism on
+        // device, and it must survive the cap and the eviction.
+        // It also does NOT count as an error.
         let isPixelLine = kind == "choice" && text.hasPrefix("choice pixels:")
         let isInstallLine = kind == "choice" && text.hasPrefix("choice install:")
-        if kind == "error" || kind == "console.error" || kind == "crashdiag" || isPixelLine || isInstallLine {
+        let isFadeLine = kind == "choice" && text.hasPrefix("choice fade:")
+        if kind == "error" || kind == "console.error" || kind == "crashdiag" || isPixelLine || isInstallLine || isFadeLine {
             DebugLog.logError(logLine)
-            if kind != "crashdiag" && !isPixelLine && !isInstallLine {
+            if kind != "crashdiag" && !isPixelLine && !isInstallLine && !isFadeLine {
                 errorCount += 1
                 if firstErrorLine == nil { firstErrorLine = logLine }
             }
         }
         if forwarded >= GameConsole.maxMessagesPerSession {
+            // Build 62: per-category quota for choice
+            // diagnostics. The 150-message session cap is
+            // shared by every JS message, and the build 58/59
+            // sessions proved a chatty game can hit it before
+            // a choice even opens — starving every choice
+            // line after it. Kind 'choice' messages get a
+            // reserved quota (40) that survives the general
+            // cap: once the cap is hit, choice lines keep
+            // flowing until the quota is spent, so the
+            // discriminator, the pixel verdict and the
+            // fallback lines can never be silenced by the cap.
+            // Choice lines also count toward `forwarded` while
+            // the cap is not yet hit, so the quota is a floor
+            // (at least 40 choice lines per session), not a
+            // second cap — the session total can reach
+            // 150 + 40 lines, well inside the 2000-line log.
+            if kind == "choice" && choiceForwarded < GameConsole.choiceMessageQuota {
+                choiceForwarded += 1
+                DebugLog.log(logLine)
+                return
+            }
             if !capLogged {
                 capLogged = true
                 DebugLog.log("js log cap reached (\(GameConsole.maxMessagesPerSession)) — further JS messages dropped")
@@ -471,6 +511,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
             return
         }
         forwarded += 1
+        if kind == "choice" { choiceForwarded += 1 }
         DebugLog.log(logLine)
     }
 }

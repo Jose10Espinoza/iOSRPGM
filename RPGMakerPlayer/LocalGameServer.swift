@@ -603,8 +603,9 @@ final class LocalGameServer {
             // the game is never left without its page.
         }
         // Build 49: js/plugins.js with malformed script values
-        // repaired in memory (PluginScriptRepair). The game's
-        // Drill_WindowMenuButton Load button stores its script
+        // repaired in memory (PluginScriptRepair) and, since
+        // build 62, the Drill choice-button map layer repaired
+        // in memory (PluginLayerRepair). The game's Drill_WindowMenuButton Load button stores its script
         // as `SceneManager.push(Scene_Load);"` — missing its
         // opening quote — and the plugin JSON.parses it on
         // click, throwing a SyntaxError instead of opening
@@ -661,9 +662,14 @@ final class LocalGameServer {
 
     /// Build 49: serve js/plugins.js with malformed script
     /// values repaired in memory (see PluginScriptRepair in
-    /// PluginCompatibility.swift). Returns true when the
-    /// (possibly repaired) bytes were served, false when the
-    /// caller should fall back to the plain serveFile path
+    /// PluginCompatibility.swift). Build 62: also repairs the
+    /// Drill choice-button map layer in memory (see
+    /// PluginLayerRepair) — styles 1, 3 and 4 move from the
+    /// picture layer to the top layer so the buttons are not
+    /// covered by the Spriteset's black fade sprite after a
+    /// Fadeout Screen. Returns true when the (possibly
+    /// repaired) bytes were served, false when the caller
+    /// should fall back to the plain serveFile path
     /// (unreadable file, not UTF-8, or nothing to repair —
     /// an unchanged document falls through to serveFile so its
     /// streaming/Range behaviour is byte-identical to before
@@ -673,13 +679,15 @@ final class LocalGameServer {
     private func serveRepairedPluginsJS(_ fileURL: URL, relativePath: String, method: String, headers: [String: String], on connection: NWConnection) -> Bool {
         guard let data = try? Data(contentsOf: fileURL),
               let text = String(data: data, encoding: .utf8) else { return false }
-        let (repaired, repairs) = PluginScriptRepair.repair(pluginsJS: text)
+        let (scriptRepaired, scriptRepairs) = PluginScriptRepair.repair(pluginsJS: text)
+        let (repaired, layerRepairs) = PluginLayerRepair.repair(pluginsJS: scriptRepaired)
+        let repairs = scriptRepairs + layerRepairs
         if !loggedPluginRepairPaths.contains(relativePath) {
             loggedPluginRepairPaths.insert(relativePath)
             if repairs.isEmpty {
-                DebugLog.log("plugins.js served (script check: no repairs needed)")
+                DebugLog.log("plugins.js served (checks: no repairs needed)")
             } else {
-                DebugLog.log("plugins.js served with \(repairs.count) script repair(s): \(repairs.joined(separator: "; "))")
+                DebugLog.log("plugins.js served with \(repairs.count) repair(s): \(repairs.joined(separator: "; "))")
             }
         }
         guard repaired != text, let body = repaired.data(using: .utf8) else { return false }
