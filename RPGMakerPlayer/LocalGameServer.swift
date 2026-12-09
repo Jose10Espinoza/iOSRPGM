@@ -132,7 +132,7 @@ final class LocalGameServer {
         case valid
         case invalid(String) // reason, for the log line
     }
-    private var imageSniffResults: [String: ImageSniff] = []
+    private var imageSniffResults: [String: ImageSniff] = [:]
 
     /// Build 38: every image response served this server session
     /// (repeats counted — a tileset requested a hundred times is
