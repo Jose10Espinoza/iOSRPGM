@@ -52,6 +52,14 @@ import Foundation
 /// is excluded: sitting at the title is legitimate idle. The
 /// force-advance itself lives in GameSplashWatchdog.swift; this
 /// file only proves what is stuck.
+/// Build 55 — stock MZ Scene_Splash. The same stall happens at
+/// stock MZ's Scene_Splash (a second game, splash disabled, so
+/// it should skip instantly) and the build 43 code never saw it:
+/// it only recognized the name Splash_Screen. Scene_Splash is
+/// now a boot-adjacent scene too, with its own counters
+/// (waitCount, enabled, background bitmap) in the stuck line,
+/// so the next log names the stuck gate instead of staying
+/// silent.
 enum GameBootDiagnostics {
     /// Injected at document start, after the choice fallback. It
     /// waits for the game to exist before installing, so it never
@@ -385,19 +393,48 @@ enum GameBootDiagnostics {
         function splashState() {
           try {
             if (typeof window.SceneManager !== 'undefined' && SceneManager._scene &&
-                SceneManager._scene.constructor && SceneManager._scene.constructor.name === 'Splash_Screen') {
-              var s = SceneManager._scene;
-              var ps = [];
-              try { ps.push('screen=' + (typeof window.CURRENT_SCREEN !== 'undefined' ? window.CURRENT_SCREEN : '?')); } catch (e) {}
-              try { ps.push('fadeIn=' + !!s.fadeInDone + ' fadeOut=' + !!s.fadeOutDone + ' wait=' + s.waitTime + ' done=' + !!s.done); } catch (e) {}
-              try {
-                if (s.splashImg) {
-                  var br = '?';
-                  try { if (s.splashImg.bitmap && typeof s.splashImg.bitmap.isReady === 'function') br = s.splashImg.bitmap.isReady() ? 'ready' : 'not-ready'; } catch (e) {}
-                  ps.push('imgOp=' + s.splashImg.opacity + ' bmp=' + br);
-                }
-              } catch (e) {}
-              return ps.join(' ');
+                SceneManager._scene.constructor) {
+              var sname = SceneManager._scene.constructor.name;
+              if (sname === 'Splash_Screen') {
+                var s = SceneManager._scene;
+                var ps = [];
+                try { ps.push('screen=' + (typeof window.CURRENT_SCREEN !== 'undefined' ? window.CURRENT_SCREEN : '?')); } catch (e) {}
+                try { ps.push('fadeIn=' + !!s.fadeInDone + ' fadeOut=' + !!s.fadeOutDone + ' wait=' + s.waitTime + ' done=' + !!s.done); } catch (e) {}
+                try {
+                  if (s.splashImg) {
+                    var br = '?';
+                    try { if (s.splashImg.bitmap && typeof s.splashImg.bitmap.isReady === 'function') br = s.splashImg.bitmap.isReady() ? 'ready' : 'not-ready'; } catch (e) {}
+                    ps.push('imgOp=' + s.splashImg.opacity + ' bmp=' + br);
+                  }
+                } catch (e) {}
+                return ps.join(' ');
+              }
+              // Build 55 — stock MZ Scene_Splash. Its counters
+              // are its own: _waitCount (120 when enabled, 0
+              // when disabled — a disabled splash should skip
+              // on the first active update), isEnabled() (the
+              // optSplashScreen setting), and the background
+              // sprite (ImageManager.loadSystem("Splash"),
+              // only created when enabled). A wait stuck above
+              // 0 with started=false means the Scene_Base
+              // isReady gate never cleared; the readiness +
+              // font states in the stuck line say which part.
+              if (sname === 'Scene_Splash') {
+                var s2 = SceneManager._scene;
+                var ps2 = [];
+                try { ps2.push('wait=' + s2._waitCount); } catch (e) {}
+                try { ps2.push('enabled=' + (typeof s2.isEnabled === 'function' ? !!s2.isEnabled() : '?')); } catch (e) {}
+                try {
+                  if (s2._backSprite) {
+                    var br2 = '?';
+                    try { if (s2._backSprite.bitmap && typeof s2._backSprite.bitmap.isReady === 'function') br2 = s2._backSprite.bitmap.isReady() ? 'ready' : 'not-ready'; } catch (e) {}
+                    ps2.push('backBmp=' + br2 + ' backOp=' + s2._backSprite.opacity);
+                  } else {
+                    ps2.push('backBmp=(none)');
+                  }
+                } catch (e) {}
+                return ps2.join(' ');
+              }
             }
           } catch (e) {}
           return '';
@@ -444,7 +481,8 @@ enum GameBootDiagnostics {
             // sits at Splash_Screen for 37 s with no error and
             // no advance, and the old poll only logged "still
             // waiting" for Scene_Boot. A boot-adjacent scene
-            // (Scene_Boot, Scene_Base, Splash_Screen) that has
+            // (Scene_Boot, Scene_Base, Splash_Screen, and —
+            // build 55 — stock MZ's Scene_Splash) that has
             // not changed in 10 s gets one line every 10 s with
             // the loop state, focus, whether the scene started,
             // and the readiness gate — so the next black-screen
@@ -468,7 +506,7 @@ enum GameBootDiagnostics {
               sceneSinceTick = ticks;
               lastFrameCount = fc;
             }
-            var isBootScene = (scene === 'Scene_Boot' || scene === 'Scene_Base' || scene === 'Splash_Screen');
+            var isBootScene = (scene === 'Scene_Boot' || scene === 'Scene_Base' || scene === 'Splash_Screen' || scene === 'Scene_Splash');
             if (isBootScene && sceneStuckTicks >= 10 && ticks - lastStuckSceneTick >= 10) {
               lastStuckSceneTick = ticks;
               var stuckDetail = 'boot scene stuck ' + scene + ' ' + (ticks - sceneSinceTick) + 's: frameCount=' + fc +

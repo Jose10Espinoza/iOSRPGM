@@ -45,16 +45,32 @@ import Foundation
 ///    that once per 10 s and forces nothing — a dead loop cannot
 ///    be fixed from JS, and the frozen frameCount is the proof
 ///    the next step needs.
-/// 2. If the loop IS ticking but Splash_Screen has not changed
-///    for a 20 s wall / 1200-frame budget, it forces
-///    SceneManager.goto(Scene_Title) once and logs the full
-///    state (frames since entry, focus, started). The budget is
-///    deliberately frame-based as well as time-based: a healthy
-///    splash is 750 frames, so a slow-but-healthy 30 fps device
-///    (25 s for the same 750 frames) never triggers it. Only
-///    Splash_Screen is ever forced — no other scene is touched.
+/// 2. If the loop IS ticking but a splash scene (Splash_Screen,
+///    the splash plugin's scene, or Scene_Splash, stock MZ's
+///    built-in splash) has not changed for a 20 s wall /
+///    1200-frame budget, it forces SceneManager.goto(Scene_Title)
+///    once and logs the full state (scene name, frames since
+///    entry, focus, started). The budget is deliberately
+///    frame-based as well as time-based: a healthy plugin splash
+///    is 750 frames, so a slow-but-healthy 30 fps device
+///    (25 s for the same 750 frames) never triggers it; a
+///    healthy stock Scene_Splash is 120 frames when enabled and
+///    instant (waitCount 0) when disabled, so 1200 frames is
+///    10x headroom there too. Only the two splash scenes are
+///    ever forced — no other scene is touched.
 /// 3. If the forced advance did not take after another 20 s, it
 ///    says so once and stops forcing (no goto loop).
+///
+/// Build 55 — stock MZ Scene_Splash. A second game reaches
+/// stock MZ's Scene_Splash (defined in the game's own
+/// rmmz_scenes.js, reached from Scene_Boot) and never advances,
+/// with the splash DISABLED (optSplashScreen false, so it should
+/// skip instantly) — the scene never becomes active because the
+/// Scene_Base.isReady gate (ImageManager && EffectManager &&
+/// FontManager) never clears. The build 43 watchdog only watched
+/// for the name 'Splash_Screen', so it never fired for
+/// 'Scene_Splash' and the log stayed silent. Both names are now
+/// watched identically.
 ///
 /// The boot diagnostics (GameBootDiagnostics.swift) log the same
 /// stuck state every 10 s (frameCount delta, focus, started,
@@ -159,19 +175,25 @@ enum GameSplashWatchdog {
               return;
             }
             lastFrames = fc;
-            if (scene !== 'Splash_Screen') return;
+            // Build 55: stock MZ's splash scene is named
+            // Scene_Splash, not Splash_Screen — watch both.
+            // Any other scene returns here, so nothing but a
+            // splash is ever force-advanced.
+            if (scene !== 'Splash_Screen' && scene !== 'Scene_Splash') return;
             var inSceneMs = now - sceneEntryMs;
             var framesInScene = (fc >= 0 && sceneEntryFrames >= 0) ? (fc - sceneEntryFrames) : -1;
             // Budget: 20 s wall AND 1200 frames since entry. A
-            // healthy splash is 3 images x 250 frames = 750
-            // frames (~13 s at 60 fps, ~25 s at 30 fps); both
-            // thresholds together mean a slow-but-healthy device
-            // never triggers.
+            // healthy plugin splash is 3 images x 250 frames =
+            // 750 frames (~13 s at 60 fps, ~25 s at 30 fps);
+            // a healthy stock Scene_Splash is 120 frames when
+            // enabled and instant when disabled. Both thresholds
+            // together mean a slow-but-healthy device never
+            // triggers.
             if (inSceneMs >= 20000 && framesInScene >= 1200 && forcedForScene !== scene) {
               forcedForScene = scene;
               forcedAtMs = now;
               didNotTakeReported = false;
-              send('splash watchdog: Splash_Screen stuck ' + Math.round(inSceneMs / 1000) + 's (frameCount +' + framesInScene +
+              send('splash watchdog: ' + scene + ' stuck ' + Math.round(inSceneMs / 1000) + 's (frameCount +' + framesInScene +
                 ' hasFocus=' + hasFocus() + ' started=' + sceneStarted() + ') — forcing advance to Scene_Title');
               try {
                 if (typeof window.Scene_Title !== 'undefined' && typeof SceneManager.goto === 'function') {
@@ -182,7 +204,7 @@ enum GameSplashWatchdog {
               }
             } else if (forcedForScene === scene && !didNotTakeReported && now - forcedAtMs >= 20000) {
               didNotTakeReported = true;
-              send('splash watchdog: forced advance did not take (still Splash_Screen 20s later, frameCount=' + fc +
+              send('splash watchdog: forced advance did not take (still ' + scene + ' 20s later, frameCount=' + fc +
                 ' hasFocus=' + hasFocus() + ' started=' + sceneStarted() + ')');
             }
           } catch (e) {}

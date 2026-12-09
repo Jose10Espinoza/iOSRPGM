@@ -294,11 +294,31 @@ enum GameCrashDiagnostics {
       if (isPreload) return;
 
       // ---------- file-lines diagnostic ----------
-      var FILES = [
-        { url: 'js/plugins/JB_YEP_BattleAICore_AutoBattleActors.js', ranges: [[1, 60]] },
-        { url: 'js/rpg_managers.js', ranges: [[1899, 1915], [1965, 1981], [2010, 2026]], marks: [1907, 1973, 2018] },
-        { url: 'js/rpg_scenes.js', ranges: [[360, 385]] },
-        { url: 'js/rpg_core.js', ranges: [[1, 5]] },
+      // Build 55 — per-game FILES list. The list used to be a
+      // hardcoded literal of one game's files (JB_YEP_...,
+      // Drill_*, MOG_AnimatedText, YEP_X_CoreUpdatesOpt) plus
+      // MV core names (rpg_managers.js etc.). An MZ game without
+      // those plugins 404ed every entry — the caves session's
+      // errors file holds 8 fetch-failed lines of pure noise,
+      // and its engine files are rmmz_*, so the MV core names
+      // 404ed too. The list is now built at document start from
+      // the game's own js/plugins.js (only plugins the game
+      // actually lists — a listed plugin that 404s is a real
+      // anomaly, listed but not shipped) and an engine probe
+      // (rmmz_core.js present -> MZ, else rpg_core.js -> MV).
+      // The per-file ranges/marks are the same ones build 50/52
+      // chose for the known crash files. The MZ core ranges are
+      // from stock MZ 1.9.0 (SceneManager.update ~L1982 and
+      // updateScene ~L2143 in rmmz_managers.js; the boot ->
+      // splash goto ~L345 in rmmz_scenes.js) and shift with the
+      // engine version — logFile prints what's there, so a
+      // shifted file still yields its neighbourhood.
+      // If plugins.js itself fails to fetch, the plugin list is
+      // unknown: the list is core files only, and the MOG
+      // function fetch below still runs as a probe (its 404
+      // line says the game has no MOG_AnimatedText).
+      var KNOWN_PLUGIN_FILES = {
+        'JB_YEP_BattleAICore_AutoBattleActors': { url: 'js/plugins/JB_YEP_BattleAICore_AutoBattleActors.js', ranges: [[1, 60]] },
         // Build 50 — the EventMutiSwitch error wall: after
         // loading a save and walking a few steps, the game dies
         // with top frame Drill_EventMutiSwitch.js:210:17, via
@@ -312,11 +332,9 @@ enum GameCrashDiagnostics {
         // from the running game itself, the way the JB lines
         // above are read. The next log then names what line 210
         // (and 199 / 314 / 881 / 1251 / 1329) reads, instead of
-        // guessing from the stack alone. A game without Drill
-        // logs two 404 failure lines — that itself says the
-        // game has no Drill plugins.
-        { url: 'js/plugins/Drill_EventMutiSwitch.js', ranges: [[190, 220], [305, 320]], marks: [199, 210, 314] },
-        { url: 'js/plugins/Drill_EventAutoTrigger.js', ranges: [[872, 890], [1245, 1260], [1320, 1340]], marks: [881, 1251, 1329] },
+        // guessing from the stack alone.
+        'Drill_EventMutiSwitch': { url: 'js/plugins/Drill_EventMutiSwitch.js', ranges: [[190, 220], [305, 320]], marks: [199, 210, 314] },
+        'Drill_EventAutoTrigger': { url: 'js/plugins/Drill_EventAutoTrigger.js', ranges: [[872, 890], [1245, 1260], [1320, 1340]], marks: [881, 1251, 1329] },
         // Build 52 — the second crash exposed by the guard: a
         // different save dies with top frame
         // MOG_AnimatedText.js:163:55, via :154:61, called from
@@ -332,9 +350,46 @@ enum GameCrashDiagnostics {
         // YEP's code drives the update loop that bypasses
         // SceneManager.update's try/catch — the next log must
         // show what those lines do.
-        { url: 'js/plugins/MOG_AnimatedText.js', ranges: [[130, 180]], marks: [144, 154, 163] },
-        { url: 'js/plugins/YEP_X_CoreUpdatesOpt.js', ranges: [[7890, 7950]], marks: [7901, 7930, 7941] }
+        'MOG_AnimatedText': { url: 'js/plugins/MOG_AnimatedText.js', ranges: [[130, 180]], marks: [144, 154, 163] },
+        'YEP_X_CoreUpdatesOpt': { url: 'js/plugins/YEP_X_CoreUpdatesOpt.js', ranges: [[7890, 7950]], marks: [7901, 7930, 7941] }
+      };
+      var CORE_FILES_MV = [
+        { url: 'js/rpg_managers.js', ranges: [[1899, 1915], [1965, 1981], [2010, 2026]], marks: [1907, 1973, 2018] },
+        { url: 'js/rpg_scenes.js', ranges: [[360, 385]] },
+        { url: 'js/rpg_core.js', ranges: [[1, 5]] }
       ];
+      var CORE_FILES_MZ = [
+        { url: 'js/rmmz_managers.js', ranges: [[1974, 1990], [2094, 2110], [2135, 2151]], marks: [1982, 2102, 2143] },
+        { url: 'js/rmmz_scenes.js', ranges: [[335, 350]] },
+        { url: 'js/rmmz_core.js', ranges: [[1, 5]] }
+      ];
+      // Text already fetched by the probes below (the engine
+      // core file), so the list fetch does not re-fetch it.
+      var prefetched = {};
+      function fetchText(url) {
+        return fetch(url).then(function (resp) {
+          if (!resp || !resp.ok) return { ok: false, status: resp ? resp.status : '?' };
+          return resp.text().then(function (text) { return { ok: true, text: text }; });
+        }).catch(function (err) {
+          return { ok: false, status: 'threw: ' + (err && err.message ? err.message : String(err)) };
+        });
+      }
+      function parsePluginNames(text) {
+        var names = [];
+        try {
+          var re = /"name"\\s*:\\s*"([^"]+)"/g, m;
+          while ((m = re.exec(String(text || ''))) !== null) names.push(m[1]);
+        } catch (e) {}
+        return names;
+      }
+      function buildFileList(pluginNames, engine) {
+        var list = (engine === 'MZ') ? CORE_FILES_MZ.slice() : CORE_FILES_MV.slice();
+        for (var i = 0; i < pluginNames.length; i++) {
+          var entry = KNOWN_PLUGIN_FILES[pluginNames[i]];
+          if (entry) list.push(entry);
+        }
+        return list;
+      }
 
       function trunc(s) {
         try {
@@ -403,11 +458,25 @@ enum GameCrashDiagnostics {
       // Fetch the files in order; a failure is logged as a line
       // (that itself is diagnostic) and the rest still run. The
       // done flag is set only when every file came back, so a
-      // reload retries a failed fetch.
-      if (!diagDone()) {
+      // reload retries a failed fetch. Build 55: the list is
+      // built from the game's own plugins.js + engine probe
+      // (above), so a listed file that 404s means it is listed
+      // but not shipped — not "another game's file".
+      // The MOG function fetch (build 54, below) is decided
+      // here too, once the plugin list is known: it runs when
+      // MOG_AnimatedText is listed, or when the list itself
+      // could not be read (probe fallback); when the list is
+      // known and MOG is absent it is skipped with one line.
+      function runFileFetch(FILES) {
         (function fetchNext(i, failed) {
           if (i >= FILES.length) { if (!failed) markDiagDone(); return; }
           var f = FILES[i];
+          var pre = prefetched[f.url];
+          if (pre !== undefined) {
+            logFile(f.url, pre, f.ranges, f.marks, send);
+            fetchNext(i + 1, failed);
+            return;
+          }
           try {
             fetch(f.url).then(function (resp) {
               if (!resp || !resp.ok) {
@@ -428,6 +497,50 @@ enum GameCrashDiagnostics {
             fetchNext(i + 1, true);
           }
         })(0, false);
+      }
+      function decideMogFetch(pluginNames) {
+        try {
+          if (pluginNames === null || pluginNames.indexOf('MOG_AnimatedText') !== -1) {
+            fetchMogFunctions();
+            return;
+          }
+          if (window.sessionStorage && window.sessionStorage.getItem('__iosrpgmMogFnDone') === '1') return;
+          sendKind('crashdiag', 'crash mog fn: MOG_AnimatedText not in plugins.js — skipping');
+          if (window.sessionStorage) window.sessionStorage.setItem('__iosrpgmMogFnDone', '1');
+        } catch (e) {}
+      }
+      if (!diagDone()) {
+        fetchText('js/plugins.js').then(function (pl) {
+          var pluginNames = null;
+          if (pl.ok) {
+            pluginNames = parsePluginNames(pl.text);
+          } else {
+            send('crash files: plugins.js fetch failed (' + pl.status + ') — plugin list unknown, core files only');
+          }
+          fetchText('js/rmmz_core.js').then(function (mz) {
+            if (mz.ok) {
+              prefetched['js/rmmz_core.js'] = mz.text;
+              runFileFetch(buildFileList(pluginNames || [], 'MZ'));
+              decideMogFetch(pluginNames);
+              return;
+            }
+            fetchText('js/rpg_core.js').then(function (mv) {
+              if (!mv.ok) {
+                send('crash files: engine probe failed — neither rmmz_core.js (' + mz.status + ') nor rpg_core.js (' + mv.status + ') fetched');
+                decideMogFetch(pluginNames);
+                return;
+              }
+              prefetched['js/rpg_core.js'] = mv.text;
+              runFileFetch(buildFileList(pluginNames || [], 'MV'));
+              decideMogFetch(pluginNames);
+            });
+          });
+        });
+      } else {
+        // Doc-start files are done (rerun): the MOG function
+        // fetch has its own session flag and decides for
+        // itself, as before.
+        fetchMogFunctions();
       }
 
       // ---------- MOG info-text function source (build 54) ----------
@@ -499,7 +612,10 @@ enum GameCrashDiagnostics {
           });
         } catch (e) { markMogFnDone(); }
       }
-      fetchMogFunctions();
+      // Build 55: no immediate call here — decideMogFetch
+      // (above, once the plugin list is known) or the
+      // diagDone branch calls it, so a game without
+      // MOG_AnimatedText never fetches its file.
 
       // ---------- on-error file lines (build 51) ----------
       // Why: the build 50 log proved the document-start file-lines
