@@ -233,6 +233,40 @@ import Foundation
 ///   (drill_sprite_rebuild) destroys the old layer before
 ///   building a fresh one per choice, so hiding is safe and lets
 ///   the hidden buttons keep fading for the late switch.
+///
+/// Build 53 — two failure modes, both from Jose's 2026-12-08 logs:
+/// - Mode A (log e452fde4, Yes/No, drillEnabled=false): the
+///   standard window opened on its own (openness 0 -> 255 by
+///   514 ms) but opacity stayed 0 for the full 3 s — the build
+///   34/37 rescue only restores opacity when openness < 255,
+///   which never happened here, so nothing ever fired. Fix: a
+///   third rescue (c) asserts opacity AND contentsOpacity to 255
+///   on every poll while the window is open, and the snapshot now
+///   logs contentsOpacity (it was missing). A one-time fetch of
+///   Drill_DialogChoiceButton.js scans for the lines that assign
+///   opacity/contentsOpacity to 0, so the next build can name the
+///   culprit instead of fighting it every poll.
+/// - Mode B (log iOSRPGM-debug_1.log, session 00:20:54-00:21:41Z,
+///   four choices, all drillEnabled=true): the buttons report
+///   drawn but Jose sees only the question text and a black
+///   screen. Fix: a pixel check ~1 s after open — per-button
+///   worldVisible/worldAlpha, texture validity, the ancestor
+///   chain, scene z-order, a CPU bitmap-canvas sample, GL state,
+///   and a readPixels sample at the first button's center vs
+///   outside the buttons (run via a one-shot Graphics.render
+///   wrap, same task as a render). If it proves nothing is
+///   drawn, the standard window takes over and pixelFailed
+///   blocks any late switch on the lying sprite properties.
+/// - Stale group: the tank at open holds the PREVIOUS choice's
+///   buttons (Drill rebuilds a frame or two after start), so
+///   buttons=5 for 4 options and buttons=4 for 2 options in the
+///   Mode B log. "Ok" now requires button count == option count;
+///   a mismatch logs "stale" and waits for the rebuild (the
+///   deadline fallback covers a rebuild that never comes).
+/// - onChoiceEnd now logs when it stops an in-flight watch: the
+///   last Mode B choice logged one fade line and never "ok"
+///   because the watcher died here when the choice closed, and
+///   the log showed nothing.
 enum GameChoiceFallback {
     /// Injected at document start, after the input bridge. It waits
     /// for the choice-window class to exist before installing, so it
@@ -289,6 +323,16 @@ enum GameChoiceFallback {
         // start and read by the standard-window watcher. The
         // wrapper only counts and calls through — it changes no
         // engine behaviour.
+        // Build 53: the wrapper ALSO re-asserts the opacity of
+        // the window the standard watcher is currently watching
+        // (standardWatchWin, set by watchStandard). Mode A proved
+        // a hook zeroes opacity every frame (or once — the log
+        // cannot tell); a 100 ms poll alone would only win some
+        // frames against a per-frame hook, so the per-frame assert
+        // here is what actually holds the window visible. It
+        // writes only when opacity/contentsOpacity is below 255,
+        // so it never fights the open/close animation (those move
+        // openness, not opacity).
         try {
           if (Window_ChoiceList.prototype && typeof Window_ChoiceList.prototype.update === 'function' &&
               !Window_ChoiceList.prototype.__iosrpgm_updateCounted) {
@@ -296,11 +340,40 @@ enum GameChoiceFallback {
             var origUpdate = Window_ChoiceList.prototype.update;
             Window_ChoiceList.prototype.update = function () {
               try { this.__iosrpgm_updateCount = (this.__iosrpgm_updateCount || 0) + 1; } catch (e) {}
-              return origUpdate.apply(this, arguments);
+              var r = origUpdate.apply(this, arguments);
+              try {
+                if (standardWatchWin && this === standardWatchWin) {
+                  if ((typeof this.opacity === 'number' && this.opacity < 255) ||
+                      (typeof this.contentsOpacity === 'number' && this.contentsOpacity < 255)) {
+                    restoreStandardOpacity(this, 'per-frame');
+                  }
+                }
+              } catch (e) {}
+              return r;
             };
           }
         } catch (e) {}
         var evaluating = false;
+        // The window the standard watcher is currently watching
+        // (build 53): the update wrapper re-asserts its opacity
+        // every frame. Set by watchStandard, cleared by its
+        // stopWatch; null when no standard watch is running.
+        var standardWatchWin = null;
+        // First-restoration log flag (build 53): the per-frame
+        // assert and the poll rescue share one log line + one
+        // source scan, so the log shows the first restore once,
+        // whichever path fired first.
+        var opacityRestoreLogged = false;
+        function restoreStandardOpacity(win, where) {
+          var wasOp = win.opacity, wasCo = win.contentsOpacity;
+          try { if (typeof win.opacity === 'number' && win.opacity < 255) win.opacity = 255; } catch (e) {}
+          try { if (typeof win.contentsOpacity === 'number' && win.contentsOpacity < 255) win.contentsOpacity = 255; } catch (e) {}
+          if (!opacityRestoreLogged) {
+            opacityRestoreLogged = true;
+            send('choice standard opacity restored (' + where + '): opacity was ' + wasOp + ' contentsOpacity was ' + wasCo + ' -> 255');
+            try { findOpacityZeroing(); } catch (e) {}
+          }
+        }
         // Stops the in-flight evaluation (set while a choice is
         // being watched); called when the choice closes so a
         // fallback can never reopen a window already answered.
@@ -394,6 +467,38 @@ enum GameChoiceFallback {
           } catch (e) {
             return { present: false, value: 'error', ver: 'none', name: null };
           }
+        }
+
+        // One-time scan for the code that zeroes the standard
+        // window's opacity (Mode A): fetch Drill_DialogChoiceButton.js
+        // from the running game and report the lines that assign
+        // opacity/contentsOpacity to 0, so the next build can name
+        // the culprit instead of fighting it every poll. Runs once
+        // per session; a failed fetch logs and never retries.
+        var opacityScanDone = false;
+        function findOpacityZeroing() {
+          if (opacityScanDone) return;
+          opacityScanDone = true;
+          try {
+            if (typeof fetch !== 'function') { send('choice drill hide scan: no fetch'); return; }
+            fetch('js/plugins/Drill_DialogChoiceButton.js').then(function (r) {
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              return r.text();
+            }).then(function (text) {
+              var lines = text.split('\\n');
+              var hits = [];
+              for (var i = 0; i < lines.length; i++) {
+                var L = lines[i];
+                if (/opacity\\s*=\\s*0/.test(L) || /contentsOpacity\\s*=\\s*0/.test(L)) {
+                  hits.push((i + 1) + ': ' + L.trim().slice(0, 120));
+                  if (hits.length >= 5) break;
+                }
+              }
+              send('choice drill hide scan: Drill_DialogChoiceButton.js opacity=0 assignments: ' + (hits.length ? hits.join(' || ') : 'none found'));
+            }).catch(function (e) {
+              send('choice drill hide scan: fetch failed (' + e + ')');
+            });
+          } catch (e) {}
         }
 
         // Current Drill style index, same v1.2-first naming.
@@ -558,6 +663,17 @@ enum GameChoiceFallback {
             ' drillVer=' + flag.ver +
             ' group=' + groupDesc + ' buttons=' + buttonCount(g0) + ' win[' + winState(win) + ']' +
             ' Graphics=' + gw + 'x' + gh + ' canvas=' + cw + 'x' + ch + ' inner=' + iw + 'x' + ih);
+          // Stale tank at open (build 53): the group at start holds
+          // the PREVIOUS choice's buttons — Drill rebuilds a frame
+          // or two after start — so a count mismatch here is
+          // expected, not a bug; the stale guard in evaluateDrill
+          // refuses to declare ok until the rebuild lands.
+          try {
+            var bc0 = buttonCount(g0);
+            if (bc0 > 0 && bc0 !== texts.length) {
+              send('choice drill stale at open: ' + bc0 + ' buttons for ' + texts.length + ' options (previous choice\'s group — rebuild pending)');
+            }
+          } catch (e) {}
 
           // Branch on the REAL Drill state (build 34). Drill is
           // the renderer for this choice when its flag is true,
@@ -626,6 +742,10 @@ enum GameChoiceFallback {
           var deadlineTimer = null;
           var fadeMarks = [0, 500, 1000, 2000, 3000];
           var nextFadeMark = 0;
+          var pixelChecked = false;
+          var pixelFailed = false;
+          var pixelPending = false;
+          var staleLogged = false;
 
           function stopDrillTimers() {
             drillDone = true;
@@ -658,6 +778,165 @@ enum GameChoiceFallback {
               ' buttons=' + buttonCount(g2) + ' win[' + winState(win) + ']';
           }
 
+          // Mode B pixel check (build 53): per-button render truth
+          // (worldVisible/worldAlpha, texture validity), the
+          // ancestor visibility/alpha chain, the scene z-order, a
+          // CPU-side bitmap-canvas sample, GL state, and a
+          // readPixels sample at the first button's center vs a
+          // point outside the buttons. The readPixels runs via a
+          // one-shot Graphics.render wrap so the read happens
+          // synchronously right after a render, in the same task.
+          // If it proves nothing is drawn, the standard window
+          // takes over (visibility wins) and pixelFailed blocks
+          // any later late-switch on the lying sprite properties.
+          function pixelCheck(win, gw, gh, texts) {
+            var g = drillGroup();
+            if (!g || !g.layer) { send('choice pixels: no Drill layer at pixel check'); return; }
+            var tank = g.layer._drill_button_spriteTank || [];
+            if (!tank.length) { send('choice pixels: no buttons at pixel check'); return; }
+            var parts = [];
+            for (var i = 0; i < tank.length; i++) {
+              var s = tank[i]; if (!s) continue;
+              var wv = '?', wa = '?';
+              try { wv = !!s.worldVisible; } catch (e) {}
+              try { wa = (typeof s.worldAlpha === 'number') ? Math.round(s.worldAlpha * 100) / 100 : '?'; } catch (e) {}
+              var tv = '?', tl = '?', tw = 0, th = 0;
+              try {
+                var bt = s.texture && s.texture.baseTexture;
+                if (bt) { tv = !!bt.valid; tl = !!bt.hasLoaded; tw = bt.width || 0; th = bt.height || 0; }
+              } catch (e) {}
+              parts.push('[' + i + '] worldVis=' + wv + ' worldAlpha=' + wa + ' texValid=' + tv + ' texLoaded=' + tl + ' tex=' + tw + 'x' + th + ' vis=' + !!s.visible + ' op=' + (s.opacity || 0));
+            }
+            // Ancestor chain of button 0 (visibility/alpha at every level).
+            var chain = [];
+            try {
+              var p = tank[0].parent, depth = 0;
+              while (p && depth < 8) {
+                var nm = '?';
+                try { nm = p.constructor ? p.constructor.name : 'obj'; } catch (e) {}
+                var pa = '?';
+                try { pa = (typeof p.alpha === 'number') ? p.alpha : '?'; } catch (e) {}
+                chain.push(nm + '(vis=' + !!p.visible + ',alpha=' + pa + ')');
+                p = p.parent; depth++;
+              }
+            } catch (e) {}
+            // Scene z-order: the button layer's top ancestor vs the
+            // window layer (higher index = drawn on top).
+            var zinfo = '';
+            try {
+              var scene = SceneManager._scene;
+              if (scene && scene.children) {
+                var names = [];
+                for (var ci = 0; ci < scene.children.length; ci++) {
+                  var ch = scene.children[ci];
+                  var cn = '?';
+                  try { cn = ch.constructor ? ch.constructor.name : 'obj'; } catch (e) {}
+                  names.push(ci + ':' + cn);
+                }
+                zinfo = ' sceneChildren=[' + names.join(',') + ']';
+              }
+            } catch (e) {}
+            // CPU-side bitmap canvas sample: does button 0's bitmap
+            // hold pixels at all? Center + 4 corners + top-middle
+            // alpha; 0 everywhere = the image/text never drew into
+            // the bitmap — a different failure from a texture that
+            // drew but never uploaded.
+            var canvasSample = '';
+            try {
+              var bmp = tank[0].bitmap;
+              if (bmp && bmp._canvas && bmp._canvas.getContext) {
+                var ctx2d = bmp._canvas.getContext('2d');
+                var W = bmp._canvas.width || 0, H = bmp._canvas.height || 0;
+                if (ctx2d && W > 0 && H > 0) {
+                  var pts = [[Math.floor(W / 2), Math.floor(H / 2)], [4, 4], [W - 5, 4], [4, H - 5], [W - 5, H - 5], [Math.floor(W / 2), 4]];
+                  var alphas = [];
+                  for (var pi = 0; pi < pts.length; pi++) {
+                    var d = ctx2d.getImageData(pts[pi][0], pts[pi][1], 1, 1).data;
+                    alphas.push(d[3]);
+                  }
+                  canvasSample = ' bmpCanvas=' + W + 'x' + H + ' alpha@[center,4corners,topmid]=[' + alphas.join(',') + ']';
+                } else {
+                  canvasSample = ' bmpCanvas unavailable (no 2d context or 0 size)';
+                }
+              } else {
+                canvasSample = ' bmpCanvas unavailable (no _canvas)';
+              }
+            } catch (e) { canvasSample = ' bmpCanvas sample failed (' + e + ')'; }
+            // GL state.
+            var glInfo = '';
+            var gl = null;
+            try { gl = Graphics._renderer && Graphics._renderer.gl; } catch (e) {}
+            if (gl) {
+              try { glInfo = ' ctxLost=' + gl.isContextLost() + ' err=' + gl.getError(); } catch (e) { glInfo = ' gl query failed (' + e + ')'; }
+            } else {
+              glInfo = ' no WebGL context';
+            }
+            send('choice pixels: ' + parts.join(' ; ') + ' | ancestors[0]=' + (chain.length ? chain.join(' < ') : 'none') + zinfo + canvasSample + glInfo);
+            // readPixels: button 0's center vs a point outside the
+            // buttons (top-center, y=100). Button 0 is the most
+            // faded-in (smallest stagger), so at ~1 s its opacity
+            // is high enough to read. Equality (within 3/255) means
+            // nothing is drawn at the button. Runs on the next
+            // Graphics.render so the read is in the same task as a
+            // render; if no render happens in 1 s the wrap is
+            // removed without a sample. pixelPending blocks the ok
+            // decision until the sample lands (see evaluate).
+            if (!gl) return;
+            try {
+              var ctx = g.layer._layer_context || g.layer._drill_contextLayer || null;
+              var cx = ctx ? ctx.x : 0, cy = ctx ? ctx.y : 0;
+              try { cx += (g.layer.x || 0) + (g.btn.x || 0); cy += (g.layer.y || 0) + (g.btn.y || 0); } catch (e) {}
+              var bw = 0, bh = 0;
+              try { var bs = bitmapState(tank[0].bitmap); bw = bs.w; bh = bs.h; } catch (e) {}
+              var ccx = cx + (tank[0].x || 0) + bw / 2;
+              var ccy = cy + (tank[0].y || 0) + bh / 2;
+              var origRender = Graphics.render;
+              var sampled = false;
+              var restore = function () { try { Graphics.render = origRender; } catch (e2) {} };
+              var safety = null;
+              try {
+                safety = setTimeout(function () {
+                  if (!sampled) { sampled = true; pixelPending = false; restore(); send('choice pixels: no render observed within 1s — readPixels skipped'); }
+                }, 1000);
+              } catch (e2) {}
+              pixelPending = true;
+              Graphics.render = function () {
+                var r = origRender.apply(this, arguments);
+                if (!sampled) {
+                  sampled = true;
+                  pixelPending = false;
+                  try { if (safety) clearTimeout(safety); } catch (e2) {}
+                  try {
+                    var stillOpen = false;
+                    try { stillOpen = !!win.visible && !!win.active; } catch (e3) {}
+                    if (!stillOpen) { restore(); return r; }
+                    var cw = 0, ch = 0;
+                    try { cw = Graphics._canvas.width; ch = Graphics._canvas.height; } catch (e3) {}
+                    if (!cw || !ch) { restore(); return r; }
+                    var px = new Uint8Array(16), ox = new Uint8Array(16);
+                    var gx = Math.max(0, Math.min(cw - 4, Math.round(ccx - 2)));
+                    var gy = Math.max(0, Math.min(ch - 4, Math.round(ch - ccy - 2)));
+                    var ogx = Math.max(0, Math.min(cw - 4, 718));
+                    var ogy = Math.max(0, Math.min(ch - 4, Math.round(ch - 100 - 2)));
+                    gl.readPixels(gx, gy, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                    gl.readPixels(ogx, ogy, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, ox);
+                    var same = true;
+                    for (var k = 0; k < 16; k++) { if (Math.abs(px[k] - ox[k]) > 3) { same = false; break; } }
+                    send('choice pixels: readPixels buttonCenter rgba=[' + px[0] + ',' + px[1] + ',' + px[2] + ',' + px[3] + '] outside rgba=[' + ox[0] + ',' + ox[1] + ',' + ox[2] + ',' + ox[3] + '] ' + (same ? 'NOTHING DRAWN' : 'drawn'));
+                    if (same) {
+                      pixelFailed = true;
+                      phase = 2;
+                      send('choice pixels: buttons report rendering but draw nothing — falling back to standard window');
+                      fallbackToStandardWindow(win, 'pixel check: nothing drawn', gw, gh, texts);
+                    }
+                  } catch (e3) { send('choice pixels: readPixels failed (' + e3 + ')'); }
+                  restore();
+                }
+                return r;
+              };
+            } catch (e) { send('choice pixels: render wrap failed (' + e + ')'); }
+          }
+
           function evaluate() {
             if (drillDone) return;
             // Answered while watching: stop silently — a fallback
@@ -674,9 +953,51 @@ enum GameChoiceFallback {
               logFade(report);
               nextFadeMark++;
             }
+            // Pixel check (build 53, Mode B): ~1 s after open,
+            // prove whether the buttons actually DRAW. Sprite
+            // properties can all look fine (visible, opacity,
+            // bitmap ready) while nothing reaches the canvas — a
+            // silent texture failure. Runs once per choice; if it
+            // proves nothing drawn it falls back to the standard
+            // window (same visibility-wins rule as the deadline).
+            if (!pixelChecked && el >= 1000) {
+              pixelChecked = true;
+              try { pixelCheck(win, gw, gh, texts); } catch (e) {}
+              if (drillDone) return;
+            }
+            // Stale-group guard (build 53): the tank at open holds
+            // the PREVIOUS choice's buttons — Drill rebuilds a
+            // frame or two after Window_ChoiceList.start — so
+            // allVisible on a mismatched count would declare ok
+            // on the wrong buttons. Only declare ok when the count
+            // matches this choice's options; otherwise log once
+            // and keep waiting for the rebuild (the deadline
+            // fallback covers a rebuild that never comes).
+            if (report.allVisible && report.total !== texts.length && !staleLogged) {
+              staleLogged = true;
+              send('choice drill stale: ' + report.total + ' buttons for ' + texts.length + ' options — not declaring ok, waiting for rebuild');
+            }
             // Drill fully visible: EVERY button actually rendering.
-            if (report.allVisible) {
+            if (report.allVisible && report.total === texts.length) {
+              // Pixel sample outstanding (build 53): the readPixels
+              // result arrives on the next render, a frame after
+              // the check was triggered. Do not declare ok until
+              // it lands — if it proves nothing is drawn, the
+              // fallback (not ok) is the answer. At most one frame
+              // (or the 1 s safety timeout) of delay.
+              if (pixelPending) return;
               if (phase === 2) {
+                if (pixelFailed) {
+                  // Pixels proved the buttons draw nothing; their
+                  // sprite properties lie (they report rendering).
+                  // Never late-switch on those properties — the
+                  // standard window stays. Still bound by give-up.
+                  if (now >= giveUpMs) {
+                    finish();
+                    send('choice drill: pixel check proved nothing drawn and Drill never drew within ' + DRILL_GIVEUP_MS + 'ms - standard window stays - ' + report.detail);
+                  }
+                  return;
+                }
                 // Late switch: Drill faded in after the standard
                 // window was shown. Restore it — un-hide the group,
                 // flag back on, standard window back off-screen.
@@ -806,12 +1127,13 @@ enum GameChoiceFallback {
         // ~3 s. Never touches a healthy window: if openness
         // animates to 255 and the rect is in view, it only logs.
         function winGeom(win) {
-          var g = { x: 0, y: 0, w: 0, h: 0, opn: -1, opac: -1, backOpac: -1, skin: '', updates: 0 };
+          var g = { x: 0, y: 0, w: 0, h: 0, opn: -1, opac: -1, backOpac: -1, contentsOpac: -1, skin: '', updates: 0 };
           try { g.x = win.x || 0; g.y = win.y || 0; } catch (e) {}
           try { g.w = win.width || 0; g.h = win.height || 0; } catch (e) {}
           try { g.opn = (typeof win.openness === 'number') ? win.openness : -1; } catch (e) {}
           try { g.opac = (typeof win.opacity === 'number') ? win.opacity : -1; } catch (e) {}
           try { g.backOpac = (typeof win.backOpacity === 'number') ? win.backOpacity : -1; } catch (e) {}
+          try { g.contentsOpac = (typeof win.contentsOpacity === 'number') ? win.contentsOpacity : -1; } catch (e) {}
           try { if (win._windowSkin && urlByBitmap) g.skin = urlByBitmap.get(win._windowSkin) || ''; } catch (e) {}
           try { g.updates = win.__iosrpgm_updateCount || 0; } catch (e) {}
           return g;
@@ -868,6 +1190,7 @@ enum GameChoiceFallback {
           var stopped = false;
           var forcedOpen = false;
           var clamped = false;
+          standardWatchWin = win;
           send('choice: standard window in use (Drill not enabled, flag=' + flag.value + ') - watching openness/geometry');
 
           function snapshot(tag) {
@@ -875,7 +1198,7 @@ enum GameChoiceFallback {
             var v = viewGeom(gw, gh);
             return tag + ': t=' + (Date.now() - startMs) + 'ms openness=' + g.opn + '/255 x=' + Math.round(g.x) + ' y=' + Math.round(g.y) +
               ' ' + Math.round(g.w) + 'x' + Math.round(g.h) + ' win[' + winState(win) + '] updates=' + g.updates +
-              ' opacity=' + g.opac + ' backOpacity=' + g.backOpac + ' skin=' + (g.skin || '(default)') +
+              ' opacity=' + g.opac + ' backOpacity=' + g.backOpac + ' contentsOpacity=' + g.contentsOpac + ' skin=' + (g.skin || '(default)') +
               ' | canvasRect=(' + Math.round(v.rectL) + ',' + Math.round(v.rectT) + ',' + Math.round(v.rectW) + 'x' + Math.round(v.rectH) +
               ') scale=' + (v.scale ? v.scale.toFixed(3) : '?') + ' viewport=' + Math.round(v.vw) + 'x' + Math.round(v.vh) +
               ' scroll=(' + v.scrollX + ',' + v.scrollY + ') dpr=' + v.dpr +
@@ -898,6 +1221,7 @@ enum GameChoiceFallback {
                 win.openness = 255;
                 try { if (typeof win.opacity === 'number') win.opacity = 255; } catch (e2) {}
                 try { if (typeof win.backOpacity === 'number') win.backOpacity = 255; } catch (e2) {}
+                try { if (typeof win.contentsOpacity === 'number') win.contentsOpacity = 255; } catch (e2) {}
                 win.visible = true;
                 try { win.open(); } catch (e2) {}
                 try { win.activate(); } catch (e2) {}
@@ -929,11 +1253,34 @@ enum GameChoiceFallback {
                   ') visibleGameX=[' + Math.round(v.visX0) + ',' + Math.round(v.visX1) + '] visibleGameY=[' + Math.round(v.visY0) + ',' + Math.round(v.visY1) + ']');
               }
             }
+            // (c) Opacity zeroed but window fully open (Mode A,
+            // 2026-12-08 log e452fde4): the standard Yes/No choice
+            // had openness 0 -> 255 on its own by 514 ms, so (a)
+            // never fired, yet opacity stayed 0 for the full 3 s
+            // and Drill's buttons never appeared. Something zeroes
+            // opacity (and/or contentsOpacity) — a Drill hide hook
+            // that outlives the disabled flag. The per-frame
+            // assert in the update wrapper is the primary defense
+            // (it wins every frame against a per-frame hook); this
+            // poll is the backstop for a hook that runs outside
+            // update(). Both share restoreStandardOpacity: one log
+            // line + one source scan, whichever fires first.
+            if (g.opn >= 255) {
+              var needOp = (typeof win.opacity === 'number' && win.opacity < 255);
+              var needCo = (typeof win.contentsOpacity === 'number' && win.contentsOpacity < 255);
+              if (needOp || needCo) {
+                // Shared with the per-frame assert in the update
+                // wrapper (build 53): one log line + one scan,
+                // whichever path fires first.
+                try { restoreStandardOpacity(win, 'poll'); } catch (e2) {}
+              }
+            }
           }
 
           function stopWatch() {
             if (stopped) return;
             stopped = true;
+            try { if (standardWatchWin === win) standardWatchWin = null; } catch (e) {}
             try { clearInterval(pollTimer); } catch (e) {}
             if (onStop) { try { onStop(); } catch (e) {} }
           }
@@ -1063,8 +1410,18 @@ enum GameChoiceFallback {
         function onChoiceEnd() {
           // Stop any in-flight evaluation first: the choice is
           // answered, so a fallback now would reopen a closed
-          // window.
-          try { if (stopEval) { var s = stopEval; stopEval = null; s(); } } catch (e) {}
+          // window. Log the stop when a watch was actually running
+          // (build 53): in the 2026-12-08 Mode B log the last
+          // choice logged only one fade line and never "ok" — the
+          // watcher died here when the choice closed, and the log
+          // showed nothing. This line makes that visible.
+          try {
+            if (stopEval) {
+              var s = stopEval; stopEval = null;
+              send('choice closed: evaluation stopped');
+              s();
+            }
+          } catch (e) {}
           if (!fallbackArmed) return;
           fallbackArmed = false;
           // Restore the SAME flag name the fallback flipped

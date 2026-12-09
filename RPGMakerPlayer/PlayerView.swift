@@ -300,6 +300,21 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 53: pause-menu diagnostic + fast-forward entrance.
+        // The menu's items appear one at a time. This script
+        // timestamps every command-window item draw, polls the
+        // command window's openness/contentsOpacity and the Drill
+        // menu button sprites' opacity for 1 s after Scene_Menu
+        // starts (distinguishing a Drill entrance stagger from
+        // per-item image loading from a window animation), and
+        // fast-forwards the entrance by setting each Drill menu
+        // button's opacity to 255 and any fold-time counter past
+        // its end, so the items appear together.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameMenuDiagnostics.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // Build 31: boot diagnostics. A game can black-screen on
         // boot with no JS error and no further requests (Solgante:
         // navigation finishes, the 4 system SEs 404, then nothing
