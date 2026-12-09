@@ -471,7 +471,7 @@ enum GameMemoryDiagnostics {
         if let evicted = reading.evictionsTotal { parts.append("evicted=\(evicted)") }
         if let ok = reading.walkOk { parts.append("walkOk=\(ok)") }
         if let nulls = reading.walkNull { parts.append("walkNull=\(nulls)") }
-        if let throws = reading.walkThrow { parts.append("walkThrow=\(throws)") }
+        if let throwCount = reading.walkThrow { parts.append("walkThrow=\(throwCount)") }
         if let reason = reading.walkLastFail { parts.append("walkLastFail=\(reason)") }
         if let live = reading.liveCount { parts.append("live=\(live)") }
         if let skipped = reading.skippedCount { parts.append("skipped=\(skipped)") }
@@ -505,7 +505,7 @@ enum GameMemoryDiagnostics {
         if let cache = reading.imageCache { parts.append("cache=\(cache)") }
         if let ok = reading.walkOk { parts.append("walkOk=\(ok)") }
         if let nulls = reading.walkNull { parts.append("walkNull=\(nulls)") }
-        if let throws = reading.walkThrow { parts.append("walkThrow=\(throws)") }
+        if let throwCount = reading.walkThrow { parts.append("walkThrow=\(throwCount)") }
         if let reason = reading.walkLastFail { parts.append("walkLastFail=\(reason)") }
         if let live = reading.liveCount { parts.append("live=\(live)") }
         if let skipped = reading.skippedCount { parts.append("skipped=\(skipped)") }
