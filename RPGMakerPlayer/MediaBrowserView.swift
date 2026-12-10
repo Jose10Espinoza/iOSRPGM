@@ -900,7 +900,7 @@ private struct ImageViewerView: View {
                     // full size instead of reading a scroll view
                     // whose bounds are still .zero.
                     GeometryReader { geo in
-                        ZoomableImageView(image: image, zoomScale: $zoomScale, size: geo.size)
+                        ZoomableImageView(image: image, size: geo.size, zoomScale: $zoomScale)
                     }
                     .ignoresSafeArea()
                     // Build 86: while the next image loads, the
