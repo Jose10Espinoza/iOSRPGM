@@ -38,7 +38,24 @@
 /// missing-plugin case — do not invent a whole TRP_CORE).
 /// Game files on disk are never touched.
 ///
-/// Both parts are guarded no-ops on failure and install only
+/// (3) Build 92 — Bitmap.prototype._onError null-_image guard.
+/// MV's `Bitmap.prototype._clearImgInstance` (called by the
+/// app's image-cache sweeper when it evicts a Bitmap) ends
+/// with `Bitmap._reuseImages.push(this._image); this._image
+/// = null;` — it nulls `_image` but only clears the
+/// `onerror`/`onload` PROPERTIES, not the
+/// `addEventListener('error')` listener. So when a picture's
+/// load fails (404) after the sweeper nulled `_image`, the
+/// pending error event still fires `_onError`, which does
+/// `this._image.removeEventListener(...)` on a null `_image`
+/// and throws — every frame, freezing the game (one game hit
+/// this x600 in the log). The wrap returns early with
+/// `_loadingState = 'error'` when `_image` is null/falsy;
+/// with a real `_image` it calls the original unchanged.
+/// Never throws; one diagnostic line per session when the
+/// guard fires. Same poll, same once-only marker.
+///
+/// All three parts are guarded no-ops on failure and install only
 /// once (the `__iosrpgmWrapped` marker / `trpDone` flag), so a
 /// re-run of the script cannot double-wrap. The poll is bounded
 /// (100 ms, 300 tries = 30 s) and clears itself; a game that
@@ -66,8 +83,10 @@ enum GameDecryptTolerance {
 
       var decryptDone = false;
       var trpDone = false;
+      var bitmapDone = false;
       var loggedPlain = false;
       var loggedTrp = false;
+      var loggedBitmap = false;
       var tries = 0;
       var timer = setInterval(function () {
         tries++;
@@ -125,7 +144,48 @@ enum GameDecryptTolerance {
             }
             trpDone = true;
           }
-          if ((decryptDone && trpDone) || tries >= 300) {
+          // (3) Bitmap.prototype._onError null-_image guard.
+          // MV's _clearImgInstance (called by the app's
+          // image-cache sweeper when it evicts a Bitmap) ends
+          // with `Bitmap._reuseImages.push(this._image);
+          // this._image = null;` — it nulls _image but only
+          // clears the onerror/onload PROPERTIES, not the
+          // addEventListener('error') listener. So when a
+          // picture's load fails (404) after the sweeper
+          // nulled _image, the pending error event still
+          // fires _onError, which does
+          // `this._image.removeEventListener(...)` on a null
+          // _image and throws — every frame, freezing the
+          // game. The wrap returns early with _loadingState
+          // = 'error' when _image is null; with a real
+          // _image it calls the original unchanged.
+          if (!bitmapDone && typeof window.Bitmap !== 'undefined' && window.Bitmap &&
+              window.Bitmap.prototype && typeof window.Bitmap.prototype._onError === 'function') {
+            var B = window.Bitmap.prototype;
+            if (!B._onError.__iosrpgmWrapped) {
+              var origOnError = B._onError;
+              var wrappedOnError = function () {
+                try {
+                  if (!this._image) {
+                    if (!loggedBitmap) {
+                      loggedBitmap = true;
+                      sendKind('bitmap', 'Bitmap._onError skipped: _image already cleared by the sweeper (failed picture load after eviction) — marked error, game continues');
+                    }
+                    this._loadingState = 'error';
+                    return;
+                  }
+                  return origOnError.call(this);
+                } catch (e) {
+                  try { this._loadingState = 'error'; } catch (e2) {}
+                }
+              };
+              wrappedOnError.__iosrpgmWrapped = true;
+              B._onError = wrappedOnError;
+              sendKind('bitmap', 'Bitmap._onError guard installed (null _image after sweep no longer throws)');
+            }
+            bitmapDone = true;
+          }
+          if ((decryptDone && trpDone && bitmapDone) || tries >= 300) {
             clearInterval(timer);
           }
         } catch (e) { clearInterval(timer); }
