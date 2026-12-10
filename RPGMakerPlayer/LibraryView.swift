@@ -386,36 +386,44 @@ struct LibraryView: View {
     // MARK: - Grid layout
 
     private var gridContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                // Build 75: search is the first row, at the top;
-                // Add Game is pinned to the bottom bar instead.
-                searchField
+        // Build 89: 3 columns in landscape. The grid used 2 columns
+        // in both orientations, so in landscape each card was ~430pt
+        // wide and the covers were enormous. GeometryReader checks
+        // width > height — the same orientation check as the detail
+        // page; do NOT use horizontalSizeClass, it is unreliable
+        // on Max-model iPhones in landscape.
+        GeometryReader { geo in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Build 75: search is the first row, at the top;
+                    // Add Game is pinned to the bottom bar instead.
+                    searchField
 
-                // Build 81: collection chips under search (hidden
-                // when there are no collections).
-                collectionChips
+                    // Build 81: collection chips under search (hidden
+                    // when there are no collections).
+                    collectionChips
 
-                if let game = continuePlayingGame {
-                    continuePlayingRow(game)
-                }
+                    if let game = continuePlayingGame {
+                        continuePlayingRow(game)
+                    }
 
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                    spacing: 16
-                ) {
-                    ForEach(filteredGames) { game in
-                        gameCard(game)
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: geo.size.width > geo.size.height ? 3 : 2),
+                        spacing: 16
+                    ) {
+                        ForEach(filteredGames) { game in
+                            gameCard(game)
+                        }
+                    }
+
+                    if filteredGames.isEmpty {
+                        Text("No games match \"\(searchText)\".")
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 8)
                     }
                 }
-
-                if filteredGames.isEmpty {
-                    Text("No games match \"\(searchText)\".")
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 8)
-                }
+                .padding(16)
             }
-            .padding(16)
         }
         .background(themeBackground)
     }

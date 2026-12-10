@@ -70,212 +70,16 @@ struct GameDetailView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    CoverImage(game: game)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-
-                    HStack(spacing: 8) {
-                        Text(game.title)
-                            .font(.title2.weight(.bold))
-                            .lineLimit(3)
-                        // Build 80: a locked game shows a lock
-                        // next to its title.
-                        if isLocked {
-                            Image(systemName: "lock.fill")
-                                .font(.headline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        Text(game.engine.displayName)
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(.quaternary, in: Capsule())
-                        Text(game.folderName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        Text(AppSettings.formattedPlayTime(for: game.folderName))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    // Save Profile card
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Save Profile")
-                                .font(.headline)
-                            Spacer()
-                            Menu {
-                                ForEach(profiles, id: \.self) { name in
-                                    Button {
-                                        switchProfile(to: name)
-                                    } label: {
-                                        Label(name, systemImage: name == profile ? "checkmark" : "person.crop.circle")
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(profile)
-                                        .font(.subheadline.weight(.semibold))
-                                    Image(systemName: "chevron.up.chevron.down")
-                                        .font(.caption)
-                                }
-                            }
-                        }
-                        HStack(spacing: 16) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(saveCount)")
-                                    .font(.title3.weight(.bold))
-                                Text(saveCount == 1 ? "save" : "saves")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(lastModified.map { dateFormatter.string(from: $0) } ?? "—")
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
-                                Text("last save")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        Button("New Profile") { showNewProfile = true }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
-                    .padding(14)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-
-                    // Build 80: a locked game asks for its
-                    // passcode first; a correct passcode opens the
-                    // game for this session only (the game stays
-                    // locked and asks again next time).
-                    Button {
-                        if isLocked {
-                            showPasscodePrompt = true
-                        } else {
-                            showPlayer = true
-                        }
-                    } label: {
-                        Label("Play", systemImage: "play.fill")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(Color(red: 0.227, green: 0.227, blue: 0.235), in: RoundedRectangle(cornerRadius: 12))
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-
-                    // Build 82: Plugins and Game Settings are two
-                    // separate buttons now (the old combined sheet
-                    // is split). The Plugins sheet is attached to
-                    // this row, not the NavigationStack, so the big
-                    // body expression does not grow (build 78's
-                    // type-checker lesson).
-                    HStack(spacing: 12) {
-                        Button { showSaves = true } label: {
-                            Label("Manage Saves", systemImage: "square.and.arrow.down")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        Button { showPlugins = true } label: {
-                            Label("Plugins", systemImage: "puzzlepiece")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .sheet(isPresented: $showPlugins) {
-                        PluginsSheet(game: game)
-                    }
-
-                    HStack(spacing: 12) {
-                        Button { showGameSettings = true } label: {
-                            Label("Game Settings", systemImage: "slider.horizontal.3")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        Button { showGallery = true } label: {
-                            Label("Gallery", systemImage: "photo.on.rectangle")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .sheet(isPresented: $showGameSettings) {
-                        GameSettingsSheet(game: game)
-                    }
-
-                    HStack(spacing: 12) {
-                        Button { showMods = true } label: {
-                            Label("Mods", systemImage: "puzzlepiece.extension")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        Button { settings.toggleFavorite(game.folderName) } label: {
-                            Label(
-                                settings.isFavorite(game.folderName) ? "Favorited" : "Favorite",
-                                systemImage: settings.isFavorite(game.folderName) ? "star.fill" : "star"
-                            )
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    // Build 81: Report Issue opens the report sheet.
-                    // The sheet is attached to this row, not the
-                    // NavigationStack, so the big body expression
-                    // does not grow (build 78's type-checker lesson).
-                    Button { showReportIssue = true } label: {
-                        Label("Report Issue", systemImage: "exclamationmark.bubble")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    .buttonStyle(.plain)
-                    .sheet(isPresented: $showReportIssue) {
-                        ReportIssueView(game: game)
-                    }
-
-                    if let message {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(16)
-                // Build 86: pin the page to the ScrollView's width.
-                // Without this the VStack sized to its widest child
-                // (a long title / folder name / the cover at its
-                // intrinsic size), so the whole page was wider than
-                // the screen and cut off on both sides. The explicit
-                // width makes every row wrap or truncate inside the
-                // screen with the 16pt padding visible.
-                .containerRelativeFrame(.horizontal)
+            // Build 89: landscape is a two-column layout. The cover
+            // sizes itself from the available width (build 86), so
+            // in landscape the ~900pt-wide screen made it ~900pt
+            // wide x ~675pt tall with everything below it in one
+            // tall column and most of the wide screen unused.
+            // GeometryReader checks width > height — do NOT use
+            // horizontalSizeClass, it is unreliable on Max-model
+            // iPhones in landscape.
+            GeometryReader { geo in
+                detailContent(isLandscape: geo.size.width > geo.size.height, width: geo.size.width)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -341,6 +145,257 @@ struct GameDetailView: View {
                 Button("Cancel", role: .cancel) { newProfileName = "" }
             } message: {
                 Text("A new profile starts empty — the game will load with no saves until you save in it.")
+            }
+        }
+    }
+
+    /// Build 89: the page content. The portrait branch is the
+    /// same VStack as build 88 — same order, same 16pt padding,
+    /// same containerRelativeFrame. The landscape branch puts the
+    /// same pieces side by side: cover + title + meta on the left
+    /// (~40% of the width), Save Profile + Play + buttons on the
+    /// right. The whole page still scrolls when the right column
+    /// is taller than the screen.
+    private func detailContent(isLandscape: Bool, width: CGFloat) -> some View {
+        ScrollView {
+            if isLandscape {
+                HStack(alignment: .top, spacing: 16) {
+                    detailHeader
+                        .frame(width: (width - 32) * 0.4)
+                    detailActions
+                        .frame(maxWidth: .infinity, alignment: .top)
+                }
+                .padding(16)
+            } else {
+                VStack(alignment: .leading, spacing: 16) {
+                    detailHeader
+                    detailActions
+                }
+                .padding(16)
+                // Build 86: pin the page to the ScrollView's width.
+                // Without this the VStack sized to its widest child
+                // (a long title / folder name / the cover at its
+                // intrinsic size), so the whole page was wider than
+                // the screen and cut off on both sides. The explicit
+                // width makes every row wrap or truncate inside the
+                // screen with the 16pt padding visible.
+                .containerRelativeFrame(.horizontal)
+            }
+        }
+    }
+
+    /// Build 89: cover + title + engine badge / folder name /
+    /// play time. The top of the portrait VStack; the left column
+    /// in landscape, where the cover is capped at the column
+    /// width (about 40% of the width, ~360pt on this phone) and
+    /// is never ~900pt wide. Portrait keeps its current
+    /// full-width behaviour. The 4:3 shape and the build 82
+    /// cover source order are unchanged.
+    private var detailHeader: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            CoverImage(game: game)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+
+            HStack(spacing: 8) {
+                Text(game.title)
+                    .font(.title2.weight(.bold))
+                    .lineLimit(3)
+                // Build 80: a locked game shows a lock
+                // next to its title.
+                if isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text(game.engine.displayName)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.quaternary, in: Capsule())
+                Text(game.folderName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Text(AppSettings.formattedPlayTime(for: game.folderName))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Build 89: Save Profile card + Play + the three 2-button
+    /// rows + Report Issue (+ the message line). The rest of the
+    /// portrait VStack, in the same order; the right column in
+    /// landscape. No button, card or row is removed, reordered
+    /// or relabelled — the row-level sheets travel with their
+    /// rows, as before (build 78's type-checker lesson).
+    private var detailActions: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            // Save Profile card
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Save Profile")
+                        .font(.headline)
+                    Spacer()
+                    Menu {
+                        ForEach(profiles, id: \.self) { name in
+                            Button {
+                                switchProfile(to: name)
+                            } label: {
+                                Label(name, systemImage: name == profile ? "checkmark" : "person.crop.circle")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(profile)
+                                .font(.subheadline.weight(.semibold))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption)
+                        }
+                    }
+                }
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(saveCount)")
+                            .font(.title3.weight(.bold))
+                        Text(saveCount == 1 ? "save" : "saves")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lastModified.map { dateFormatter.string(from: $0) } ?? "—")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text("last save")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                Button("New Profile") { showNewProfile = true }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(14)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+
+            // Build 80: a locked game asks for its
+            // passcode first; a correct passcode opens the
+            // game for this session only (the game stays
+            // locked and asks again next time).
+            Button {
+                if isLocked {
+                    showPasscodePrompt = true
+                } else {
+                    showPlayer = true
+                }
+            } label: {
+                Label("Play", systemImage: "play.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Color(red: 0.227, green: 0.227, blue: 0.235), in: RoundedRectangle(cornerRadius: 12))
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+
+            // Build 82: Plugins and Game Settings are two
+            // separate buttons now (the old combined sheet
+            // is split). The Plugins sheet is attached to
+            // this row, not the NavigationStack, so the big
+            // body expression does not grow (build 78's
+            // type-checker lesson).
+            HStack(spacing: 12) {
+                Button { showSaves = true } label: {
+                    Label("Manage Saves", systemImage: "square.and.arrow.down")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                Button { showPlugins = true } label: {
+                    Label("Plugins", systemImage: "puzzlepiece")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+            .sheet(isPresented: $showPlugins) {
+                PluginsSheet(game: game)
+            }
+
+            HStack(spacing: 12) {
+                Button { showGameSettings = true } label: {
+                    Label("Game Settings", systemImage: "slider.horizontal.3")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                Button { showGallery = true } label: {
+                    Label("Gallery", systemImage: "photo.on.rectangle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+            .sheet(isPresented: $showGameSettings) {
+                GameSettingsSheet(game: game)
+            }
+
+            HStack(spacing: 12) {
+                Button { showMods = true } label: {
+                    Label("Mods", systemImage: "puzzlepiece.extension")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                Button { settings.toggleFavorite(game.folderName) } label: {
+                    Label(
+                        settings.isFavorite(game.folderName) ? "Favorited" : "Favorite",
+                        systemImage: settings.isFavorite(game.folderName) ? "star.fill" : "star"
+                    )
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Build 81: Report Issue opens the report sheet.
+            // The sheet is attached to this row, not the
+            // NavigationStack, so the big body expression
+            // does not grow (build 78's type-checker lesson).
+            Button { showReportIssue = true } label: {
+                Label("Report Issue", systemImage: "exclamationmark.bubble")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .sheet(isPresented: $showReportIssue) {
+                ReportIssueView(game: game)
+            }
+
+            if let message {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
