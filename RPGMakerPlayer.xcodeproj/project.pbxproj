@@ -32,6 +32,7 @@
 		22D525B715A449039A9F92C4 /* GameBootCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF792A4FDCCE4D27A155D7D9 /* GameBootCheck.swift */; };
 		089F08CC55B8F0D5729E146A /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F54860190A92FE4624FF862 /* PlayerView.swift */; };
 		698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */; };
+		C734BB553EE74FFBA1D5013C /* TouchDownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FAC8DAAA2744EDA8545C37A /* TouchDownView.swift */; };
 		FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */; };
 		95422BCDC2E648CB8B227914 /* AssetDecrypter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8541F4AC20D342D682301D88 /* AssetDecrypter.swift */; };
 		4EC862208AD1B8FB54BC0892 /* LocalGameServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */; };
@@ -306,6 +307,7 @@
 		AF792A4FDCCE4D27A155D7D9 /* GameBootCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameBootCheck.swift; sourceTree = "<group>"; };
 		4F54860190A92FE4624FF862 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GamepadOverlay.swift; sourceTree = "<group>"; };
+		2FAC8DAAA2744EDA8545C37A /* TouchDownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchDownView.swift; sourceTree = "<group>"; };
 		051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameControllerManager.swift; sourceTree = "<group>"; };
 		8541F4AC20D342D682301D88 /* AssetDecrypter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetDecrypter.swift; sourceTree = "<group>"; };
 		BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalGameServer.swift; sourceTree = "<group>"; };
@@ -674,6 +676,7 @@
 			AF792A4FDCCE4D27A155D7D9 /* GameBootCheck.swift */,
 			4F54860190A92FE4624FF862 /* PlayerView.swift */,
 			EC33CDE53CB9050AFD153616 /* GamepadOverlay.swift */,
+			2FAC8DAAA2744EDA8545C37A /* TouchDownView.swift */,
 			051D78B2A17A7A03BBC2D9E9 /* GameControllerManager.swift */,
 			8541F4AC20D342D682301D88 /* AssetDecrypter.swift */,
 			BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */,
@@ -1321,6 +1324,7 @@
 			22D525B715A449039A9F92C4 /* GameBootCheck.swift in Sources */,
 			089F08CC55B8F0D5729E146A /* PlayerView.swift in Sources */,
 			698135C5CA6C3D9BE23A61CB /* GamepadOverlay.swift in Sources */,
+			C734BB553EE74FFBA1D5013C /* TouchDownView.swift in Sources */,
 			FD7CAB93AB0893109EF6E66B /* GameControllerManager.swift in Sources */,
 			95422BCDC2E648CB8B227914 /* AssetDecrypter.swift in Sources */,
 			4EC862208AD1B8FB54BC0892 /* LocalGameServer.swift in Sources */,
