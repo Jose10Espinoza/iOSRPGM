@@ -204,6 +204,36 @@ final class GameLibrary: ObservableObject {
         return total
     }
 
+    /// Total on-disk size of any directory, in bytes (recursive).
+    /// 0 when the directory doesn't exist. Runs on the caller's
+    /// thread, so call it off the main thread for big trees.
+    /// Used by Storage Manager's Overview (Saves, cache, the app
+    /// bundle itself).
+    static func sizeOfDirectory(at url: URL) -> UInt64 {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey],
+            options: []
+        ) else { return 0 }
+        var total: UInt64 = 0
+        for case let file as URL in enumerator {
+            guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey]),
+                  values.isDirectory != true,
+                  let size = values.fileSize else { continue }
+            total += UInt64(size)
+        }
+        return total
+    }
+
+    /// Size of one file in bytes, or 0 when it doesn't exist.
+    static func fileSize(at url: URL) -> UInt64 {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey]),
+              values.isDirectory != true,
+              let size = values.fileSize else { return 0 }
+        return UInt64(size)
+    }
+
     /// "1.2 GB", "340 MB", "12 KB" — for Storage Manager rows.
     static func formattedSize(_ bytes: UInt64) -> String {
         let formatter = ByteCountFormatter()

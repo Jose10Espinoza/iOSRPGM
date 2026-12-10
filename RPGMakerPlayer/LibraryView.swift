@@ -838,23 +838,87 @@ struct CoverImage: View {
 
 // MARK: - Storage Manager
 
-/// Every game with its on-disk size and a Delete option. Sizes are
-/// computed off the main thread on appear (a 9 GB game takes a
-/// moment to walk).
+/// Every game with its on-disk size and a Delete option, plus (build
+/// 76) an Overview of what is taking the space and a System Cleanup
+/// that deletes only the app's cache. Sizes are computed off the main
+/// thread on appear (a 9 GB game takes a moment to walk) — the
+/// Overview shows "Calculating…" until the scan finishes.
 private struct StorageManagerView: View {
     @ObservedObject var library: GameLibrary
     @Environment(\.dismiss) private var dismiss
 
     @State private var sizes: [String: UInt64] = [:]
     @State private var gamePendingDelete: GameInfo?
+    /// Nil while the storage scan is still running.
+    @State private var overview: StorageOverview?
+    @State private var showCleanConfirm = false
+    /// Bumped after a game is deleted so the scan re-runs and the
+    /// Overview totals stay correct.
+    @State private var scanNonce = 0
 
     private var totalSize: UInt64 { sizes.values.reduce(0, +) }
+    private var cacheBytes: UInt64 { overview?.bytes[.cache] ?? 0 }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    LabeledContent("Total", value: GameLibrary.formattedSize(totalSize))
+                    if let overview {
+                        LabeledContent("Total", value: GameLibrary.formattedSize(overview.total))
+                        segmentedBar(overview)
+                        ForEach(StorageCategory.allCases, id: \.self) { category in
+                            let bytes = overview.bytes[category] ?? 0
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(category.color)
+                                    .frame(width: 10, height: 10)
+                                Text(category.name)
+                                Spacer()
+                                Text(GameLibrary.formattedSize(bytes))
+                                    .foregroundStyle(.secondary)
+                                Text(overview.percent(for: category))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(minWidth: 44, alignment: .trailing)
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Calculating…")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Overview")
+                } footer: {
+                    Text("Real sizes, computed by scanning the app's storage. Empty categories are listed as 0.")
+                }
+
+                Section {
+                    HStack {
+                        Label("Cache", systemImage: "trash")
+                        Spacer()
+                        if overview == nil {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text(GameLibrary.formattedSize(cacheBytes))
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("Clean") { showCleanConfirm = true }
+                            .buttonStyle(.bordered)
+                            .disabled(overview == nil || cacheBytes == 0)
+                    }
+                } header: {
+                    Text("System Cleanup")
+                } footer: {
+                    Text("Removes only the app's cache and temporary files. Games, saves, backups, and logs are never touched.")
+                }
+
+                Section {
+                    LabeledContent("Games total", value: GameLibrary.formattedSize(totalSize))
                     LabeledContent("Games", value: "\(library.games.count)")
                 }
                 Section {
@@ -909,20 +973,222 @@ private struct StorageManagerView: View {
                     library.delete(game)
                     sizes.removeValue(forKey: game.folderName)
                     gamePendingDelete = nil
+                    // The Overview totals include this game — rescan.
+                    overview = nil
+                    scanNonce += 1
                 }
                 Button("Keep It", role: .cancel) { gamePendingDelete = nil }
             } message: { game in
                 Text("“\(game.title)” will be removed from this iPhone.")
             }
-            .task {
-                // Sizes one game at a time, off the main thread.
+            .confirmationDialog(
+                "Clean cache?",
+                isPresented: $showCleanConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Clean Cache", role: .destructive) {
+                    Task {
+                        let newCache = await Task.detached(priority: .utility) {
+                            Self.cleanCache()
+                        }.value
+                        // Only the cache changed — update it in place
+                        // instead of re-walking every game folder.
+                        if var current = overview {
+                            current.bytes[.cache] = newCache
+                            overview = current
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Deletes the app's cache and temporary files (about \(GameLibrary.formattedSize(cacheBytes))). Games, saves, backups, and logs are not touched.")
+            }
+            .task(id: scanNonce) {
+                // One walk per game folder, classifying every file
+                // once — that gives both the per-game sizes and the
+                // image/audio/movie/other Overview categories.
+                var cats: [StorageCategory: UInt64] = [:]
                 for game in library.games {
-                    let size = await Task.detached(priority: .utility) {
-                        GameLibrary.folderSize(for: game)
+                    // A delete bumps scanNonce, which cancels this
+                    // task — stop so a stale scan can't overwrite
+                    // the fresh one with the deleted game included.
+                    guard !Task.isCancelled else { return }
+                    let result = await Task.detached(priority: .utility) {
+                        Self.classifyGameFolder(game)
                     }.value
-                    sizes[game.folderName] = size
+                    sizes[game.folderName] = result.total
+                    for (category, bytes) in result.categories {
+                        cats[category, default: 0] += bytes
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                let rest = await Task.detached(priority: .utility) {
+                    Self.scanNonGameStorage()
+                }.value
+                for (category, bytes) in rest {
+                    cats[category, default: 0] += bytes
+                }
+                guard !Task.isCancelled else { return }
+                overview = StorageOverview(bytes: cats)
+            }
+        }
+    }
+
+    /// The segmented bar: one segment per non-empty category, width
+    /// proportional to its share of the total. A 2pt minimum keeps a
+    /// tiny-but-nonzero category visible.
+    private func segmentedBar(_ overview: StorageOverview) -> some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                ForEach(StorageCategory.allCases, id: \.self) { category in
+                    let bytes = overview.bytes[category] ?? 0
+                    if overview.total > 0, bytes > 0 {
+                        Rectangle()
+                            .fill(category.color)
+                            .frame(width: max(geo.size.width * CGFloat(bytes) / CGFloat(overview.total), 2))
+                    }
                 }
             }
         }
+        .frame(height: 12)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    /// Walk one game folder, returning its total size and its files
+    /// split into the Overview's image/audio/movie/other categories.
+    /// Runs off the main thread.
+    private static func classifyGameFolder(_ game: GameInfo) -> (total: UInt64, categories: [StorageCategory: UInt64]) {
+        var total: UInt64 = 0
+        var cats: [StorageCategory: UInt64] = [:]
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: game.folderURL,
+            includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey],
+            options: []
+        ) else { return (0, cats) }
+        for case let file as URL in enumerator {
+            guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey]),
+                  values.isDirectory != true,
+                  let size = values.fileSize else { continue }
+            let bytes = UInt64(size)
+            total += bytes
+            cats[classifyExtension(file.pathExtension), default: 0] += bytes
+        }
+        return (total, cats)
+    }
+
+    /// Images, audio, and movies by file extension. RPG Maker's
+    /// encrypted files keep their media kind: .rpgmvp is a picture,
+    /// .rpgmvo is audio, .rpgmvm is a movie. Everything else in a
+    /// game folder is "other game files".
+    private static func classifyExtension(_ ext: String) -> StorageCategory {
+        switch ext.lowercased() {
+        case "png", "jpg", "jpeg", "gif", "webp", "bmp", "rpgmvp": return .images
+        case "ogg", "m4a", "mp3", "wav", "mid", "midi", "aac", "flac", "rpgmvo": return .audio
+        case "webm", "mp4", "mov", "m4v", "avi", "mkv", "rpgmvm": return .movies
+        default: return .otherGameFiles
+        }
+    }
+
+    /// Everything outside the game folders: saves & backups
+    /// (Documents/Saves plus the Saves-All-*.zip files in Documents),
+    /// the two log files, the cache, and the app bundle itself.
+    /// Runs off the main thread.
+    private static func scanNonGameStorage() -> [StorageCategory: UInt64] {
+        var cats: [StorageCategory: UInt64] = [:]
+        let docs = GameLibrary.documentsDirectory
+        let fm = FileManager.default
+
+        var saves: UInt64 = GameLibrary.sizeOfDirectory(at: docs.appendingPathComponent("Saves"))
+        if let rootFiles = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey]) {
+            for file in rootFiles where file.lastPathComponent.hasPrefix("Saves-All-") && file.pathExtension == "zip" {
+                saves += GameLibrary.fileSize(at: file)
+            }
+        }
+        cats[.savesBackups] = saves
+
+        cats[.logs] = GameLibrary.fileSize(at: DebugLog.url) + GameLibrary.fileSize(at: DebugLog.errorURL)
+        cats[.cache] = Self.cacheSize()
+        cats[.app] = GameLibrary.sizeOfDirectory(at: Bundle.main.bundleURL)
+        return cats
+    }
+
+    /// Caches + temporary directories. This is what the Clean button
+    /// measures — and what it deletes. Never games, saves, or logs.
+    /// (The web view's persistent website data is NOT in here: it
+    /// lives in the shared data store and is never cleared — see
+    /// PlayerView — so cleaning cannot lose saves or settings.)
+    private static func cacheSize() -> UInt64 {
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return GameLibrary.sizeOfDirectory(at: caches)
+            + GameLibrary.sizeOfDirectory(at: fm.temporaryDirectory)
+    }
+
+    /// Delete the contents (never the directories themselves) of the
+    /// caches and temporary directories, and return the cache size
+    /// afterwards (normally 0). Runs off the main thread. Only
+    /// cache/temp files: an import's staging folder is a UUID
+    /// subfolder of tmp, and the web view's network cache lives
+    /// under Caches — both are rebuildable, and no import can be
+    /// running while Storage Manager is open.
+    private static func cleanCache() -> UInt64 {
+        let fm = FileManager.default
+        let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        for dir in [caches, fm.temporaryDirectory] {
+            guard let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for child in children {
+                try? fm.removeItem(at: child)
+            }
+        }
+        return cacheSize()
+    }
+}
+
+/// One slice of the Storage Manager Overview. Colors are all
+/// distinct and none is purple (build 74 made dark grey the app's
+/// main color).
+private enum StorageCategory: CaseIterable {
+    case images, audio, movies, otherGameFiles, savesBackups, cache, logs, app
+
+    var name: String {
+        switch self {
+        case .images: return "Game images"
+        case .audio: return "Audio"
+        case .movies: return "Movies"
+        case .otherGameFiles: return "Other game files"
+        case .savesBackups: return "Saves & backups"
+        case .cache: return "Cache"
+        case .logs: return "Logs"
+        case .app: return "App"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .images: return .blue
+        case .audio: return .green
+        case .movies: return .orange
+        case .otherGameFiles: return .gray
+        case .savesBackups: return .yellow
+        case .cache: return .cyan
+        case .logs: return .mint
+        case .app: return .brown
+        }
+    }
+}
+
+/// The Overview's numbers: bytes per category, with the total and a
+/// "12.3%" share string derived from them. Empty categories stay in
+/// the map as 0 (or absent, which reads as 0) and are still listed.
+private struct StorageOverview {
+    var bytes: [StorageCategory: UInt64]
+
+    var total: UInt64 { bytes.values.reduce(0, +) }
+
+    func percent(for category: StorageCategory) -> String {
+        guard total > 0 else { return "0%" }
+        let share = Double(bytes[category] ?? 0) / Double(total) * 100
+        return String(format: "%.1f%%", share)
     }
 }
