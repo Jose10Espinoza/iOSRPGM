@@ -59,8 +59,20 @@ final class LocalGameServer {
     /// 503 and the page falls back to localStorage).
     var saveMapProvider: (() -> (json: String, count: Int)?)?
 
-    init(root: URL) {
+    /// The game being served, for the mod override (build 79).
+    private let game: GameInfo
+    /// Enabled mod folders in serve order (per-game first, then
+    /// this engine's global mods), resolved once when the server
+    /// is created — mods apply the next time the game loads.
+    private let modFolders: [(name: String, url: URL)]
+    /// Mod-override lines logged once per path per session (the
+    /// same pattern as the plugin-repair / viewport-rewrite logs).
+    private var loggedModOverridePaths = Set<String>()
+
+    init(root: URL, game: GameInfo) {
         self.root = root.standardizedFileURL
+        self.game = game
+        self.modFolders = ModStore.enabledModFolders(for: game)
     }
 
     /// Start listening. Calls completion exactly once, on the main
@@ -452,6 +464,18 @@ final class LocalGameServer {
         guard fileURL.path == root.path || fileURL.path.hasPrefix(root.path + "/") else {
             sendSimple(connection, status: "403 Forbidden", body: "Forbidden")
             return
+        }
+        // Build 79: mods — a mod's file replaces the game's own
+        // file at the same relative path (per-game mods first,
+        // then this engine's global mods, enabled only). The game
+        // folder is never touched; the override is serve-time
+        // only. Logged once per path per session, so the log is
+        // not flooded by a frame that loads every second.
+        if let override = ModStore.overrideURL(for: relative, from: modFolders) {
+            fileURL = override.url
+            if loggedModOverridePaths.insert(relative).inserted {
+                DebugLog.log("mod \"\(override.modName)\" overrides \"\(relative)\"")
+            }
         }
         // A directory request serves its index.html.
         var isDir: ObjCBool = false

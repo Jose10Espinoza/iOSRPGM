@@ -670,7 +670,7 @@ final class GamePlayer: ObservableObject {
 
         // Serve the folder holding index.html (the game root —
         // computed above, before the web view, for the video map).
-        let server = LocalGameServer(root: gameRoot)
+        let server = LocalGameServer(root: gameRoot, game: game)
         // Build 40: the save-backend endpoint serves the active
         // profile's file slots, read fresh from disk per
         // request, so a save persisted mid-session is served on

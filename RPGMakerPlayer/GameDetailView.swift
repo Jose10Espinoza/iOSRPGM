@@ -4,8 +4,8 @@ import SwiftUI
 /// launching straight into the game — big cover art, title, engine
 /// badge, the active Save Profile card (name, save count,
 /// last-modified), a New Profile button, a big Play button, and
-/// Manage Saves + Plugins & Settings buttons. Top bar: close (X)
-/// and a settings gear.
+/// Manage Saves + Plugins & Settings buttons, plus Gallery and
+/// Mods (builds 77/79). Top bar: close (X) and a settings gear.
 ///
 /// Play presents the player from THIS page (a fullScreenCover
 /// owned by the detail view). Build 23 did it the other way —
@@ -18,8 +18,8 @@ import SwiftUI
 /// stays up underneath the player now; exiting the player returns
 /// here, and X goes back to the library.
 ///
-/// Gallery / Mods / Report Issue / Favorite are all out of scope for this build; this page is covers,
-/// saves, and play.
+/// Report Issue / Favorite are out of scope for this build; this
+/// page is covers, saves, and play.
 struct GameDetailView: View {
     let game: GameInfo
 
@@ -32,6 +32,8 @@ struct GameDetailView: View {
     @State private var showSaves = false
     @State private var showOptions = false
     @State private var showSettings = false
+    @State private var showGallery = false
+    @State private var showMods = false
     @State private var showNewProfile = false
     @State private var newProfileName = ""
     @State private var message: String?
@@ -151,6 +153,25 @@ struct GameDetailView: View {
                         .buttonStyle(.plain)
                     }
 
+                    HStack(spacing: 12) {
+                        Button { showGallery = true } label: {
+                            Label("Gallery", systemImage: "photo.on.rectangle")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        Button { showMods = true } label: {
+                            Label("Mods", systemImage: "puzzlepiece")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
                     if let message {
                         Text(message)
                             .font(.caption)
@@ -178,6 +199,12 @@ struct GameDetailView: View {
             }
             .sheet(isPresented: $showOptions) {
                 GameOptionsSheet(game: game)
+            }
+            .sheet(isPresented: $showGallery) {
+                MediaBrowserView(game: game)
+            }
+            .sheet(isPresented: $showMods) {
+                ModsView(game: game)
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView(settings: AppSettings.shared, games: [game], currentGame: game)
