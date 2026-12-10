@@ -7,7 +7,7 @@ import Foundation
 /// a backup is a zip of those files — not a localStorage dump.
 /// Backups are plain zip files under Documents/Saves/<game>/
 /// backups/ (per-game, taken when a game starts) or
-/// Documents/Saves-Backup-<timestamp>.zip (Backup All Saves from
+/// Documents/Saves-Backup-<timestamp>.zip (Backup All Game Saves from
 /// the library). A backup never deletes or modifies anything.
 ///
 /// The per-game backup is taken at didFinish, before this
@@ -54,7 +54,7 @@ enum SaveBackupManager {
         }
     }
 
-    /// Backup All Saves from the library: zip the whole Saves
+    /// Backup All Game Saves from the library: zip the whole Saves
     /// tree (every game, every profile) to
     /// Documents/Saves-Backup-<timestamp>.zip. Throws only a short
     /// message for the UI; details go to the log.

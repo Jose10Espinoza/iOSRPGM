@@ -71,6 +71,9 @@
 		A28EC2163960CE810F7EC70C /* ModStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF1A53FF24873CA6E24D24DF /* ModStore.swift */; };
 		BE15F70C7E787DD2DD485A66 /* GameLockStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D21FE8CFF3C055152AC0CCC /* GameLockStore.swift */; };
 		2926E5D4AAE2AE09C27B48BA /* LockGameView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E79E500B296383D0A163EE8 /* LockGameView.swift */; };
+		C9B6F29CE54B2D9E0D9F2661 /* CollectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6682769C6B1869404E84541 /* CollectionsView.swift */; };
+		FA34067D993528F58C373917 /* HelpSupportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CAD6660BBE886D8A2CDD084 /* HelpSupportView.swift */; };
+		8C7806C0E5C07ACFC01A6314 /* ReportIssueView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3057BB955028201808021023 /* ReportIssueView.swift */; };
 		BE781F6DE3352861D11B95DC /* ModsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 023114B82A897D1EA20D5E3F /* ModsView.swift */; };
 		687AA3D1DE41A72D4D1016D3 /* GameDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06D448D89AE9426B54FD8F2B /* GameDetailView.swift */; };
 		E10888BDB4F2CAABF61C892C /* TrainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56A48F39AA4D5862A0E8626E /* TrainerView.swift */; };
@@ -256,6 +259,9 @@
 		FF1A53FF24873CA6E24D24DF /* ModStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModStore.swift; sourceTree = "<group>"; };
 		1D21FE8CFF3C055152AC0CCC /* GameLockStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameLockStore.swift; sourceTree = "<group>"; };
 		2E79E500B296383D0A163EE8 /* LockGameView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockGameView.swift; sourceTree = "<group>"; };
+		D6682769C6B1869404E84541 /* CollectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionsView.swift; sourceTree = "<group>"; };
+		8CAD6660BBE886D8A2CDD084 /* HelpSupportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelpSupportView.swift; sourceTree = "<group>"; };
+		3057BB955028201808021023 /* ReportIssueView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportIssueView.swift; sourceTree = "<group>"; };
 		023114B82A897D1EA20D5E3F /* ModsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModsView.swift; sourceTree = "<group>"; };
 		06D448D89AE9426B54FD8F2B /* GameDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDetailView.swift; sourceTree = "<group>"; };
 		56A48F39AA4D5862A0E8626E /* TrainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainerView.swift; sourceTree = "<group>"; };
@@ -511,6 +517,9 @@
 			FF1A53FF24873CA6E24D24DF /* ModStore.swift */,
 			1D21FE8CFF3C055152AC0CCC /* GameLockStore.swift */,
 			2E79E500B296383D0A163EE8 /* LockGameView.swift */,
+			D6682769C6B1869404E84541 /* CollectionsView.swift */,
+			8CAD6660BBE886D8A2CDD084 /* HelpSupportView.swift */,
+			3057BB955028201808021023 /* ReportIssueView.swift */,
 			023114B82A897D1EA20D5E3F /* ModsView.swift */,
 			06D448D89AE9426B54FD8F2B /* GameDetailView.swift */,
 			56A48F39AA4D5862A0E8626E /* TrainerView.swift */,
@@ -1036,6 +1045,9 @@
 			A28EC2163960CE810F7EC70C /* ModStore.swift in Sources */,
 			BE15F70C7E787DD2DD485A66 /* GameLockStore.swift in Sources */,
 			2926E5D4AAE2AE09C27B48BA /* LockGameView.swift in Sources */,
+			C9B6F29CE54B2D9E0D9F2661 /* CollectionsView.swift in Sources */,
+			FA34067D993528F58C373917 /* HelpSupportView.swift in Sources */,
+			8C7806C0E5C07ACFC01A6314 /* ReportIssueView.swift in Sources */,
 			BE781F6DE3352861D11B95DC /* ModsView.swift in Sources */,
 			687AA3D1DE41A72D4D1016D3 /* GameDetailView.swift in Sources */,
 			E10888BDB4F2CAABF61C892C /* TrainerView.swift in Sources */,

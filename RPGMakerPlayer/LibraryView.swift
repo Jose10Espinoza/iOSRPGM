@@ -19,7 +19,7 @@ extension UTType {
 /// Build 16: dark theme, grid of cover-art cards (or the old
 /// list, from Settings), library search, a "Continue Playing" row
 /// with accumulated play time, a prominent Add Game button, and a
-/// ⋯ menu (Settings, Storage Manager, Backup All Saves). The
+/// ⋯ menu (Settings, Storage Manager, Backup All Game Saves). The
 /// long-press "Plugins & Settings" per-game menu still works.
 ///
 /// Build 75: no large title (the games start right under the top
@@ -65,6 +65,12 @@ struct LibraryView: View {
     @State private var mediaBrowserTarget: MediaBrowserTarget?
     @State private var optionsGame: GameInfo?
     @State private var searchText = ""
+    /// Build 81: the selected collection chip (nil = All). A
+    /// selected collection that no longer exists is treated as
+    /// All (see filteredGames).
+    @State private var selectedCollectionID: UUID?
+    @State private var showCollections = false
+    @State private var showHelp = false
     @State private var showSettings = false
     @State private var showStorageManager = false
     @State private var backupMessage: String?
@@ -86,12 +92,18 @@ struct LibraryView: View {
 
     private var filteredGames: [GameInfo] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base: [GameInfo]
-        if query.isEmpty {
-            base = library.games
-        } else {
+        var base = library.games
+        // Build 81: a collection chip filters the library to
+        // that collection's games. A selected collection that no
+        // longer exists (deleted) is treated as All.
+        if let id = selectedCollectionID,
+           let collection = settings.collection(withId: id) {
+            let folders = Set(collection.folders)
+            base = base.filter { folders.contains($0.folderName) }
+        }
+        if !query.isEmpty {
             let needle = query.lowercased()
-            base = library.games.filter {
+            base = base.filter {
                 $0.title.lowercased().contains(needle)
                     || $0.folderName.lowercased().contains(needle)
             }
@@ -207,14 +219,25 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    Button { showCollections = true } label: {
+                        Label("New Collection", systemImage: "folder.badge.plus")
+                    }
                     Button { showSettings = true } label: {
                         Label("Settings", systemImage: "gear")
                     }
                     Button { showStorageManager = true } label: {
                         Label("Storage Manager", systemImage: "internaldrive")
                     }
+                    // Build 81: renamed from "Backup All Saves"
+                    // to the mockup's wording. Same action as
+                    // before — SaveBackupManager.backupAll zips
+                    // the whole Saves tree to Documents/
+                    // Saves-All-<timestamp>.zip.
                     Button { backupAllSaves() } label: {
-                        Label("Backup All Saves", systemImage: "arrow.down.doc")
+                        Label("Backup All Game Saves", systemImage: "arrow.down.doc")
+                    }
+                    Button { showHelp = true } label: {
+                        Label("Help & Support", systemImage: "questionmark.circle")
                     }
                 } label: {
                     Label("More", systemImage: "ellipsis.circle")
@@ -280,7 +303,7 @@ struct LibraryView: View {
             Text(updateError ?? "")
         }
         .alert(
-            "Backup All Saves",
+            "Backup All Game Saves",
             isPresented: Binding(
                 get: { backupMessage != nil },
                 set: { if !$0 { backupMessage = nil } }
@@ -311,6 +334,14 @@ struct LibraryView: View {
         // lock icon appears/disappears on the card right away.
         .sheet(item: $lockGame, onDismiss: { library.refresh() }) { game in
             LockGameView(game: game)
+        }
+        // Build 81: the Collections and Help & Support sheets live
+        // here too, for the same type-checker reason.
+        .sheet(isPresented: $showCollections) {
+            CollectionsView(games: library.games)
+        }
+        .sheet(isPresented: $showHelp) {
+            HelpSupportView()
         }
     }
 
@@ -349,6 +380,10 @@ struct LibraryView: View {
                 // Build 75: search is the first row, at the top;
                 // Add Game is pinned to the bottom bar instead.
                 searchField
+
+                // Build 81: collection chips under search (hidden
+                // when there are no collections).
+                collectionChips
 
                 if let game = continuePlayingGame {
                     continuePlayingRow(game)
@@ -395,6 +430,41 @@ struct LibraryView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Build 81: collection chips under the search bar — "All"
+    /// plus one chip per collection. Tapping a chip filters the
+    /// library to that collection's games; "All" clears it.
+    /// Hidden when there are no collections.
+    private var collectionChips: some View {
+        Group {
+            if !settings.collections.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        collectionChip(title: "All", selected: selectedCollectionID == nil) {
+                            selectedCollectionID = nil
+                        }
+                        ForEach(settings.collections) { collection in
+                            collectionChip(title: collection.name, selected: selectedCollectionID == collection.id) {
+                                selectedCollectionID = collection.id
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func collectionChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(selected ? accentGrey : .quaternary, in: Capsule())
+                .foregroundStyle(selected ? .white : .primary)
+        }
+        .buttonStyle(.plain)
     }
 
     private var addGameButton: some View {
@@ -567,6 +637,15 @@ struct LibraryView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
             }
+            // Build 81: collection chips under search, same as
+            // the grid layout.
+            if !settings.collections.isEmpty {
+                Section {
+                    collectionChips
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+            }
             // Build 75: no Add Game section here — it is pinned
             // to the bottom bar. The "Continue Playing" label
             // sits inside the row, not as a section header above
@@ -681,7 +760,7 @@ struct LibraryView: View {
         .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 
-    // MARK: - Backup All Saves
+    // MARK: - Backup All Game Saves
 
     private func backupAllSaves() {
         Task {

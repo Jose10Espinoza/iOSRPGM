@@ -29,6 +29,7 @@ final class AppSettings: ObservableObject {
         static let autoBackup = "settings.autoBackupSaves"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static let favorites = "favorites.folders"
+        static let collections = "collections.list"
         static func playTime(_ folder: String) -> String { "playtime.seconds.\(folder)" }
         static func fillScreen(_ folder: String) -> String { "settings.fillScreen.\(folder)" }
     }
@@ -129,6 +130,15 @@ final class AppSettings: ObservableObject {
         self.convertMediaAtImport = mediaDefault
         self.autoBackupSaves = d.object(forKey: Key.autoBackup) as? Bool ?? true
         self.favoriteFolders = Set(d.object(forKey: Key.favorites) as? [String] ?? [])
+        // Build 81: collections are JSON in UserDefaults (see
+        // GameCollection in CollectionsView.swift). An unreadable
+        // value starts empty rather than crashing.
+        if let data = d.data(forKey: Key.collections),
+           let decoded = try? JSONDecoder().decode([GameCollection].self, from: data) {
+            self.collections = decoded
+        } else {
+            self.collections = []
+        }
     }
 
     func resetToDefaults() {
@@ -169,6 +179,38 @@ final class AppSettings: ObservableObject {
 
     func removeFavorite(_ folderName: String) {
         favoriteFolders.remove(folderName)
+    }
+
+    // MARK: - Collections (build 81)
+
+    /// Named groups of games, for filtering the library. Stored
+    /// as JSON in UserDefaults; a collection holds folder names
+    /// (the stable game identity). The library chips (see
+    /// LibraryView.collectionChips) read this list.
+    @Published var collections: [GameCollection] {
+        didSet {
+            if let data = try? JSONEncoder().encode(collections) {
+                UserDefaults.standard.set(data, forKey: Key.collections)
+            }
+        }
+    }
+
+    func addCollection(name: String, folders: [String]) {
+        collections.append(GameCollection(name: name, folders: folders))
+    }
+
+    func updateCollection(id: UUID, name: String, folders: [String]) {
+        guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
+        collections[index].name = name
+        collections[index].folders = folders
+    }
+
+    func removeCollection(_ collection: GameCollection) {
+        collections.removeAll { $0.id == collection.id }
+    }
+
+    func collection(withId id: UUID) -> GameCollection? {
+        collections.first { $0.id == id }
     }
 
     // MARK: - Play time

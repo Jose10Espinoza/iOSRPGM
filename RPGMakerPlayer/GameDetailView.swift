@@ -5,7 +5,8 @@ import SwiftUI
 /// badge, the active Save Profile card (name, save count,
 /// last-modified), a New Profile button, a big Play button, and
 /// Manage Saves + Plugins & Settings buttons, plus Gallery and
-/// Mods (builds 77/79). Top bar: close (X) and a settings gear.
+/// Mods (builds 77/79) and Favorite + Report Issue (build 81).
+/// Top bar: close (X) and a settings gear.
 ///
 /// Play presents the player from THIS page (a fullScreenCover
 /// owned by the detail view). Build 23 did it the other way —
@@ -18,12 +19,16 @@ import SwiftUI
 /// stays up underneath the player now; exiting the player returns
 /// here, and X goes back to the library.
 ///
-/// Report Issue / Favorite are out of scope for this build; this
-/// page is covers, saves, and play.
+/// The Favorite button toggles the same flag the long-press menu
+/// uses (build 77) — same stored flag, same star, same sort to
+/// the top of the library.
 struct GameDetailView: View {
     let game: GameInfo
 
     @Environment(\.dismiss) private var dismiss
+    /// Build 81: observed so the Favorite button re-renders when
+    /// the flag changes (here or from the long-press menu).
+    @ObservedObject private var settings = AppSettings.shared
 
     @State private var profile: String = ""
     @State private var profiles: [String] = []
@@ -34,6 +39,8 @@ struct GameDetailView: View {
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var showMods = false
+    /// Build 81: the Report Issue sheet.
+    @State private var showReportIssue = false
     @State private var showNewProfile = false
     @State private var newProfileName = ""
     @State private var message: String?
@@ -199,6 +206,37 @@ struct GameDetailView: View {
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
+                    }
+
+                    // Build 81: Favorite toggles the same flag the
+                    // long-press menu uses (build 77); Report
+                    // Issue opens the report sheet. The sheet is
+                    // attached to this row, not the NavigationStack,
+                    // so the big body expression does not grow
+                    // (build 78's type-checker lesson).
+                    HStack(spacing: 12) {
+                        Button { settings.toggleFavorite(game.folderName) } label: {
+                            Label(
+                                settings.isFavorite(game.folderName) ? "Favorited" : "Favorite",
+                                systemImage: settings.isFavorite(game.folderName) ? "star.fill" : "star"
+                            )
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        Button { showReportIssue = true } label: {
+                            Label("Report Issue", systemImage: "exclamationmark.bubble")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .sheet(isPresented: $showReportIssue) {
+                        ReportIssueView(game: game)
                     }
 
                     if let message {
