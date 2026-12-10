@@ -14,7 +14,7 @@ import Foundation
 /// Settings falls back to this constant instead.
 enum AppBuildInfo {
     /// The current build label. Bump by 1 for every build.
-    static let buildNumber = 92
+    static let buildNumber = 93
 
     /// "Build 63" — the label as Jose sees it.
     static var buildLabel: String { "Build \(buildNumber)" }

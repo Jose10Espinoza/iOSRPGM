@@ -119,6 +119,7 @@ enum GameImporter {
             )
             let compatibility = await checkCompatibility(game: game, progress: progress)
             let keybinds = detectKeybinds(game: game, progress: progress)
+            runHealthCheck(game: game, progress: progress)
             return ImportResult(folderName: sourceURL.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
         }
         guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
@@ -142,6 +143,7 @@ enum GameImporter {
         )
         let compatibility = await checkCompatibility(game: game, progress: progress)
         let keybinds = detectKeybinds(game: game, progress: progress)
+        runHealthCheck(game: game, progress: progress)
         return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
     }
 
@@ -237,6 +239,7 @@ enum GameImporter {
         )
         let compatibility = await checkCompatibility(game: game, progress: progress)
         let keybinds = detectKeybinds(game: game, progress: progress)
+        runHealthCheck(game: game, progress: progress)
         return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
     }
 
@@ -317,6 +320,7 @@ enum GameImporter {
             engine: GameLibrary.engine(for: existingURL)
         )
         let compatibility = await checkCompatibility(game: updatedGame, progress: progress)
+        runHealthCheck(game: updatedGame, progress: progress)
         DebugLog.log("update game=\"\(game.folderName)\" ok — saves, favorite, custom cover and plugin records kept")
         return ImportResult(folderName: game.folderName, compatibility: compatibility, bootCheck: bootCheck, keybinds: .empty)
     }
@@ -452,6 +456,19 @@ enum GameImporter {
     ) async -> PluginCompatReport {
         progress?("Checking plugin compatibility…", "", 0, 0, "")
         return PluginCompatibilityChecker.scanAndApply(game: game)
+    }
+
+    // MARK: - Health check (build 93)
+
+    /// Run the import health check on the finished game folder
+    /// and store the result for the detail page. Never fails the
+    /// import: the check only reads, and a failure to store only
+    /// means the detail page shows "Not checked yet" until a
+    /// Re-check. Runs on the import's background task.
+    private static func runHealthCheck(game: GameInfo, progress: MediaConverter.ImportProgress?) {
+        progress?("Checking game health…", "", 0, 0, "")
+        let report = GameHealthCheck.check(game: game)
+        GameHealthStore.save(report, for: game)
     }
 
     // MARK: - Keybind detection (build 85)

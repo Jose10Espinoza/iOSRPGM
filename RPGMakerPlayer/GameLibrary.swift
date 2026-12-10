@@ -181,6 +181,7 @@ final class GameLibrary: ObservableObject {
         // for the plugin-compatibility records (build 27).
         GameCover.removeCustomCover(for: game)
         PluginCompatibilityStore.clear(game: game)
+        GameHealthStore.clear(game: game)
         refresh()
     }
 
@@ -197,6 +198,7 @@ final class GameLibrary: ObservableObject {
         try? FileManager.default.removeItem(at: SaveStore.gameSavesDir(for: game))
         GameCover.removeCustomCover(for: game)
         PluginCompatibilityStore.clear(game: game)
+        GameHealthStore.clear(game: game)
         AppSettings.shared.removeFavorite(game.folderName)
         // Build 80: a deleted game leaves no stale lock behind —
         // a later re-import of the same folder starts unlocked.

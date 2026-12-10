@@ -69,6 +69,14 @@ struct GameDetailView: View {
     /// Build 80: whether this game is locked, refreshed with the
     /// rest of the page state.
     @State private var isLocked = false
+    /// Build 93: the stored health report for this game (nil
+    /// when never checked), whether a Re-check is running, and
+    /// which health row is expanded for its detail. The state
+    /// lives on this view, outside the orientation-keyed
+    /// content, so it survives rotation like the rest.
+    @State private var health: GameHealthReport?
+    @State private var healthChecking = false
+    @State private var expandedHealthRow: String?
 
     private var dateFormatter: DateFormatter {
         let f = DateFormatter()
@@ -298,6 +306,11 @@ struct GameDetailView: View {
             .padding(14)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
 
+            // Build 93: the import health check, between the
+            // Save Profile card and Play so it's visible without
+            // scrolling.
+            healthSection
+
             // Build 80: a locked game asks for its
             // passcode first; a correct passcode opens the
             // game for this session only (the game stays
@@ -423,10 +436,247 @@ struct GameDetailView: View {
         // Build 80: the lock can change while this page is open
         // (lock set from the library menu, then the page reopens).
         isLocked = GameLockStore.isLocked(game)
+        // Build 93: the stored health report, if the game has
+        // ever been checked (imported on build 93+, or
+        // Re-checked). Nil means "Not checked yet" — the page
+        // never scans on its own; the check runs at import or
+        // on demand.
+        health = GameHealthStore.load(game: game)
     }
 
     private func switchProfile(to name: String) {
         SaveStore.setActiveProfile(name, for: game)
         refresh()
+    }
+
+    // MARK: - Health (build 93)
+
+    /// The Health section: the import health check's result for
+    /// this game, as a status pill plus one row per check.
+    /// Tapping a row expands its detail. It never blocks
+    /// anything and never auto-disables anything — it only
+    /// warns. "Re-check" re-runs the scan on demand (off the
+    /// main thread); a game imported before build 93 has no
+    /// stored report and shows "Not checked yet" with a
+    /// Check now button instead.
+    private var healthSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Health")
+                    .font(.headline)
+                Spacer()
+                Text(healthStatusLabel)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(healthStatusColor, in: Capsule())
+                    .foregroundStyle(.white)
+                Button(health == nil ? "Check now" : "Re-check") { recheckHealth() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(healthChecking)
+            }
+            if healthChecking {
+                Text("Checking…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if let health {
+                healthRow(id: "boot", title: "Start-up", value: bootValue(health), detail: bootDetail(health))
+                healthRow(id: "pictures", title: "Pictures", value: picturesValue(health), detail: picturesDetail(health))
+                healthRow(id: "audio", title: "Audio", value: audioValue(health), detail: audioDetail(health))
+                healthRow(id: "movies", title: "Movies", value: moviesValue(health), detail: moviesDetail(health))
+                healthRow(id: "memory", title: "Memory", value: memoryValue(health), detail: memoryDetail(health))
+                healthRow(id: "plugins", title: "Plugins", value: pluginsValue(health), detail: pluginsDetail(health))
+            } else {
+                Text("Not checked yet — run a check to see whether this game is missing files, has unplayable movies, or may hit the memory limit in long sessions.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var healthStatusLabel: String {
+        guard let health else { return "Not checked" }
+        switch health.status {
+        case .good: return "Good"
+        case .warnings: return "Warnings"
+        case .problems: return "Problems"
+        }
+    }
+
+    /// Semantic status colours for the pill only — the card
+    /// itself keeps the app's dark-grey palette.
+    private var healthStatusColor: Color {
+        guard let health else { return .gray }
+        switch health.status {
+        case .good: return .green
+        case .warnings: return .orange
+        case .problems: return .red
+        }
+    }
+
+    /// One health row: title + short value, tap to expand its
+    /// detail. Counts only, never a wall of filenames.
+    private func healthRow(id: String, title: String, value: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                expandedHealthRow = expandedHealthRow == id ? nil : id
+            } label: {
+                HStack {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text(value)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                    Image(systemName: expandedHealthRow == id ? "chevron.up" : "chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            if expandedHealthRow == id, let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func bootValue(_ h: GameHealthReport) -> String {
+        if !h.indexFound { return "Can't start" }
+        if h.bootMissing.isEmpty { return "Ready to start" }
+        return "\(h.bootMissing.count) missing"
+    }
+
+    private func bootDetail(_ h: GameHealthReport) -> String {
+        if !h.indexFound {
+            return "No index.html found at the root or in a www/ folder — the game can't start."
+        }
+        if h.bootMissing.isEmpty {
+            return "The files the engine needs to show the title are all present."
+        }
+        return "Missing files the game needs to start: \(h.bootMissing.joined(separator: ", "))."
+    }
+
+    private func picturesValue(_ h: GameHealthReport) -> String {
+        if h.missingPictures == 0 { return "All present" }
+        return "\(h.missingPictures) of \(h.referencedPictures) missing"
+    }
+
+    private func picturesDetail(_ h: GameHealthReport) -> String {
+        if h.missingPictures == 0 {
+            return "Every picture the game references is on disk."
+        }
+        var text = "The game references \(h.referencedPictures) pictures and \(h.missingPictures) aren't on disk — those pictures will show blank."
+        if !h.missingPictureSample.isEmpty {
+            text += " E.g. \(h.missingPictureSample.joined(separator: ", "))."
+        }
+        text += " The full list is in the debug log."
+        return text
+    }
+
+    private func audioValue(_ h: GameHealthReport) -> String {
+        var parts: [String] = []
+        if h.missingAudio > 0 {
+            parts.append("\(h.missingAudio) of \(h.referencedAudio) missing")
+        }
+        if h.audioEncryptionMismatch {
+            parts.append("encryption mismatch")
+        }
+        return parts.isEmpty ? "All present" : parts.joined(separator: " · ")
+    }
+
+    private func audioDetail(_ h: GameHealthReport) -> String {
+        var parts: [String] = []
+        if h.missingAudio == 0 {
+            parts.append("Every sound the game references is on disk.")
+        } else {
+            var text = "The game references \(h.referencedAudio) sounds and \(h.missingAudio) aren't on disk — those sounds will be silent."
+            if !h.missingAudioSample.isEmpty {
+                text += " E.g. \(h.missingAudioSample.joined(separator: ", "))."
+            }
+            text += " The full list is in the debug log."
+            parts.append(text)
+        }
+        if h.audioEncryptionMismatch {
+            if h.encryptedAudioCount == 0 {
+                parts.append("System.json says the audio is encrypted, but no encrypted audio is on disk — plain audio flagged encrypted. The game still plays (the engine passes plain audio through), but the flag is wrong.")
+            } else {
+                parts.append("\(h.encryptedAudioCount) encrypted audio file\(h.encryptedAudioCount == 1 ? " is" : "s are") on disk while the flag says the audio isn't encrypted — the engine won't decrypt \(h.encryptedAudioCount == 1 ? "it" : "them"), so \(h.encryptedAudioCount == 1 ? "it" : "they") will fail to play.")
+            }
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func moviesValue(_ h: GameHealthReport) -> String {
+        if h.movies.isEmpty { return "None" }
+        var parts: [String] = []
+        if h.unplayableMovies > 0 { parts.append("\(h.unplayableMovies) unplayable") }
+        if h.unknownMovies > 0 { parts.append("\(h.unknownMovies) unknown codec") }
+        let playable = h.movies.count - h.unplayableMovies - h.unknownMovies
+        if parts.isEmpty { return "\(h.movies.count) playable" }
+        if playable > 0 { parts.append("\(playable) playable") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func moviesDetail(_ h: GameHealthReport) -> String {
+        if h.movies.isEmpty { return "This game has no movies." }
+        return h.movies.map { movie in
+            switch movie.format {
+            case .mp4: return "\(movie.name) — MP4, plays."
+            case .vp8: return "\(movie.name) — VP8, plays."
+            case .vp9: return "\(movie.name) — VP9, won't play (no VP9 decoder)."
+            case .unknown: return "\(movie.name) — unknown codec, may not play."
+            }
+        }.joined(separator: " ")
+    }
+
+    private func memoryValue(_ h: GameHealthReport) -> String {
+        if h.actionSeqFrames == 0 { return "No action frames" }
+        return h.oomRisk ? "\(h.actionSeqFrames) frames — at risk" : "\(h.actionSeqFrames) frames"
+    }
+
+    private func memoryDetail(_ h: GameHealthReport) -> String {
+        var text = "\(h.actionSeqFrames) action-sequence frames, \(h.totalImages) images (\(GameLibrary.formattedSize(h.totalImageBytes))) in total."
+        if h.oomRisk {
+            text += " Very large frame counts can hit the memory limit in long sessions — save often."
+        }
+        return text
+    }
+
+    private func pluginsValue(_ h: GameHealthReport) -> String {
+        if h.pluginsTotal == 0 { return "None" }
+        if h.pluginsFlagged == 0 { return "\(h.pluginsOn) on" }
+        return "\(h.pluginsOn) on, \(h.pluginsFlagged) flagged"
+    }
+
+    private func pluginsDetail(_ h: GameHealthReport) -> String {
+        if h.pluginsTotal == 0 { return "This game has no plugins." }
+        var text = "\(h.pluginsOn) of \(h.pluginsTotal) plugins are on."
+        if h.pluginsFlagged > 0 {
+            text += " The compatibility check flagged \(h.pluginsFlagged) (\(h.pluginsAutoDisabled) turned off by the app). See Plugins for the reasons."
+        }
+        return text
+    }
+
+    /// Re-run the health scan on demand, off the main thread (a
+    /// big game takes a moment), and store the result. The scan
+    /// only reads — it never touches a game file.
+    private func recheckHealth() {
+        guard !healthChecking else { return }
+        healthChecking = true
+        let target = game
+        Task.detached {
+            let report = GameHealthCheck.check(game: target)
+            GameHealthStore.save(report, for: target)
+            await MainActor.run {
+                health = report
+                healthChecking = false
+            }
+        }
     }
 }
