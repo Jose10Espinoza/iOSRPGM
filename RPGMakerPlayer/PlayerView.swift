@@ -275,6 +275,13 @@ final class GamePlayer: ObservableObject {
         DebugLog.clearErrors()
         self.game = game
         self.profile = profile
+        // Build 99: reconcile checker decisions before the page
+        // loads — re-enable a plugin the old checker wrongly
+        // disabled (or a crash victim whose provider is back),
+        // so the game boots with its library intact. Runs before
+        // startServer / webView.load below; bounded to plugins
+        // with checker records.
+        PluginCompatibilityChecker.reconcile(game: game)
         self.keyBindings = KeyBindingsStore.bindings(for: game.folderName)
         // The folder holding index.html (the game root — root
         // index.html, or www/ when that's the layout). Needed
