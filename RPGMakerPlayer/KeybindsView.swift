@@ -29,6 +29,9 @@ final class KeybindsModel: ObservableObject {
     @Published var listeningFor: String?
     @Published var addingCustomKey = false
     @Published var controllerConnected = false
+    /// Result of the last "Detect game keys" run, shown under the
+    /// button (build 85). Nil until the user runs it.
+    @Published var detectionMessage: String?
 
     /// The live manager when editing mid-game, or a temporary one
     /// the model owns when editing from Settings (no player open).
@@ -124,6 +127,35 @@ final class KeybindsModel: ObservableObject {
         if let index = bindings.customKeys.firstIndex(where: { $0.keyCode == code }) {
             bindings.customKeys[index].showOnPad = show
             save()
+        }
+    }
+
+    /// Re-run the build-85 key detector for this game (for when
+    /// plugins changed after import) and add any newly found keys
+    /// without duplicating the ones already there. Runs on a
+    /// background task — a game with hundreds of plugins takes a
+    /// moment to scan — and reports the result in
+    /// `detectionMessage`.
+    func detectGameKeys() {
+        detectionMessage = "Detecting game keys…"
+        let game = self.game
+        Task.detached {
+            let report = KeybindDetector.detectAndApply(game: game)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                // The detector saved to the store; reload so the
+                // new keys (marked with their plugin) show here.
+                self.bindings = KeyBindingsStore.bindings(for: game.folderName)
+                if !report.added.isEmpty {
+                    let keys = report.added.map { KeyBindings.keyLabel(for: $0.keyCode) }.joined(separator: ", ")
+                    self.detectionMessage = "Found \(report.added.count) game key\(report.added.count == 1 ? "" : "s"): \(keys)."
+                } else if !report.detected.isEmpty {
+                    self.detectionMessage = "No new keys — the game's keys are already on the pad."
+                } else {
+                    self.detectionMessage = "No extra keys found in this game's plugins."
+                }
+                self.onChanged()
+            }
         }
     }
 
@@ -240,7 +272,7 @@ struct KeybindsView: View {
     private var customKeysSection: some View {
         Section {
             ForEach(model.bindings.customKeys) { custom in
-                customKeyRow(BindableAction.customKey(custom.keyCode), showOnPad: custom.showOnPad)
+                customKeyRow(BindableAction.customKey(custom.keyCode), showOnPad: custom.showOnPad, sourcePlugin: custom.sourcePlugin)
             }
             .onDelete { indexSet in
                 for index in indexSet {
@@ -252,11 +284,34 @@ struct KeybindsView: View {
             } label: {
                 Label("Add a custom key", systemImage: "plus")
             }
+            Button {
+                model.detectGameKeys()
+            } label: {
+                Label("Detect game keys", systemImage: "magnifyingglass")
+            }
+            if let message = model.detectionMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             Text("Custom keys")
         } footer: {
-            Text("Custom keys send a letter key to the game — what each does depends on the game. In SAO, A is auto-dialogue, W skips dialogue, P toggles the UI, and T opens the phone. Turn “Pad” on to show a button for the key on the on-screen gamepad. Swipe a key to delete it.")
+            Text(customKeysFooter)
         }
+    }
+
+    /// The footer for the Custom keys section. When the game has
+    /// auto-detected keys it says so in one line — and states the
+    /// honest limits in the UI, not just the log: a key used in
+    /// only one scene still gets a button, and keys hidden inside
+    /// obfuscated plugin code can't be found (add those by hand).
+    private var customKeysFooter: String {
+        var text = "Custom keys send a letter key to the game — what each does depends on the game. In SAO, A is auto-dialogue, W skips dialogue, P toggles the UI, and T opens the phone. Turn “Pad” on to show a button for the key on the on-screen gamepad. Swipe a key to delete it."
+        if model.bindings.customKeys.contains(where: { $0.sourcePlugin != nil }) {
+            text += "\n\nKeys found in this game's plugins — edit or remove them here. A key used in only one scene still gets a button, and keys hidden in obfuscated plugin code can't be found — add those by hand."
+        }
+        return text
     }
 
     // MARK: - Reset
@@ -288,12 +343,16 @@ struct KeybindsView: View {
         }
     }
 
-    private func customKeyRow(_ action: BindableAction, showOnPad: Bool) -> some View {
+    private func customKeyRow(_ action: BindableAction, showOnPad: Bool, sourcePlugin: String?) -> some View {
         HStack {
             Button {
                 model.startListening(for: action)
             } label: {
-                actionLabel(action)
+                actionLabel(
+                    action,
+                    subtitle: sourcePlugin.map { "Auto-detected from \($0)" },
+                    autoBadge: sourcePlugin != nil
+                )
             }
             .buttonStyle(.plain)
             Toggle("Pad", isOn: Binding(
@@ -308,13 +367,23 @@ struct KeybindsView: View {
         }
     }
 
-    private func actionLabel(_ action: BindableAction) -> some View {
+    private func actionLabel(_ action: BindableAction, subtitle: String? = nil, autoBadge: Bool = false) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(action.title)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                Text(action.subtitle)
+                HStack(spacing: 6) {
+                    Text(action.title)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                    if autoBadge {
+                        Text("Auto")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.2), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                Text(subtitle ?? action.subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

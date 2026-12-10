@@ -704,8 +704,9 @@ enum PluginCompatibilityChecker {
 
     /// Resolve a plugin entry's file: js/plugins/<name>.js, with a
     /// case-insensitive fallback for games whose files differ in
-    /// case from the plugins.js entry.
-    private static func pluginSource(for name: String, game: GameInfo) -> String? {
+    /// case from the plugins.js entry. Also used by the build-85
+    /// keybind detector (same resolution, one path).
+    static func pluginSource(for name: String, game: GameInfo) -> String? {
         let pluginsDir = game.rootURL.appendingPathComponent("js/plugins")
         let base = name.hasSuffix(".js") ? String(name.dropLast(3)) : name
         let direct = pluginsDir.appendingPathComponent("\(base).js")

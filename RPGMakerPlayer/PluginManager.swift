@@ -24,6 +24,11 @@ struct PluginEntry: Identifiable {
     /// Position of this entry's object in the $plugins array — used
     /// to find the same entry again when writing.
     let index: Int
+    /// The entry's "parameters" object as string values (build 85:
+    /// the keybind detector reads key parameters from here). [:]
+    /// when the entry has no parameters or they can't be read —
+    /// the name/status parsing above never depends on this.
+    let parameters: [String: String] = [:]
 }
 
 enum PluginLoadResult {
@@ -183,7 +188,8 @@ enum PluginManager {
                 name: name,
                 description: stringField("description", in: obj) ?? "",
                 status: boolField("status", in: obj) ?? true,
-                index: index
+                index: index,
+                parameters: parametersField(in: obj)
             ))
         }
         return entries
@@ -258,6 +264,66 @@ enum PluginManager {
               let valueRange = Range(match.range(at: 1), in: object)
         else { return nil }
         return jsonUnescape(String(object[valueRange]))
+    }
+
+    /// The entry's "parameters" object as string values (build 85).
+    /// Only the parameters object itself is JSON-parsed — the rest
+    /// of the entry is never touched — so a game whose entry text
+    /// isn't valid JSON still yields its name/status, and the
+    /// keybind detector just sees no parameters for that plugin.
+    /// Values that aren't strings (a hand-edited number) come back
+    /// as their plain text; nested objects are skipped — plugin
+    /// parameters are strings in plugins.js, struct values included
+    /// (they arrive JSON-encoded inside the string).
+    private static func parametersField(in object: String) -> [String: String] {
+        // The value after "parameters": must be an object — a
+        // missing or non-object value means no parameters, not a
+        // scan into the next entry's braces.
+        guard let keyRange = object.range(of: "\"parameters\""),
+              let colon = object[keyRange.upperBound...].firstIndex(of: ":") else {
+            return [:]
+        }
+        var open = object.index(after: colon)
+        while open < object.endIndex,
+              object[open] == " " || object[open] == "\t" || object[open] == "\n" || object[open] == "\r" {
+            open = object.index(after: open)
+        }
+        guard open < object.endIndex, object[open] == "{" else { return [:] }
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var i = open
+        var close: String.Index?
+        while i < object.endIndex {
+            let ch = object[i]
+            if inString {
+                if escaped { escaped = false }
+                else if ch == "\\" { escaped = true }
+                else if ch == "\"" { inString = false }
+            } else if ch == "\"" {
+                inString = true
+            } else if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0 { close = i; break }
+            }
+            i = object.index(after: i)
+        }
+        guard let end = close,
+              let data = String(object[open...end]).data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        var out: [String: String] = [:]
+        for (key, value) in json {
+            if let string = value as? String {
+                out[key] = string
+            } else if let number = value as? NSNumber {
+                out[key] = number.stringValue
+            }
+        }
+        return out
     }
 
     private static func boolField(_ key: String, in object: String) -> Bool? {

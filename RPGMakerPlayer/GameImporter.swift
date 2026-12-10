@@ -32,6 +32,11 @@ enum GameImporter {
         let folderName: String
         let compatibility: PluginCompatReport
         let bootCheck: GameBootCheck.Result
+        /// The build-85 keybind detection (keys the game's plugins
+        /// bind, put on the gamepad). Empty for an update — the
+        /// detector runs at import only; the keybind editor's
+        /// "Detect game keys" button re-runs it after an update.
+        let keybinds: KeybindDetectionReport = .empty
 
         /// The import summary shown in the library alert, if
         /// anything is worth telling Jose: the plugin report,
@@ -46,6 +51,10 @@ enum GameImporter {
                     + bootCheck.missing.joined(separator: ", ")
                     + ". It may still load, but expect a black screen, missing sounds, or missing title art."
                 )
+            }
+            if !keybinds.added.isEmpty {
+                let keys = keybinds.added.map { KeyBindings.keyLabel(for: $0.keyCode) }.joined(separator: ", ")
+                parts.append("Game keys found in this game's plugins and added to the gamepad: \(keys).")
             }
             return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
         }
@@ -106,7 +115,8 @@ enum GameImporter {
                 engine: GameLibrary.engine(for: sourceURL)
             )
             let compatibility = await checkCompatibility(game: game, progress: progress)
-            return ImportResult(folderName: sourceURL.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck)
+            let keybinds = detectKeybinds(game: game, progress: progress)
+            return ImportResult(folderName: sourceURL.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
         }
         guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
             throw ImportError.noIndexInFolder
@@ -128,7 +138,8 @@ enum GameImporter {
             engine: GameLibrary.engine(for: destination)
         )
         let compatibility = await checkCompatibility(game: game, progress: progress)
-        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck)
+        let keybinds = detectKeybinds(game: game, progress: progress)
+        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
     }
 
     /// Import `archiveURL` — the picked file itself, read in place
@@ -222,7 +233,8 @@ enum GameImporter {
             engine: GameLibrary.engine(for: destination)
         )
         let compatibility = await checkCompatibility(game: game, progress: progress)
-        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck)
+        let keybinds = detectKeybinds(game: game, progress: progress)
+        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
     }
 
     // MARK: - Game update (build 78)
@@ -437,6 +449,22 @@ enum GameImporter {
     ) async -> PluginCompatReport {
         progress?("Checking plugin compatibility…", "", 0, 0, "")
         return PluginCompatibilityChecker.scanAndApply(game: game)
+    }
+
+    // MARK: - Keybind detection (build 85)
+
+    /// Detect the keys this game's plugins bind and put them on
+    /// the gamepad as custom keys (showOnPad = true, marked with
+    /// the plugin they came from), so the first time the user
+    /// turns on the pad the game's keys are already there. Runs
+    /// AFTER the compatibility scan, so a plugin the scan just
+    /// turned off is never scanned for keys. Never fails the
+    /// import: the detector itself never throws.
+    private static func detectKeybinds(
+        game: GameInfo, progress: MediaConverter.ImportProgress?
+    ) -> KeybindDetectionReport {
+        progress?("Detecting game keys…", "", 0, 0, "")
+        return KeybindDetector.detectAndApply(game: game)
     }
 
     // MARK: - Audio conversion

@@ -63,6 +63,7 @@
 		AAA6D749F643480CB650D462 /* SaveBackupManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */; };
 		004881872244475EA753AF4E /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E0CC610E8441F5850B6D45 /* SettingsView.swift */; };
 		1C18D8018FD14AE9AFA7784B /* SettingsCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 123A35DC441844FD90291EAB /* SettingsCard.swift */; };
+		D224AA0A353D83B28AAA8432 /* KeybindDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C91061F97B03E2D4A77D98 /* KeybindDetector.swift */; };
 		888BFBAEC6D8455C997FECF4 /* GameCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCDB145364DB4A6E8BD86F35 /* GameCover.swift */; };
 		DA01513D793D9E95323E6B3A /* SaveStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9DA1AFDA7C0B15FBB14404A /* SaveStore.swift */; };
 		54711F3DE624ADDDEBB54B9A /* LZString.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B18375545C82AFD69492171 /* LZString.swift */; };
@@ -252,6 +253,7 @@
 		5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveBackupManager.swift; sourceTree = "<group>"; };
 		B8E0CC610E8441F5850B6D45 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		123A35DC441844FD90291EAB /* SettingsCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsCard.swift; sourceTree = "<group>"; };
+		C0C91061F97B03E2D4A77D98 /* KeybindDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeybindDetector.swift; sourceTree = "<group>"; };
 		CCDB145364DB4A6E8BD86F35 /* GameCover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameCover.swift; sourceTree = "<group>"; };
 		F9DA1AFDA7C0B15FBB14404A /* SaveStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveStore.swift; sourceTree = "<group>"; };
 		8B18375545C82AFD69492171 /* LZString.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LZString.swift; sourceTree = "<group>"; };
@@ -511,6 +513,7 @@
 			5D94FB5C2D9944A1AB424F7C /* SaveBackupManager.swift */,
 			B8E0CC610E8441F5850B6D45 /* SettingsView.swift */,
 			123A35DC441844FD90291EAB /* SettingsCard.swift */,
+			C0C91061F97B03E2D4A77D98 /* KeybindDetector.swift */,
 			CCDB145364DB4A6E8BD86F35 /* GameCover.swift */,
 			F9DA1AFDA7C0B15FBB14404A /* SaveStore.swift */,
 			8B18375545C82AFD69492171 /* LZString.swift */,
@@ -1040,6 +1043,7 @@
 			AAA6D749F643480CB650D462 /* SaveBackupManager.swift in Sources */,
 			004881872244475EA753AF4E /* SettingsView.swift in Sources */,
 			1C18D8018FD14AE9AFA7784B /* SettingsCard.swift in Sources */,
+			D224AA0A353D83B28AAA8432 /* KeybindDetector.swift in Sources */,
 			888BFBAEC6D8455C997FECF4 /* GameCover.swift in Sources */,
 			DA01513D793D9E95323E6B3A /* SaveStore.swift in Sources */,
 			54711F3DE624ADDDEBB54B9A /* LZString.swift in Sources */,

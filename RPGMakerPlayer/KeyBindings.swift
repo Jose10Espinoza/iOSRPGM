@@ -102,8 +102,34 @@ struct CustomKey: Codable, Equatable, Identifiable {
     var keyCode: Int
     /// Show a button for this key on the on-screen pad.
     var showOnPad: Bool
+    /// The plugin this key was auto-detected from (build 85); nil
+    /// means added by hand (or one of the four defaults). The
+    /// editor shows an "Auto" badge for these.
+    var sourcePlugin: String?
 
     var id: Int { keyCode }
+
+    init(keyCode: Int, showOnPad: Bool, sourcePlugin: String? = nil) {
+        self.keyCode = keyCode
+        self.showOnPad = showOnPad
+        self.sourcePlugin = sourcePlugin
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case keyCode, showOnPad, sourcePlugin
+    }
+
+    /// Custom decode: `sourcePlugin` is new in build 85, and
+    /// bindings saved by older builds don't have it — a missing
+    /// key must decode as nil, not fail the whole KeyBindings
+    /// blob (a failed decode would throw the user's saved
+    /// bindings away and reset them to defaults).
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        keyCode = try container.decode(Int.self, forKey: .keyCode)
+        showOnPad = try container.decode(Bool.self, forKey: .showOnPad)
+        sourcePlugin = try container.decodeIfPresent(String.self, forKey: .sourcePlugin)
+    }
 }
 
 /// The per-game keybinds: for every action, which keyboard key
@@ -264,6 +290,16 @@ struct KeyBindings: Codable, Equatable {
         keyboardKeys["key_\(code)"] = code
     }
 
+    /// Add a key the build-85 detector found in the game's plugins,
+    /// marked with the plugin it came from. A key already present
+    /// is never added twice and never re-marked — a hand-added key
+    /// stays hand-added.
+    mutating func addAutoDetectedKey(_ code: Int, plugin: String) {
+        guard !customKeys.contains(where: { $0.keyCode == code }) else { return }
+        customKeys.append(CustomKey(keyCode: code, showOnPad: true, sourcePlugin: plugin))
+        keyboardKeys["key_\(code)"] = code
+    }
+
     mutating func removeCustomKey(_ code: Int) {
         customKeys.removeAll { $0.keyCode == code }
         keyboardKeys.removeValue(forKey: "key_\(code)")
@@ -327,7 +363,7 @@ enum KeyBindingsStore {
         for (id, button) in defaults.controllerButtons where merged.controllerButtons[id] == nil {
             merged.controllerButtons[id] = button
         }
-        for custom in defaults.customKeys where !merged.customKeys.contains(custom) {
+        for custom in defaults.customKeys where !merged.customKeys.contains(where: { $0.keyCode == custom.keyCode }) {
             merged.customKeys.append(custom)
         }
         return merged
