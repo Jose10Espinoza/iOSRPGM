@@ -36,7 +36,10 @@ enum GameImporter {
         /// bind, put on the gamepad). Empty for an update — the
         /// detector runs at import only; the keybind editor's
         /// "Detect game keys" button re-runs it after an update.
-        let keybinds: KeybindDetectionReport = .empty
+        /// (No default here: the memberwise initializer does not
+        /// accept a defaulted property passed explicitly, so every
+        /// construction site passes it.)
+        let keybinds: KeybindDetectionReport
 
         /// The import summary shown in the library alert, if
         /// anything is worth telling Jose: the plugin report,
@@ -315,7 +318,7 @@ enum GameImporter {
         )
         let compatibility = await checkCompatibility(game: updatedGame, progress: progress)
         DebugLog.log("update game=\"\(game.folderName)\" ok — saves, favorite, custom cover and plugin records kept")
-        return ImportResult(folderName: game.folderName, compatibility: compatibility, bootCheck: bootCheck)
+        return ImportResult(folderName: game.folderName, compatibility: compatibility, bootCheck: bootCheck, keybinds: .empty)
     }
 
     /// Extract an archive into a fresh staging directory and

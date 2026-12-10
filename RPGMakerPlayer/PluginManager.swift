@@ -28,7 +28,9 @@ struct PluginEntry: Identifiable {
     /// the keybind detector reads key parameters from here). [:]
     /// when the entry has no parameters or they can't be read —
     /// the name/status parsing above never depends on this.
-    let parameters: [String: String] = [:]
+    /// (No default here: the memberwise initializer does not
+    /// accept a defaulted property passed explicitly.)
+    let parameters: [String: String]
 }
 
 enum PluginLoadResult {
