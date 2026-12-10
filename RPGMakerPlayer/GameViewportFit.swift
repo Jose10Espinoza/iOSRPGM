@@ -45,8 +45,8 @@ import Foundation
 /// edges (which have no safe-area inset in landscape) render
 /// full-bleed. That is exactly the observed pattern: layout
 /// full-height, painted content ~21 CSS px short, bottom only.
-/// RPGPlayer is native (no web view, no viewport meta), which is
-/// why its photo is full-height.
+/// A native player has no web view and no viewport meta, which is
+/// why that photo is full-height.
 ///
 /// The fix (this file + the server hook in LocalGameServer):
 /// the local server adds `viewport-fit=cover` to the viewport

@@ -2,7 +2,7 @@ import Foundation
 
 /// Title-screen save check (build 39).
 ///
-/// Jose's 2026-12-07 ~23:19 PST report: the RPGPlayer import
+/// Jose's 2026-12-07 ~23:19 PST report: the save import
 /// "lets me import them but doesn't actually let me click
 /// continue in game" — the title screen's Continue is visibly
 /// dimmed (video workspace/user/media_library/video/8a/8a435172b5dbf752fa136895d7e7f12bed3d85a0d0b40d84b3e16e897fe7b978.mp4,

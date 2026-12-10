@@ -1,6 +1,6 @@
 # Builds an unsigned .ipa of RPGMakerPlayer on GitHub's macOS runners,
-# so you don't need a Mac. Sideload the resulting .ipa with SideStore
-# (or Sideloadly) using a free Apple ID.
+# so you don't need a Mac. Sideload the resulting .ipa with a
+# sideloading tool using a free Apple ID.
 #
 # Quota note: this workflow runs ONLY when you start it by hand
 # (Actions tab -> Build unsigned IPA -> Run workflow). There is no
@@ -61,9 +61,9 @@ jobs:
         # entitlements file into the .app so the IPA carries the
         # request (build 69: Increased Memory Limit). Fail hard if
         # it is missing: an IPA without it must not ship silently.
-        # The entitlement only takes effect when SideStore re-signs
+        # The entitlement only takes effect when the sideloading tool re-signs
         # at install AND the capability is enabled on the App ID
-        # (GetMoreRam, then reinstall).
+        # (an entitlement tool, then reinstall).
         run: |
           ENTITLEMENTS=$(find . -maxdepth 4 -name "RPGMakerPlayer.entitlements" | head -1)
           APP="build/Build/Products/Release-iphoneos/RPGMakerPlayer.app"

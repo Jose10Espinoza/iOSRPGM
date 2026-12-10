@@ -1,12 +1,16 @@
 import Foundation
 
+/// MIT licensed — Copyright (c) 2013 pieroxy. A Swift transliteration
+/// of pieroxy/lz-string 1.5.0 (https://github.com/pieroxy/lz-string);
+/// see ATTRIBUTIONS.md at the repo root for the full MIT license text.
+///
 /// LZString.compressToBase64 — the compression RPG Maker MV/MZ
 /// localStorage values use (the engine's StorageManager writes
 /// `LZString.compressToBase64(json)` and reads it back with
 /// `decompressFromBase64`).
 ///
 /// Why this exists: an imported save file is not always already in
-/// that form. RPGPlayer's backups store the raw localStorage value
+/// that form. Backups from other apps store the raw localStorage value
 /// (already LZString), but some exports store plain JSON instead —
 /// and a plain-JSON value in localStorage is unreadable to the
 /// engine (its decompress returns null and the save silently fails
@@ -173,7 +177,7 @@ enum LZString {
     }
 
     /// Decompress a UTF16 LZString value (`compressToUTF16` form).
-    /// RPGPlayer's backups may store saves in this form instead of
+    /// Backups from other apps may store saves in this form instead of
     /// base64 — the engine's `decompressFromBase64` returns null
     /// for them, so the import/sync converts them to base64
     /// (see SaveStore.normalizedSaveValue). Same `_decompress`

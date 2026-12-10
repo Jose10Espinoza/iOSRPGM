@@ -8,16 +8,16 @@
 	     stops and memory grows; this raises the ceiling so a session
 	     lasts longer. It takes effect only when the app is SIGNED with
 	     this entitlement AND the capability is enabled on the App ID
-	     (Jose does that with GetMoreRam, then reinstalls) — this build
+	     (Jose does that with an entitlement tool, then reinstalls) — this build
 	     is UNSIGNED, so the file below is only a request, not a grant.
 	     See build 69 in GOAL.md. -->
 	<key>com.apple.developer.kernel.increased-memory-limit</key>
 	<true/>
 	<!-- Deliberately NOT included: com.apple.developer.kernel
-	     .extended-virtual-addressing. MeloNX's own docs say it is a
+	     .extended-virtual-addressing. The docs for that capability say it is a
 	     PAID entitlement, so it is likely unavailable on Jose's free
 	     Apple ID, and including a capability the provisioning profile
-	     cannot grant risks breaking SideStore's re-sign/install.
+	     cannot grant risks breaking a sideloading tool's re-sign/install.
 	     Increased Memory Limit alone is the lever that raises the
 	     physical (jetsam) ceiling, which is what this crash is about. -->
 </dict>

@@ -12,7 +12,7 @@ import SwiftUI
 /// entry points at an action by its BindableAction id ("ok",
 /// "cancel", "menu", "shift", "pageUp", "pageDown", "key_84", …)
 /// and has its own UUID, so several buttons may send the same
-/// action — exactly like RPGPlayer, where you can add two buttons
+/// action — you can add two buttons
 /// mapped to the same key.
 ///
 /// Positions are fractions of the player view (0...1), so a layout
@@ -110,8 +110,8 @@ struct PadLayout: Codable, Equatable {
         buttons.filter { $0.actionId == actionId }
     }
 
-    /// The label a pad button shows: the key it sends, in the
-    /// RPGPlayer style — "Enter", "Escape", "Shift", "S" — not
+    /// The label a pad button shows: the key it sends, by key
+    /// name — "Enter", "Escape", "Shift", "S" — not
     /// the action name ("OK"). The D-pad shows chevrons, not a
     /// label, so it has no label here.
     static func padLabel(for action: BindableAction) -> String {

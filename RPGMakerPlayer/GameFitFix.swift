@@ -31,7 +31,7 @@ import Foundation
 ///              dominates the screen.
 ///
 /// WHY the landscape band is short (letterbox math, PROVEN
-/// from the game's own js/rmmz_core.js, read off the F95Zone
+/// from the game's own js/rmmz_core.js, read off the game
 /// archive on the VM):
 ///
 ///   MZ's Graphics._stretchHeight on mobile returns
@@ -61,14 +61,14 @@ import Foundation
 /// as on PC - it stops dominating a small band because
 /// there is no small band any more.
 ///
-/// The RPGPlayer reference frame Jose sent
+/// The reference frame Jose sent
 /// (workspace/user/files/C34FFA21-5F32-43F3-B835-AB939A30E9DE-
 /// photo-04D12634-B556-4ABD-A8B5-91C325A54471.jpg, the MZ game
-/// in RPGPlayer, landscape, 1280x720, measured on the VM)
+/// in landscape, 1280x720, measured on the VM)
 /// proves the target: the game band is 972x607 - FULL
 /// height (rows 0..606), side bars 174 px each, band
 /// aspect 972/607 = 1.601 = exactly the game aspect
-/// 1200/750. RPGPlayer FITS (it does not resize the game
+/// 1200/750. The game FITS (it does not resize
 /// to the device aspect). The target is therefore the true
 /// fit: full height, bars only on the sides.
 ///
@@ -79,7 +79,7 @@ import Foundation
 ///    the full document.documentElement.clientHeight
 ///    (rate 1.0). Landscape goes 649x406 -> 721x451 (full
 ///    height, side bars 129 px each) - exactly matching
-///    RPGPlayer. Safe: it does not change boxWidth/
+///    the reference frame. Safe: it does not change boxWidth/
 ///    boxHeight, does not touch saves (it does NOT override
 ///    Utils.isLocal, which would change the save backend
 ///    path), does not affect MV (no _stretchHeight there),
@@ -112,7 +112,7 @@ import Foundation
 ///      confirmed regression against the current title.
 ///    - The 500-wide portrait clips in a 345-wide portrait
 ///      box (only 49% of it visible).
-///    - RPGPlayer fits rather than resizes (measured above),
+///    - The game fits rather than resizes (measured above),
 ///      so Fit + the stretch fix IS the reference behaviour.
 ///    - A box resize mid-game would leave the tilemap and
 ///      the current scene's windows at the old box size

@@ -50,7 +50,7 @@ struct LibraryView: View {
     @State private var importSummary: String?
     @State private var importSummaryGame: GameInfo?
 
-    /// Deep purple-black, the RPGPlayer-style dark theme. In light
+    /// Deep purple-black, the dark theme. In light
     /// mode (dark mode off in Settings) the system background is
     /// used instead.
     private var themeBackground: Color {

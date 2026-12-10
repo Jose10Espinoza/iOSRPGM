@@ -27,10 +27,10 @@ import Foundation
 ///   splash waits for. (The build 35 _onTouchEnd guard never
 ///   fired on MZ: Graphics._onTouchEnd does not exist in MZ
 ///   1.7.0. The guard for it is in GameVideoPlayback.swift.)
-/// - RPGPlayer "skipping past" is therefore not a video skip:
-///   its native QuickJS runtime runs the same frame timer and
-///   the splash advances there. In the webview the splash does
-///   not advance, and the old logs cannot say whether the main
+/// - "Skipping past" is therefore not a video skip: a native
+///   runtime runs the same frame timer and the splash advances
+///   there. In the webview the splash does not advance, and the
+///   old logs cannot say whether the main
 ///   loop stopped ticking, the scene never started (the
 ///   Scene_Base.isReady gate is ImageManager && EffectManager
 ///   && FontManager), the scene update is gated off

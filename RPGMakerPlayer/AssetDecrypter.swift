@@ -1,7 +1,7 @@
 import Foundation
 
-/// Decrypts RPG Maker MV/MZ encrypted assets at import time, the way
-/// RPGPlayer does — so the web view loads plain files and the engine
+/// Decrypts RPG Maker MV/MZ encrypted assets at import time, so the
+/// web view loads plain files and the engine
 /// never has to decrypt anything at runtime.
 ///
 /// The format (verified, not guessed):

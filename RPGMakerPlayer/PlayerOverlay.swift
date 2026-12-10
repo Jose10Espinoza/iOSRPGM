@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// The in-game floating ball menu (RPGPlayer-style): the ONLY UI
+/// The in-game floating ball menu: the ONLY UI
 /// over the game besides the game itself. A small circular button
 /// (the app's mark) sits in a corner, draggable to any screen edge;
 /// tapping it opens a horizontal pill of icon-only actions. The old
@@ -92,10 +92,9 @@ struct FloatingBallMenu: View {
 
     /// A horizontal pill of circular icon buttons — no text names —
     /// opening from the ball to the open side (right when the ball
-    /// is on the left edge, and vice versa), like RPGPlayer's ball
-    /// menu. The pill is vertically centred on the ball and clamped
+    /// is on the left edge, and vice versa). The pill is vertically centred on the ball and clamped
     /// inside the screen so it never runs off an edge when the ball
-    /// is dragged low or near a side. The buttons follow RPGPlayer's
+    /// is dragged low or near a side. The buttons use this
     /// icon language and order: red X to close, keyboard, purple
     /// gamepad, brown terminal for the Trainer, gear, reload arrow;
     /// the iOSRPGM-only actions (Keybinds, Edit Controls, View

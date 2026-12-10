@@ -6,7 +6,7 @@ locally in a `WKWebView` — no server, no account, no analytics, nothing
 leaves your device.
 
 **v1 scope: MV/MZ only.** RPG Maker XP / VX / VX Ace are Ruby games, not
-web games, and need a different engine (mkxp-z). That is a later phase,
+web games, and need a different (native) engine. That is a later phase,
 only if you need it — see "What it doesn't play" below.
 
 ## What you need
@@ -14,7 +14,7 @@ only if you need it — see "What it doesn't play" below.
 - An **iPhone** running **iOS 17 or newer**.
 - A **Mac** with Xcode 16+ — or no Mac at all: use the GitHub Actions
   build below, which is how this project is meant to be built.
-- A free **Apple ID** for sideloading (SideStore / Sideloadly).
+- A free **Apple ID** for sideloading (with a sideloading tool).
   Free Apple IDs expire after 7 days and need re-signing, same as any
   sideloaded app.
 
@@ -79,7 +79,7 @@ folder in Files just removes that game from the library.
 
 Some MV/MZ games ship with encrypted assets (`.rpgmvp` / `.rpgmvo` /
 `.rpgmvm` in MV, `.png_` / `.ogg_` / `.m4a_` in MZ). iOSRPGM
-decrypts those at import time, the way RPGPlayer does, so the web
+decrypts those at import time, so the web
 view loads plain `.png` / `.ogg` / `.m4a` files.
 
 How it works: each encrypted file has a 16-byte header starting
@@ -218,7 +218,7 @@ with date and size, newest first. From there you can Backup
 (the profile's saves as a zip, in Files → Saves → `<game>` →
 `backups`), Import (a `.json` / `.rpgsave` save file, a bare-named
 save like `file5` / `global` / `drill_global`, or a `.zip` of saves
-from Files — including RPGPlayer's `autobackup.zip` and its dated
+from Files — including an `autobackup.zip` and its dated
 `…saves.zip` full backups, whose entries sit in subfolders; bare
 names are mapped to the localStorage keys the game actually uses,
 and plain-JSON values are LZString-compressed so the engine can
@@ -302,8 +302,7 @@ unproven until someone hears it. If audio is still silent, the
 debug log will have an `ogg …` line saying whether the shim
 installed, decoded, or failed.
 
-Build 16 adds import-time conversion on top of that (like
-RPGPlayer does): when a game is imported, every `.ogg` under
+Build 16 adds import-time conversion on top of that: when a game is imported, every `.ogg` under
 `audio/` is decoded and encoded to AAC (`.m4a`) next to the
 original, so the game plays audio natively. The local server
 serves a converted `.m4a` in place of a `.ogg` request (the engine
@@ -500,7 +499,7 @@ files, so nothing is lost.
 ## No Mac? Build it free on GitHub
 
 Xcode only runs on macOS, so this project builds on GitHub's Mac
-runners and you install the result with SideStore/Sideloadly.
+runners and you install the result by sideloading it.
 
 The workflow (`.github/workflows/build-ipa.yml`) runs **only when
 you start it by hand** — there is no automatic trigger, so commits
@@ -513,11 +512,11 @@ the app actually changed.
 2. In the repo, go to the **Actions** tab → **Build unsigned IPA** →
    **Run workflow**. Wait for it to finish (~10–15 min).
 3. Download the `RPGMakerPlayer-unsigned-ipa` artifact and unzip it.
-4. **Sideload with SideStore** (or Sideloadly from a PC): drag the
+4. **Sideload** (with a sideloading tool, or from a PC): drag the
    `.ipa` onto it, sign with a free Apple ID, then on the iPhone:
    **Settings → General → VPN & Device Management** → trust your
    Apple ID.
-5. **Re-sign every 7 days** with a free Apple ID (SideStore can
+5. **Re-sign every 7 days** with a free Apple ID (a sideloading tool can
    automate this over Wi-Fi).
 
 ## Build & install (on a Mac)
@@ -722,7 +721,7 @@ the app actually changed.
 
 ## What it doesn't play (known limits)
 
-- **XP / VX / VX Ace:** not web games. Needs mkxp-z — a later
+- **XP / VX / VX Ace:** not web games. Needs a native engine — a later
   phase, not this app.
 - **RAR / 7z archives:** ZIP only in v1. If a game only comes as
   RAR/7z, extract it on a PC first and re-zip it, or wait for a

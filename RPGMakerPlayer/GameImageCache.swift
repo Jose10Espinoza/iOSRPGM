@@ -281,7 +281,7 @@ import Foundation
 /// plan. Two headline corrections: (a) Increased Memory
 /// Limit almost certainly does NOT help the web content
 /// process (WebKit bug 274637 closed WONTFIX; the web
-/// process has its own ~2GB ceiling) — GetMoreRam is
+/// process has its own ~2GB ceiling) — enabling it is
 /// deprioritised for the WebKit route, and this build adds
 /// nothing entitlement-related; (b) the "freeze" may be
 /// eviction never being asked — post-burst loads bypassing

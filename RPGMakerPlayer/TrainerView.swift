@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The Trainer's panel ("Trainer" in the UI — RPGPlayer calls it
-/// "Cheat Console"). Tabs: Gold, Battle, Special, Items, Vars.
+/// The Trainer's panel ("Trainer" in the UI). Tabs: Gold, Battle, Special, Items, Vars.
 /// Everything here runs JavaScript against the game's own globals
 /// ($gameParty, $gamePlayer, $gameMap, $gameVariables, $dataItems…)
 /// in the player's WKWebView — MV and MZ share these APIs, so one

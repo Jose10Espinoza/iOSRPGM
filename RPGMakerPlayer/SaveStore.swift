@@ -1,7 +1,7 @@
 import Foundation
 import WebKit
 
-/// Saves as real files, RPGPlayer-style.
+/// Saves as real files.
 ///
 /// The problem this replaces: RPG Maker MV/MZ save into the web
 /// view's localStorage, scoped to the one localhost origin
@@ -39,8 +39,8 @@ import WebKit
 /// What counts as a save key: every localStorage key EXCEPT the
 /// options keys (`RPGMV_config` / `MZ_config`, which stay shared)
 /// and anything starting with `__iosrpgm`. Plugin keys
-/// (`drill_global`, `GlobalData`, …) are saves too — RPGPlayer
-/// lists them, and losing them would corrupt a game's state.
+/// (`drill_global`, `GlobalData`, …) are saves too — they are
+/// listed alongside the slots, and losing them would corrupt a game's state.
 enum SaveStore {
     static let defaultProfile = "Profile 1"
 
@@ -852,7 +852,7 @@ enum SaveStore {
     /// Formats accepted:
     ///   - One file: .json, .rpgsave, or a bare save name with no
     ///     extension (file1, global, drill_global, …).
-    ///   - A .zip of save files, entries at any depth — RPGPlayer's
+    ///   - A .zip of save files, entries at any depth — an
     ///     autobackup.zip keeps its saves under a folder
     ///     (primary/…), and its dated …saves.zip full backups hold
     ///     a whole Saves folder tree. The old code only placed
@@ -862,7 +862,7 @@ enum SaveStore {
     ///     actually in the zip. When zero files match, the zip's
     ///     full entry list (name + size) is logged and the UI
     ///     message says how many entries the zip had.
-    ///   - Bare names (RPGPlayer convention) are mapped to the
+    ///   - Bare names (the bare-name convention) are mapped to the
     ///     localStorage key this game actually uses (see
     ///     keyForImportedName): fileN → the engine's file key,
     ///     global/GlobalData → the matching global keys — kept
@@ -997,7 +997,7 @@ enum SaveStore {
         let total = saveFiles(for: game, profile: profile).count
         if imported == 0 {
             // Log the zip's full entry list so the next failure
-            // isn't a dead end — build 25: RPGPlayer's
+            // isn't a dead end — build 25: an
             // autobackup.zip failed with "No save files were
             // found" and nothing in the log said what was actually
             // in it. Capped at 50 entries in the log line.
@@ -1009,7 +1009,7 @@ enum SaveStore {
             }
             DebugLog.log("saves: import finished — 0 imported, \(skipped.count) skipped, profile \"\(profile)\" still has \(total) file(s)")
             throw NSError(domain: "RPGMakerPlayer", code: 6,
-                          userInfo: [NSLocalizedDescriptionKey: "No save files were found in that import (the file had \(entries.count) entr\(entries.count == 1 ? "y" : "ies")). RPGPlayer backups are a zip of bare-named saves (file1, global, …) — the debug log lists everything that was in it."])
+                          userInfo: [NSLocalizedDescriptionKey: "No save files were found in that import (the file had \(entries.count) entr\(entries.count == 1 ? "y" : "ies")). Backups are a zip of bare-named saves (file1, global, …) — the debug log lists everything that was in it."])
         }
         DebugLog.log("saves: imported \(imported) save file(s) into profile \"\(profile)\" for \"\(game.folderName)\" — profile now has \(total) file(s)\(skipped.isEmpty ? "" : "; skipped \(skipped.count): \(skipped.joined(separator: ", "))")")
         // Name the remap outcome: how many above-20 slots got a
@@ -1056,8 +1056,8 @@ enum SaveStore {
     /// compressed — the engine cannot read it raw, its
     /// decompress returns null. A value that decompresses from
     /// base64 to JSON is already right and is stored untouched.
-    /// A value that decompresses from UTF16 to JSON (RPGPlayer's
-    /// other export form) is re-compressed to base64. Anything
+    /// A value that decompresses from UTF16 to JSON (another
+    /// export form) is re-compressed to base64. Anything
     /// else is stored untouched and flagged — the sync read-back
     /// will name it, so it is never silently lost.
     static func normalizedSaveValue(_ rawValue: String) -> (value: String, form: String) {
@@ -1260,7 +1260,7 @@ enum SaveStore {
     /// Order matters:
     ///   1. A key the game's profiles already have (or one
     ///      placed earlier in this import), matched by its bare
-    ///      form — e.g. RPGPlayer's "file5" matches the
+    ///      form — e.g. "file5" matches the
     ///      profile's "RPG File5", "GlobalData" matches "RPG
     ///      GlobalData", "global" matches "RPG Global".
     ///   1b. A name that already is a key, normalized to the
@@ -1271,7 +1271,7 @@ enum SaveStore {
     ///   2. Our own old underscore export format ("RPGMV_file1",
     ///      "MZ_global") — repaired to the engine's real key
     ///      shape, so our own old backups still import.
-    ///   3. Bare RPGPlayer names, from the engine default:
+    ///   3. Bare names, from the engine default:
     ///      fileN → "RPG FileN" (both engines); global → the
     ///      engine's global key; GlobalData → "RPG GlobalData".
     ///   4. Anything else key-shaped ("MZ_…", "RPG …") → as-is.
@@ -1299,7 +1299,7 @@ enum SaveStore {
         if let mapped = fileKey(base: base, prefix: "MZ_file", takenKeys: takenKeys) { return mapped }
         if lower == "rpgmv_global" { return (engineGlobalKey(game: game), nil) }
         if lower == "mz_global" { return ("RPG GlobalData", nil) }
-        // 3. Bare RPGPlayer names, from the engine default.
+        // 3. Bare names, from the engine default.
         if let mapped = fileKey(base: base, prefix: "file", takenKeys: takenKeys) { return mapped }
         if lower == "global" {
             return (engineGlobalKey(game: game), nil)

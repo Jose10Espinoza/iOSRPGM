@@ -176,7 +176,7 @@ final class GamePlayer: ObservableObject {
     /// deduped and may be stale, so these live in memory).
     private var lastScene: String?
     private var lastBootStates: [String] = []
-    /// Build 71 — crash marker (RPGPlayer §13): the previous
+    /// Build 71 — crash marker: the previous
     /// session's marker, when it survived — "game=... started=..."
     /// — meaning the previous session did NOT exit cleanly
     /// (kill or crash). Nil when the previous session exited
@@ -186,7 +186,7 @@ final class GamePlayer: ObservableObject {
     /// been marked yet (once, when the health poll first runs
     /// with uptime >= 30 s).
     private var postBurstBaselineMarked = false
-    /// Build 71 — app-process memory watch (RPGPlayer §13):
+    /// Build 71 — app-process memory watch:
     /// the peak resident footprint and the lowest available
     /// memory seen this session, updated on every sample
     /// (see currentMemorySample). The health poll samples
@@ -196,8 +196,8 @@ final class GamePlayer: ObservableObject {
     private var peakFootprintMB: Double = 0
     private var lowestAvailableMB: Double?
 
-    /// Build 71 — crash marker (RPGPlayer §13,
-    /// `MVRuntimeOpenSession.txt`): an open-session file
+    /// Build 71 — crash marker
+    /// (`iOSRPGMOpenSession.txt`): an open-session file
     /// written when a game session starts and deleted on a
     /// clean exit. If the app is killed (jetsam) or crashes,
     /// the marker survives, and the NEXT session logs
@@ -212,8 +212,8 @@ final class GamePlayer: ObservableObject {
         GameLibrary.documentsDirectory.appendingPathComponent(openSessionFileName)
     }
 
-    /// Build 71 — one app-process memory sample (RPGPlayer
-    /// §13 memory watch): the available memory (headroom
+    /// Build 71 — one app-process memory sample (memory
+    /// watch): the available memory (headroom
     /// before iOS closes the app), the peak resident
     /// footprint, and the lowest available memory seen this
     /// session. Updates the running peak/lowest on every
@@ -662,7 +662,7 @@ final class GamePlayer: ObservableObject {
         // CONTAINER ignores the safe area too (PlayerView.body).
         // The host and under-page backgrounds are black now:
         // any sliver that ever shows is the same black as the
-        // game's own letterbox bars (the RPGPlayer look), never
+        // game's own letterbox bars, never
         // a colour.
         webView.underPageBackgroundColor = .black
         webView.scrollView.backgroundColor = .black
@@ -1776,7 +1776,7 @@ struct PlayerView: View {
         // The host background is black (was cyan, diagnostic
         // only): after the fix the frame is the game full-height
         // with thin BLACK letterbox bars on the sides only — the
-        // RPGPlayer look. Do NOT turn on Fill to kill the side
+        // Full-height look. Do NOT turn on Fill to kill the side
         // bars (separate option with known regressions).
         .ignoresSafeArea()
         .background(Color.black)
@@ -1928,8 +1928,8 @@ struct PlayerView: View {
 
     /// Add a button (ball → Edit Controls → +): a new custom key
     /// — the next unbound letter — as a button at a free spot, and
-    /// open its Edit Button sheet so Jose can map it right away,
-    /// like RPGPlayer. The key is added to the game's custom keys
+    /// open its Edit Button sheet so Jose can map it right away.
+    /// The key is added to the game's custom keys
     /// (shown on the pad), so the list editor sees it too.
     private func addPadButton() {
         var bindings = KeyBindingsStore.bindings(for: game.folderName)

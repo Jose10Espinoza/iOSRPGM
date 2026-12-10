@@ -8,8 +8,7 @@ import UniformTypeIdentifiers
 /// browser-storage blob — so this screen lists what's actually on
 /// disk, and deleting a file here really deletes that save.
 ///
-/// Local Saves only. RPGPlayer also has an iCloud Saves tab; that
-/// is out of scope for this build, so no dead tab is shown.
+/// Local Saves only. An iCloud Saves tab is out of scope for this build, so no dead tab is shown.
 struct ManageSavesView: View {
     let game: GameInfo
 

@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// Every control here is wired to AppSettings and actually applied
 /// — there are no dead toggles. Sections mirror what Jose asked for
-/// from RPGPlayer's settings, cut to what this app can really do:
+/// cut to what this app can really do:
 /// no Face ID lock, no iCloud sync, no translation, no RTP manager.
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
@@ -154,6 +154,7 @@ struct SettingsView: View {
             LabeledContent("Version", value: AppBuildInfo.displayedBuildLabel)
             LabeledContent("Platform", value: "iPhone")
             LabeledContent("Memory available", value: memoryAvailableText)
+            LabeledContent("Open source libraries", value: "ZIPFoundation, libogg, libvorbis, libvpx, libnestegg, BZip2, Zstd, LZMA SDK, ogg-vorbis-decoder, lz-string")
             Button(role: .destructive) {
                 showResetConfirm = true
             } label: {

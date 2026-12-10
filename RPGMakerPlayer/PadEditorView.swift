@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The visual controller editor (build 28): RPGPlayer-style —
+/// The visual controller editor (build 28):
 /// drag buttons around, add/delete them, customize each button's
 /// look and key, all while the game keeps running underneath.
 ///
@@ -490,7 +490,7 @@ struct PadButtonEditorView: View {
 
 // MARK: - Key picker
 
-/// The key picker (RPGPlayer-style): Letters A–Z, Numbers 0–9,
+/// The key picker: Letters A–Z, Numbers 0–9,
 /// and special keys — Enter, Escape, Shift, Space, Tab, Scroll
 /// Up, Scroll Down. Tapping one applies it to the button being
 /// edited and pops back to the Edit Button sheet.

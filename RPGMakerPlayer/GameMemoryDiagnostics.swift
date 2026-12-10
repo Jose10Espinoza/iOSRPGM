@@ -131,7 +131,7 @@ import Foundation
 ///
 /// Build 71: Claude's OOM answers (2026-12-09) add the
 /// counters that distinguish the four freeze causes, and
-/// RPGPlayer §13 adds the memory watch. The heap script
+/// Build 71 adds the memory watch. The heap script
 /// merges the new fields from __iosrpgmPixiStores(): a
 /// unique sequence number per read (healthSeq), the sweep
 /// liveness (sweepTick / sweepAgeMs / sweepDurMs /
@@ -714,8 +714,8 @@ enum GameMemoryDiagnostics {
         String(format: "%.1f", value)
     }
 
-    /// Build 71 — one app-process memory sample (RPGPlayer
-    /// §13 memory watch): the available memory (headroom
+    /// Build 71 — one app-process memory sample (memory
+    /// watch): the available memory (headroom
     /// before iOS closes the app), the peak resident
     /// footprint, and the lowest available memory seen this
     /// session. All MB. Sampled in the health poll (30 s)

@@ -9,7 +9,7 @@ import GameController
 /// to another action moves to the new one — one input, one action.
 ///
 /// Two ways in: the app Settings screen (pick a game first) and
-/// mid-game from the floating ball menu, like RPGPlayer. Editing
+/// mid-game from the floating ball menu. Editing
 /// mid-game never reloads or restarts the game: the editor is a
 /// sheet over the running player, and every change is applied live
 /// (the web view's remap table and the controller manager are

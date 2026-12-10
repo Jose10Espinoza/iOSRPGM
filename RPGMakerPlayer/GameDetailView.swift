@@ -18,8 +18,7 @@ import SwiftUI
 /// stays up underneath the player now; exiting the player returns
 /// here, and X goes back to the library.
 ///
-/// RPGPlayer's detail page also has Gallery / Mods / Report Issue /
-/// Favorite — all out of scope for this build; this page is covers,
+/// Gallery / Mods / Report Issue / Favorite are all out of scope for this build; this page is covers,
 /// saves, and play.
 struct GameDetailView: View {
     let game: GameInfo

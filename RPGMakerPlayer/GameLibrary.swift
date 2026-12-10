@@ -256,7 +256,7 @@ final class GameLibrary: ObservableObject {
 
     /// MZ ships js/rmmz_core.js, MV ships js/rpg_core.js. Checked against
     /// the files (inside www/ when that's the game root), not the folder
-    /// name or the F95 thread.
+    /// name or the download thread.
     /// MV vs MZ, from which core file the game ships. Used by the
     /// library scan — and by the importer (build 27), which needs a
     /// GameInfo for the finished folder before the library refreshes.

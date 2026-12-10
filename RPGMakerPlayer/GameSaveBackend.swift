@@ -403,7 +403,7 @@ enum GameSaveBackend {
       // which carried no globalId — fail that check even though
       // the slots are real and loadable, so Continue stays
       // greyed, the Save list stays dimmed and Load stays
-      // disabled, while RPGPlayer (local mode) skips the check
+      // disabled, while local mode skips the check
       // entirely. Override it with the local-mode rule (a
       // header exists => this game's file), which is exactly
       // what the engine does under NW.js. MV-only by

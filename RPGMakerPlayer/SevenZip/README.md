@@ -9,9 +9,10 @@
   this machine; 25.01 is a real released version and the extractor
   was built and proven against it.
 - Only the C part of the SDK is vendored — the files this folder
-  needs to decode 7z archives. The C++ part (BZip2 lives there)
-  is deliberately not included; BZip2 archives fail with a named
-  error instead.
+  needs to decode 7z archives. BZip2 is NOT from the SDK's C++
+  part: build 42 vendored libbzip2 1.0.8 separately (see
+  `BZip2/`), and Zstandard is vendored the same way
+  (`zstddeclib.c`, from facebook/zstd 1.5.6 — see `ZSTD-LICENSE`).
 
 ## Files
 
@@ -26,8 +27,12 @@
   `RotateDefs.h`, `Delta.c`, `Delta.h`, `Ppmd7.c`, `Ppmd7.h`,
   `Ppmd7Dec.c`, `Ppmd.h`, `Bcj2.c`, `Bcj2.h`.
   (`Bcj2.c`/`Bcj2.h` are present because the SDK's decoder
-  references them; BCJ2 archives are still rejected — the
-  streamer cannot drive that filter.)
+  references them; build 42 added a BCJ2 decoder, so BCJ2
+  archives now extract.)
+- `BZip2/` — libbzip2 1.0.8 (BSD-style license, see
+  `BZip2/LICENSE`), added in build 42.
+- `zstddeclib.c` + `ZSTD-LICENSE` — Zstandard 1.5.6 single-file
+  decoder (BSD license, Meta Platforms), added in build 42.
 
 ## Design
 
@@ -47,12 +52,12 @@ single-solid-block LZMA2 file extracts byte-identical at
 
 ## Supported / unsupported
 
-- Supported: Copy, LZMA, LZMA2, PPMd, with an optional BCJ-x86
-  or Delta filter.
+- Supported: Copy, LZMA, LZMA2, PPMd, BZip2, Zstandard, and BCJ2,
+  with an optional BCJ-x86 or Delta filter.
 - Unsupported, failing fast with a named error before anything
   is written: AES (password-protected archives — there is no
-  password prompt), BZip2, BCJ2, Zstandard, and multi-filter
-  chains the streamer cannot drive.
+  password prompt) and multi-filter chains the streamer cannot
+  drive.
 - Skipped, never followed: directory entries, `__MACOSX/`,
   `.DS_Store`, symlinks (including ones pointing outside the
   game folder). Absolute paths and `..` components are rejected.
