@@ -461,8 +461,19 @@ struct LibraryView: View {
                 .font(.subheadline.weight(selected ? .semibold : .regular))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(selected ? accentGrey : .quaternary, in: Capsule())
                 .foregroundStyle(selected ? .white : .primary)
+                // A ternary can't mix accentGrey (a Color) with
+                // .quaternary (a ShapeStyle) in one
+                // .background(_:in:) call — the compiler rejects
+                // it ("instance member 'quaternary' cannot be
+                // used on type 'Color'"). Branch the fill instead.
+                .background {
+                    if selected {
+                        Capsule().fill(accentGrey)
+                    } else {
+                        Capsule().fill(.quaternary)
+                    }
+                }
         }
         .buttonStyle(.plain)
     }
