@@ -336,7 +336,7 @@ struct GameSettingsSheet: View {
     /// (build 82). The shared style lives in SettingsCard.swift
     /// (build 84): a title, a one-line description of what the
     /// card does, and the controls.
-    private func card<Content: View>(title: String, description: String, @ViewBuilder content: () -> Content) -> some View {
+    private func card<Content: View>(title: String, description: String, @ViewBuilder content: @escaping () -> Content) -> some View {
         SettingsCard(title: title, description: description, content: content)
     }
 

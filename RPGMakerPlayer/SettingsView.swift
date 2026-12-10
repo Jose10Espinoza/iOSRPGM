@@ -102,7 +102,7 @@ struct SettingsView: View {
     /// the card does, and the controls. The shared style lives in
     /// SettingsCard.swift (build 84) — the card, not a plain
     /// grouped list, is what makes this layout iOSRPGM's own.
-    private func card<Content: View>(title: String, description: String, @ViewBuilder content: () -> Content) -> some View {
+    private func card<Content: View>(title: String, description: String, @ViewBuilder content: @escaping () -> Content) -> some View {
         SettingsCard(title: title, description: description, content: content)
     }
 
