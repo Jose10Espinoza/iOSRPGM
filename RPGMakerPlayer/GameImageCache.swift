@@ -322,6 +322,91 @@ import Foundation
 /// live-sprite guard, the hot set, server headers, game
 /// files, plugin order, choice watcher, and build 62 layer
 /// repair are all unchanged.
+///
+/// Build 96: the OOM kill is fixed at the root (research
+/// report hidden_files/oom-root-cause-research-2026-12-10.md,
+/// confidence high). The cause, proven from the build 65 and
+/// build 67 crash logs (both converge to the IDENTICAL state
+/// — 300 items / 300 nominal px / 272 reserved — at ~30 s,
+/// and imagesFreed freezes at 6,530 / 6,541 while serves
+/// continue): the eviction is the only code that frees
+/// decoded image memory, and it only runs when the ImageCache
+/// reads over its cap (300 items / 100M nominal px) — but the
+/// cache's nominal-px total collapses to ~0 once its entries
+/// are cleared 1x1 bitmaps, so evictToCap returns 0 and
+/// maybeEvictSync never fires for the last 4-6 minutes of a
+/// session. Meanwhile the engine's own _truncateCache (10M px
+/// budget) deletes the oldest ready, unreserved cache entries
+/// on every add — a bare `delete items[key]` that never frees
+/// the bitmap's decoded image — and Drill holds
+/// action-sequence frames in its own arrays
+/// (_drill_COAS_stateBitmap / _drill_COAS_actBitmap on the
+/// sprite decorator, plus the preload tank on Game_Temp)
+/// OUTSIDE the cache, so those bitmaps survive cache deletion
+/// and are never garbage-collected. Each frame is 1440x1008,
+/// ~5.8 MB decoded; 1,187 action-sequence serves arrived in
+/// the 4 minutes before the build 67 kill. The process grows
+/// until jetsam kills it at the ~2 GB WebContent ceiling.
+/// This is NOT a latch, dead timer, or exception (ruled out:
+/// the freeze is deterministic, two sessions converge to
+/// identical numbers; the sweep has try/finally since build
+/// 71); NOT the live-sprite walk failing (a null walk would
+/// still delete entries and drain the cache, which does not
+/// drain); NOT the hot set (100 tiny menu icons, 36,864 px,
+/// proven innocent); NOT the server (streams from disk,
+/// retains nothing); NOT fixable with entitlements or JIT.
+/// So build 96 stops gating the freeing on the ImageCache
+/// metric and drives it by the build 71 WeakRef registry
+/// instead: sweep() and maybeEvictSync() check registryStats()
+/// (regPx = total nominal px of ALL registry bitmaps still
+/// holding data, cache or not) and, when regPx exceeds the
+/// same 100M nominal px threshold (now applied to all retained
+/// bitmaps), free the oldest non-live, non-hot bitmaps until
+/// under it — selecting victims from the registry (ordered by
+/// last-load touch, oldest first, tracked in a WeakMap so the
+/// tracking itself never keeps a bitmap alive) rather than
+/// from cache._items. Freeing a bitmap BOTH deletes its cache
+/// entry (if any) AND clears its image (the existing
+/// destroyBitmap / clearImageAndCanvas path): deleting the
+/// entry matters, because a cleared bitmap left in the cache
+/// would be returned blank by a later loadBitmap without
+/// re-fetching; deleting it forces a fresh bitmap and a
+/// re-fetch (one frame of pop-in, then it displays — the same
+/// trade-off the current eviction already makes). The live set
+/// and the hot set remain exempt; Drill's decorator arrays and
+/// the preload tank are deliberately NOT added to the live set
+/// (those frames are held, not displayed — protecting them
+/// would re-create the accumulation). Belt-and-braces: the
+/// engine's _truncateCache is wrapped (prototype) so that
+/// when it deletes an entry it also frees that bitmap's image
+/// (unless live or hot) — the engine's 10M px budget and
+/// _mustBeHeld are unchanged, only free-on-delete is added.
+/// The live set is cached for at most 1 s (liveSetFresh) so
+/// the hook — which runs on every cache add, up to ~270/s in
+/// a burst — never walks the scene per call. Logging: the
+/// stores reader reports regFreed / regEvicted /
+/// truncateFreed (cumulative, per deleter — the cache path's
+/// share is imagesFreedTotal minus those two), and the sweep
+/// and sync log lines report the registry path's freed /
+/// deleted counts plus the pre/post regPx and the hook's
+/// cumulative total, so the log shows which deleter was
+/// active. The fix is proven when a long session shows regPx
+/// bounded (not climbing), imagesFreed still climbing past
+/// 30 s, and no kill past 386 s — not by a single short
+/// session. Rejected (research §7.5): Swift ImageIO
+/// downscaling (delays the kill, does not fix the
+/// accumulation); QuickJS rewrite (massive, loses WebKit JIT,
+/// retention would apply on any engine); lowering the cap
+/// (the metric reads 300 px, far under any cap — the metric
+/// is broken, not the threshold); entitlements / JIT /
+/// GetMoreRam (proven not to help WebContent); extending the
+/// live walk to Drill's arrays (would protect the retained
+/// frames and make it worse); deferring the preload only
+/// (build 71, necessary but not sufficient). The cap
+/// (300/100M), the 5 s sweep, sync eviction (1.5x), Pixi GC
+/// idle handling, the live-sprite guard, the hot set, server
+/// headers, game files, plugin order, choice watcher, and
+/// build 62 layer repair are all unchanged.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -558,6 +643,26 @@ enum GameImageCache {
       var sweepBusy = false;
       var evictCaughtTotal = 0;
       var evictCaughtLast = 'none';
+
+      // Build 96 — per-deleter freeing counters (diagnostic
+      // only, no behaviour change): how many bitmaps the
+      // registry path cleared (regFreedTotal) and how many
+      // cache entries it deleted (regEvictedTotal), and how
+      // many bitmaps the _truncateCache hook cleared
+      // (truncateFreedTotal). imagesFreedTotal (Canvas path)
+      // is the TOTAL across all three deleters — the cache
+      // path's share is imagesFreedTotal minus these two —
+      // so the three numbers together say which deleter was
+      // active. sweepRegFreed / sweepRegEvicted are the
+      // per-eviction (single sweep/sync) counts for the
+      // registry path, reset at the start of
+      // evictRegistryToCap like sweepDestroyed et al. are
+      // reset in evictToCap.
+      var regFreedTotal = 0;
+      var regEvictedTotal = 0;
+      var truncateFreedTotal = 0;
+      var sweepRegFreed = 0;
+      var sweepRegEvicted = 0;
       var healthSeq = 0;
 
       // Count an exception caught in the eviction/clearing
@@ -610,6 +715,9 @@ enum GameImageCache {
           try { if (bm.__iosrpgmReg) return; } catch (e) {}
           try { bm.__iosrpgmReg = 1; } catch (e) {}
           bitmapRegistry.push(new WeakRef(bm));
+          // Build 96: stamp the first-registration touch
+          // (the hooks refresh it on every later return).
+          try { touchRegistryBitmap(bm); } catch (e) {}
           if (bitmapRegistry.length > 20000) pruneRegistry();
         } catch (e) {}
       }
@@ -645,6 +753,47 @@ enum GameImageCache {
           }
         } catch (e) {}
         return { count: count, px: px };
+      }
+
+      // Build 96 — last-load touch per registry bitmap, for
+      // the registry eviction's oldest-first victim order.
+      // A WeakMap keyed by bitmap -> Date.now() of its last
+      // return from a reserve/load hook (or its registration
+      // time when it never passed through a hook again):
+      // WeakMap entries do not keep bitmaps alive, so the
+      // tracking itself can never retain one. registerBitmap
+      // stamps the touch on first registration; the
+      // reserve/load hooks refresh it on every return, so a
+      // bitmap re-loaded (cache hit) ages from its latest
+      // load, like the engine cache's `touch`. A bitmap
+      // whose touch is missing reads 0 (oldest) — the safe
+      // direction, and Array.sort is stable, so ties keep
+      // registry (creation) order. Guarded by WeakMap
+      // support; when unavailable every touch reads 0 and
+      // victims fall back to creation order. Never throws.
+      var registryTouchSupported = (typeof WeakMap !== 'undefined');
+      var registryTouch = registryTouchSupported ? new WeakMap() : null;
+      function touchRegistryBitmap(bm) {
+        try { if (registryTouch && bm && typeof bm === 'object') registryTouch.set(bm, Date.now()); } catch (e) {}
+      }
+      function registryTouchOf(bm) {
+        try {
+          if (registryTouch && bm && typeof bm === 'object') {
+            var t = registryTouch.get(bm);
+            if (typeof t === 'number') return t;
+          }
+        } catch (e) {}
+        return 0;
+      }
+
+      // Short registry stats text for the sweep/sync log
+      // lines (build 96): the "after" reading, paired with
+      // the pre-eviction regPx the caller captured.
+      function registryStatsText() {
+        try {
+          var rs = registryStats();
+          return 'registry count=' + rs.count + ' regPx=' + rs.px;
+        } catch (e) { return 'registry=?'; }
       }
 
       // Build 66 — pin the hot set: stop the first-open
@@ -952,6 +1101,91 @@ enum GameImageCache {
         } catch (e) { walkThrowTotal++; walkLastFail = 'throw'; return null; }
       };
 
+      // Build 96 — cached live set. Walking the scene is
+      // hundreds of node reads; the _truncateCache hook runs
+      // on every cache add (up to ~270/s in a burst), so it
+      // cannot walk per call. The cached set is at most 1 s
+      // old; a bitmap that became live within that window was
+      // just loaded (its touch refreshed), so it is the
+      // newest entry and neither _truncateCache (oldest-first)
+      // nor the registry eviction (oldest-first) will pick
+      // it. The Set itself holds its bitmaps strongly for at
+      // most ~1 s (they are live/displayed anyway, so the
+      // scene holds them regardless). A cached null (no scene
+      // a second ago) is returned as-is — fail closed, the
+      // same as a fresh null. Never throws.
+      var liveSetCache = null;
+      var liveSetCacheAt = 0;
+      var LIVE_SET_CACHE_MS = 1000;
+      function liveSetFresh() {
+        try {
+          var now = Date.now();
+          if (liveSetCacheAt && (now - liveSetCacheAt) < LIVE_SET_CACHE_MS) return liveSetCache;
+          var s = null;
+          try { s = window.__iosrpgmLiveBitmaps(); } catch (e) { s = null; }
+          liveSetCache = s;
+          liveSetCacheAt = now;
+          return s;
+        } catch (e) { return null; }
+      }
+
+      // Build 96 — cache-entry helpers shared by the
+      // registry eviction and the _truncateCache hook. The
+      // engine cache has three shapes: MV _items (a plain
+      // object keyed by URL, values {bitmap, touch, key,
+      // reservationId?}), MZ _items (a Map of the same
+      // values), and the MZ cache itself being a Map (values
+      // are bitmaps, or {bitmap} wrappers — handled both
+      // ways). snapshotCacheEntries returns { key: bitmap }
+      // for every entry; cacheHasKey / cacheDeleteKey test
+      // and delete one key in whichever shape is present.
+      // Never throws; a shape it cannot read yields an
+      // empty snapshot / false.
+      function snapshotCacheEntries(cache) {
+        var out = {};
+        try {
+          var items = cache ? (cache._items || null) : null;
+          if (items) {
+            if (typeof Map !== 'undefined' && items instanceof Map) {
+              items.forEach(function (it, k) {
+                try { var b = (it && it.bitmap) ? it.bitmap : it; if (b && typeof b === 'object') out[k] = b; } catch (e) {}
+              });
+            } else {
+              for (var k in items) {
+                try { var it2 = items[k]; var b2 = (it2 && it2.bitmap) ? it2.bitmap : null; if (b2) out[k] = b2; } catch (e) {}
+              }
+            }
+          } else if (cache && typeof Map !== 'undefined' && cache instanceof Map) {
+            cache.forEach(function (v, k) {
+              try { var b3 = (v && v.bitmap) ? v.bitmap : v; if (b3 && typeof b3 === 'object') out[k] = b3; } catch (e) {}
+            });
+          }
+        } catch (e) {}
+        return out;
+      }
+      function cacheHasKey(cache, key) {
+        try {
+          var items = cache ? (cache._items || null) : null;
+          if (items) {
+            if (typeof Map !== 'undefined' && items instanceof Map) return items.has(key);
+            return key in items;
+          }
+          if (cache && typeof Map !== 'undefined' && cache instanceof Map) return cache.has(key);
+        } catch (e) {}
+        return false;
+      }
+      function cacheDeleteKey(cache, key) {
+        try {
+          var items = cache ? (cache._items || null) : null;
+          if (items) {
+            if (typeof Map !== 'undefined' && items instanceof Map) return !!items.delete(key);
+            return delete items[key];
+          }
+          if (cache && typeof Map !== 'undefined' && cache instanceof Map) return !!cache.delete(key);
+        } catch (e) {}
+        return false;
+      }
+
       // Build 65 — is the Pixi textureGC readable? On the
       // WebGL renderer it is (textureGC.count); on the Canvas
       // renderer there is no textureGC at all, so this is
@@ -1101,23 +1335,57 @@ enum GameImageCache {
           hookLoads++;
           if (hookLoads < HOOK_CHECK_EVERY) return;
           hookLoads = 0;
+          // Build 96: the sync trigger is the REGISTRY, not
+          // the cache — the cache's nominal-px total collapses
+          // to ~0 once its entries are cleared 1x1 bitmaps
+          // (build 65/67 crash logs: 300 items / 300 px at
+          // ~30 s, frozen until the kill), so the old cache
+          // check never fired. regPx counts ALL retained
+          // bitmaps holding data, cache or not, so a burst
+          // still triggers prompt freeing. The cache 1.5x
+          // check stays as a SECONDARY trigger (it bounds
+          // the cache ITEM count, which the registry path
+          // does not); either trigger runs its own path.
+          var rs = registryStats();
+          var regOver = !!(rs && rs.px > MAX_PX * 1.5);
           var nums = cacheNumbers();
-          if (!nums) return;
-          if (nums.items > MAX_ITEMS * 1.5 || nums.pixels > MAX_PX * 1.5) {
-            var ev = evictToCap(im);
-            // Build 68: cumulative evictions (diagnostic).
-            try { evictedTotal += ev; } catch (e) {}
-            // The sync path logs its own line (evictToCap
-            // itself does not log — only sweep() does), so the
-            // next OOM investigation can tell the hook fired
-            // instead of the 5 s sweep.
-            if (ev > 0) {
-              // Build 66: a sync eviction is the burst
-              // signal the warm-up checks (no burst in the
-              // last 5 s).
-              try { lastSyncEvictAt = Date.now(); } catch (e) {}
-              send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText() + ', ' + hotStatsText());
-            }
+          var cacheOver = !!(nums && (nums.items > MAX_ITEMS * 1.5 || nums.pixels > MAX_PX * 1.5));
+          if (!regOver && !cacheOver) return;
+          // Reset the per-eviction counters before either
+          // path runs: evictToCap resets the shared ones
+          // itself, but it may not run (cache under caps),
+          // and the registry path does not touch them — so
+          // without this reset a registry-only sync eviction
+          // would log the previous eviction's numbers.
+          sweepDestroyed = 0; sweepCanvasFreed = 0; sweepImagesFreed = 0;
+          sweepLiveSkipped = 0; sweepLiveCount = 0;
+          sweepRegFreed = 0; sweepRegEvicted = 0;
+          var regBeforePx = rs ? rs.px : 0;
+          var ev = 0, regEv = 0;
+          // Cache path FIRST (like sweep): it bounds the
+          // cache ITEM count and evicts the oldest cache
+          // entries — including any the registry does not
+          // know (a bitmap put in the cache without going
+          // through reserve/load) — while the cache is over
+          // its caps. The registry path then bounds all
+          // retained decoded images. Registry-first would
+          // bring the cache to its caps and the cache path's
+          // own re-check would return 0, leaving an
+          // unregistered cache bitmap in place.
+          if (cacheOver) ev = evictToCap(im);
+          if (regOver) regEv = evictRegistryToCap(im);
+          // Build 68: cumulative evictions (diagnostic).
+          try { evictedTotal += ev + regEv; } catch (e) {}
+          // The sync path logs its own line (evictToCap
+          // itself does not log — only sweep() does), so the
+          // next OOM investigation can tell the hook fired
+          // instead of the 5 s sweep.
+          if (ev > 0 || regEv > 0 || sweepRegFreed > 0) {
+            // Build 66: a sync eviction is the burst
+            // signal the warm-up checks (no burst in the
+            // last 5 s).
+            try { lastSyncEvictAt = Date.now(); } catch (e) {}
+            send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), registry freed ' + sweepRegFreed + ' bitmap(s) / deleted ' + sweepRegEvicted + ' entr(ies) (regPx ' + regBeforePx + ' -> ' + registryStats().px + '), truncateHook freed ' + truncateFreedTotal + ' total, destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText() + ', ' + registryStatsText() + ', ' + hotStatsText());
           }
         } catch (e) { noteEvictCaught('maybeEvictSync', e); }
       }
@@ -1246,6 +1514,17 @@ enum GameImageCache {
             out.regPx = rs.px;
           } catch (e) {}
           try { out.regSupported = registrySupported ? 'yes' : 'no'; } catch (e) {}
+          // Build 96 — per-deleter freeing totals, so the
+          // log shows which deleter was active: bitmaps the
+          // registry path cleared (regFreed), cache entries
+          // it deleted (regEvicted), and bitmaps the
+          // _truncateCache hook cleared (truncateFreed).
+          // imagesFreed is the total across all three
+          // deleters; the cache path's share is imagesFreed
+          // minus regFreed minus truncateFreed.
+          try { out.regFreed = regFreedTotal; } catch (e) {}
+          try { out.regEvicted = regEvictedTotal; } catch (e) {}
+          try { out.truncateFreed = truncateFreedTotal; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -1390,6 +1669,147 @@ enum GameImageCache {
         return evicted;
       }
 
+      // Build 96 — registry-driven eviction: the fix for the
+      // OOM kill. The cache path (evictToCap) only frees when
+      // the ImageCache reads over its caps — but the cache's
+      // nominal-px total collapses to ~0 (300 items / 300 px
+      // at ~30 s in the build 65/67 crash logs) once its
+      // entries are cleared 1x1 bitmaps, so it returns 0 and
+      // nothing is freed for the last 4-6 minutes while Drill
+      // keeps loading new frames. This path drives off the
+      // registry instead: regPx counts EVERY bitmap still
+      // holding decoded data, cache or not. When regPx
+      // exceeds the same 100M nominal px threshold (MAX_PX,
+      // now applied to all retained bitmaps), free the oldest
+      // non-live, non-hot bitmaps until under it. Victims
+      // come from the registry (WeakRefs, oldest first by
+      // last-load touch); a victim IN the cache has its entry
+      // (or entries — a bitmap can sit under more than one
+      // key) deleted first, so a later loadBitmap re-fetches
+      // instead of returning the cleared bitmap blank, and
+      // then its image cleared; a victim NOT in the cache
+      // (Drill-retained) just has its image cleared. The
+      // live set (currently displayed) and the hot set
+      // (reused UI) are exempt — Drill's decorator arrays and
+      // the preload tank are deliberately NOT in the live set
+      // (held, not displayed). On Canvas a null live set
+      // fails closed for CLEARING (entries are still deleted,
+      // exactly like evictToCap); on WebGL the touched guard
+      // inside destroyBitmap is the protection. Returns the
+      // number of cache entries deleted (like evictToCap), so
+      // callers add it to evictedTotal the same way;
+      // sweepRegFreed / sweepRegEvicted are the per-eviction
+      // counts for the log line, and regFreedTotal /
+      // regEvictedTotal the cumulative ones. Never throws.
+      function evictRegistryToCap(im) {
+        var evicted = 0;
+        sweepRegFreed = 0;
+        sweepRegEvicted = 0;
+        try {
+          var rs = registryStats();
+          if (!rs || rs.px <= MAX_PX) return 0;
+          // Branch once per eviction (like evictToCap): on
+          // Canvas the live set is the only guard, on WebGL
+          // the touched guard inside destroyBitmap is.
+          var canvasMode = !isTextureGCReadable();
+          var liveSet = null;
+          if (canvasMode) {
+            try { liveSet = liveSetFresh(); } catch (e) { liveSet = null; }
+            if (liveSet) { try { sweepLiveCount = liveSet.size; } catch (e) { sweepLiveCount = 0; } }
+          }
+          // Bitmap -> cache keys, for the hot check and for
+          // deleting the entry (or entries) on free. Built
+          // once per eviction from a snapshot (the cache is
+          // a few thousand entries at most; the registry
+          // scan below is the same order). A bitmap can sit
+          // under more than one key, so the value is an
+          // array of keys.
+          var cache = im._imageCache || im._cache || null;
+          var bitmapToKeys = null;
+          try {
+            if (typeof Map !== 'undefined') {
+              bitmapToKeys = new Map();
+              var snap = snapshotCacheEntries(cache);
+              for (var sk in snap) {
+                try {
+                  var arr = bitmapToKeys.get(snap[sk]);
+                  if (!arr) { arr = []; bitmapToKeys.set(snap[sk], arr); }
+                  arr.push(sk);
+                } catch (e) {}
+              }
+            }
+          } catch (e) { bitmapToKeys = null; }
+          var list = [];
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (!b) continue;
+            var holding = false;
+            try { if (b._image && b._image.src) holding = true; } catch (e) {}
+            try { if (b.__canvas && typeof b.__canvas.width === 'number' && b.__canvas.width > 1) holding = true; } catch (e) {}
+            if (!holding) continue;
+            // Live bitmaps are exempt (Canvas only — on
+            // WebGL the touched guard in destroyBitmap is
+            // the protection, and liveSet stays null there).
+            // A null live set does NOT skip the victim: the
+            // entry is still deleted below (like
+            // evictToCap), but destroyBitmap will refuse to
+            // clear the image, and a later eviction with a
+            // valid live set clears it.
+            if (canvasMode && liveSet && liveSet.has(b)) continue;
+            var keys = null;
+            if (bitmapToKeys) { try { keys = bitmapToKeys.get(b) || null; } catch (e) { keys = null; } }
+            var hot = false;
+            if (keys) {
+              for (var hi = 0; hi < keys.length; hi++) { if (hotSet[keys[hi]]) { hot = true; break; } }
+            }
+            if (hot) continue;
+            var px = 0;
+            try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
+            var touch = 0;
+            try { touch = registryTouchOf(b); } catch (e) { touch = 0; }
+            list.push({ bm: b, keys: keys, px: px, touch: touch });
+          }
+          list.sort(function (a, b) { return a.touch - b.touch; });
+          var p = rs.px;
+          for (var j = 0; j < list.length && p > MAX_PX; j++) {
+            var victim = list[j];
+            if (victim.keys && cache) {
+              for (var k = 0; k < victim.keys.length; k++) {
+                try {
+                  if (cacheDeleteKey(cache, victim.keys[k])) {
+                    evicted++;
+                    sweepRegEvicted++;
+                    try { regEvictedTotal++; } catch (e) {}
+                  }
+                } catch (e) {}
+              }
+            }
+            var dr = null;
+            try { dr = destroyBitmap(victim.bm, liveSet, canvasMode); } catch (e) { dr = null; }
+            if (dr) {
+              sweepRegFreed++;
+              try { regFreedTotal++; } catch (e) {}
+              // Mirror evictToCap: the per-eviction counters
+              // (sweepDestroyed / sweepCanvasFreed /
+              // sweepImagesFreed) are the TOTAL freed by this
+              // eviction, both paths — the log line's "freed
+              // N image(s)" must count the registry path's
+              // frees too, or it reads 0 while the registry
+              // freed dozens. The registry breakout
+              // (sweepRegFreed) still says which deleter did
+              // it.
+              if (dr === 'texture') sweepDestroyed++;
+              else if (dr === 'canvas') sweepCanvasFreed++;
+              else if (dr === 'image') sweepImagesFreed++;
+              p -= victim.px;
+            }
+          }
+          return evicted;
+        } catch (e) { noteEvictCaught('evictRegistryToCap', e); }
+        return evicted;
+      }
+
       // Build 71 — sweep liveness (Claude Q1): the tick
       // increments on EVERY sweep, the start/end timestamps
       // bracket it, and the busy flag is set with
@@ -1409,6 +1829,10 @@ enum GameImageCache {
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
           if (!im || typeof im.releaseReservation !== 'function') return;
           try { pruneRegistry(); } catch (e) {}
+          // Build 96: retry the _truncateCache hook install
+          // if it did not take at boot (ImageCache was not
+          // defined yet) — a one-line flag check once it is.
+          try { tryInstallTruncateHook(); } catch (e) {}
           var now = Date.now();
           var staleMs = 60000;
           var released = [];
@@ -1439,17 +1863,31 @@ enum GameImageCache {
           // until the next load. _truncateCache is the engine's
           // own LRU eviction — reserved and not-ready bitmaps
           // are held, everything else over the limit goes.
+          // (Build 96: this call now goes through the
+          // _truncateCache hook, so the entries it deletes
+          // have their images freed immediately instead of
+          // waiting for the registry sweep below.)
           if (released.length) {
             try {
               var cache = im._imageCache || im._cache || null;
               if (cache && typeof cache._truncateCache === 'function') cache._truncateCache();
             } catch (e) {}
           }
+          // Build 96: the cache path first (it bounds the
+          // cache ITEM count), then the registry path (it
+          // bounds all retained decoded images — the fix).
+          // The registry path runs even when the cache path
+          // returns 0 (the frozen state: cache under caps,
+          // registry over threshold). regBeforePx is the
+          // pre-eviction registry total, for the log line.
+          var regBefore = registryStats();
+          var regBeforePx = regBefore ? regBefore.px : 0;
           var evicted = evictToCap(im);
+          var regEvicted = evictRegistryToCap(im);
           // Build 68: cumulative evictions (diagnostic).
-          try { evictedTotal += evicted; } catch (e) {}
-          if (evicted > 0) {
-            send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText() + ', ' + hotStatsText());
+          try { evictedTotal += evicted + regEvicted; } catch (e) {}
+          if (evicted > 0 || regEvicted > 0 || sweepRegFreed > 0) {
+            send('memory', 'cache sweep: cap enforced — evicted ' + evicted + ' entries (oldest first), registry freed ' + sweepRegFreed + ' bitmap(s) / deleted ' + sweepRegEvicted + ' entr(ies) (regPx ' + regBeforePx + ' -> ' + registryStats().px + '), truncateHook freed ' + truncateFreedTotal + ' total, released ' + released.length + ' stale reservation(s), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText() + ', ' + registryStatsText() + ', ' + hotStatsText());
           } else if (released.length) {
             send('memory', 'cache sweep: released ' + released.length + ' stale reservation(s), ' + cacheStatsText());
           }
@@ -1541,6 +1979,78 @@ enum GameImageCache {
         } catch (e) {}
       }
 
+      // Build 96 — wrap the engine's _truncateCache so the
+      // engine cannot drop a cache entry without freeing its
+      // image (belt-and-braces for the registry sweep, which
+      // catches such bitmaps within 5 s anyway; the hook
+      // prevents the accumulation BETWEEN sweeps during a
+      // burst). The wrapper snapshots the entry keys (bitmap
+      // per key) before the original runs, runs it, and for
+      // every key it deleted clears that bitmap's image via
+      // the same destroyBitmap / clearImageAndCanvas path —
+      // unless the bitmap is live or its key is hot. It does
+      // NOT change the engine's 10M px budget or
+      // _mustBeHeld: the original decides what to delete,
+      // the hook only frees what it deleted. The live set is
+      // the cached one (liveSetFresh, at most 1 s old) — the
+      // hook runs on every cache add (up to ~270/s in a
+      // burst) and cannot walk the scene per call; a bitmap
+      // that became live within that window was just loaded
+      // (touch refreshed), so it is the newest entry and
+      // _truncateCache (oldest-first) will not delete it.
+      // Installed once (flag); the sweep retries the install
+      // if ImageCache was not defined at boot. Never throws;
+      // a failed install leaves the engine exactly as it was
+      // (the registry sweep still frees the bitmaps).
+      var truncateHookInstalled = false;
+      function tryInstallTruncateHook() {
+        try {
+          if (truncateHookInstalled) return;
+          var IC = (typeof window.ImageCache !== 'undefined') ? window.ImageCache : null;
+          if (!IC || !IC.prototype || typeof IC.prototype._truncateCache !== 'function') return;
+          // Idempotent on the prototype itself: if this script is
+          // injected twice into the same JS context (no page
+          // reload), the second injection must NOT wrap the
+          // already-wrapped method — a nested wrapper would walk
+          // a stale scene and free bitmaps the outer wrapper's
+          // live set protects. The script-scoped flag above only
+          // guards one injection; the marker on the method
+          // guards across injections.
+          if (IC.prototype._truncateCache.__iosrpgmTruncateHook) { truncateHookInstalled = true; return; }
+          truncateHookInstalled = true;
+          var origTruncate = IC.prototype._truncateCache;
+          var wrappedTruncate = function () {
+            var before = null;
+            try { before = snapshotCacheEntries(this); } catch (e) { before = null; }
+            var r = origTruncate.apply(this, arguments);
+            if (!before) return r;
+            try {
+              var canvasMode = !isTextureGCReadable();
+              var liveSet = null;
+              if (canvasMode) { try { liveSet = liveSetFresh(); } catch (e) { liveSet = null; } }
+              for (var key in before) {
+                try {
+                  if (cacheHasKey(this, key)) continue;
+                  if (hotSet[key]) continue;
+                  var bm = before[key];
+                  if (!bm) continue;
+                  if (canvasMode) {
+                    if (!liveSet) continue;
+                    if (liveSet.has(bm)) continue;
+                  }
+                  var dr = null;
+                  try { dr = destroyBitmap(bm, liveSet, canvasMode); } catch (e) { dr = null; }
+                  if (dr) { try { truncateFreedTotal++; } catch (e) {} }
+                } catch (e) { continue; }
+              }
+            } catch (e) { noteEvictCaught('truncateHook', e); }
+            return r;
+          };
+          try { wrappedTruncate.__iosrpgmTruncateHook = true; } catch (e) {}
+          IC.prototype._truncateCache = wrappedTruncate;
+        } catch (e) {}
+      }
+
       var bootTimer = setInterval(function () {
         sweepTries++;
         try {
@@ -1580,6 +2090,9 @@ enum GameImageCache {
             // Build 71: register the bitmap (WeakRef — the
             // registry's ground truth for the bypass case).
             try { registerBitmap(rr); } catch (e) {}
+            // Build 96: refresh the registry last-load touch
+            // (the registry eviction frees oldest first).
+            try { touchRegistryBitmap(rr); } catch (e) {}
             // Build 66: count the load toward the hot set.
             try { noteHotLoad(im, folder, filename, hue, rr); } catch (e) {}
             try { maybeEvictSync(im); } catch (e) {}
@@ -1590,6 +2103,9 @@ enum GameImageCache {
             var rl = origLoad.apply(this, arguments);
             // Build 71: register the bitmap (WeakRef).
             try { registerBitmap(rl); } catch (e) {}
+            // Build 96: refresh the registry last-load touch
+            // (the registry eviction frees oldest first).
+            try { touchRegistryBitmap(rl); } catch (e) {}
             // Build 66: count the load toward the hot set.
             try { noteHotLoad(im, folder, filename, hue, rl); } catch (e) {}
             try { maybeEvictSync(im); } catch (e) {}
@@ -1604,6 +2120,11 @@ enum GameImageCache {
           if (!bitmapWrapInstalled && !bitmapWrapTimer) {
             try { bitmapWrapTimer = setInterval(tryInstallBitmapWrap, 100); } catch (e) {}
           }
+          // Build 96 — wrap the engine's _truncateCache so
+          // a cache entry it deletes has its image freed
+          // (free-on-delete). The sweep retries the install
+          // if ImageCache was not defined yet.
+          try { tryInstallTruncateHook(); } catch (e) {}
           window.__iosrpgmInstallBitmapWrap = tryInstallBitmapWrap;
           // Harness hook: register one bitmap in the WeakRef
           // registry (the reserve/load hooks and the Bitmap
