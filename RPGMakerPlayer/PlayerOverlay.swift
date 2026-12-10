@@ -37,7 +37,26 @@ struct FloatingBallMenu: View {
                 if menuOpen {
                     sideMenu(geometry: geo)
                 }
-                ball(geometry: geo)
+                // Build 82: the ball is hidden while the menu pill
+                // is open — before, ball and pill showed at the
+                // same time (two gamepad icons: the ball plus the
+                // Gamepad button inside the pill). The pill's red
+                // X closes the menu, so the ball is not needed as
+                // a close target; tapping the ball when the menu is
+                // closed still opens it, as before.
+                if !menuOpen {
+                    ball(geometry: geo)
+                }
+            }
+            // Build 82: rotation re-clamps the ball inside the new
+            // screen bounds. The ball's offset is in points from
+            // the old orientation — a ball snapped to the right
+            // edge in landscape would sit off-screen in portrait
+            // (portrait is narrower than the landscape x), and
+            // the menu would have no way to open.
+            .onChange(of: geo.size) { _, size in
+                offset.width = min(max(offset.width, 12), max(12, size.width - ballSize - 12))
+                offset.height = min(max(offset.height, 60), max(60, size.height - ballSize - 60))
             }
         }
     }
@@ -54,7 +73,6 @@ struct FloatingBallMenu: View {
                 .foregroundStyle(.white)
         }
         .frame(width: ballSize, height: ballSize)
-        .opacity(menuOpen ? 0.85 : 1)
         .offset(x: offset.width + dragOffset.width, y: offset.height + dragOffset.height)
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -108,10 +126,23 @@ struct FloatingBallMenu: View {
         // are Files-only now), plus the controller indicator when
         // a controller is connected.
         let count = controllerName == nil ? 9 : 10
-        let pillWidth = CGFloat(count) * buttonSize
+        // Build 82: the pill scales down to fit a narrow screen.
+        // At full size it is 528pt wide — wider than the phone in
+        // portrait (440pt) — so after a rotation it would run off
+        // the right edge with buttons cut off. The scale keeps it
+        // one horizontal pill with upright icons that fits: the
+        // buttons shrink, the row never wraps or turns vertical.
+        let rawPillWidth = CGFloat(count) * buttonSize
             + CGFloat(count - 1) * buttonSpacing
             + pillPadding * 2
-        let pillHeight = buttonSize + pillPadding * 2
+        let scale = max(0.5, min(1, (geo.size.width - 16) / rawPillWidth))
+        let button = buttonSize * scale
+        let spacing = buttonSpacing * scale
+        let pad = pillPadding * scale
+        let pillWidth = CGFloat(count) * button
+            + CGFloat(count - 1) * spacing
+            + pad * 2
+        let pillHeight = button + pad * 2
         let onLeft = (offset.width + ballSize / 2) < geo.size.width / 2
         var menuX = onLeft
             ? offset.width + ballSize + 10
@@ -121,41 +152,41 @@ struct FloatingBallMenu: View {
             max(offset.height + ballSize / 2 - pillHeight / 2, 8),
             max(8, geo.size.height - pillHeight - 8)
         )
-        return HStack(spacing: buttonSpacing) {
-            menuButton("Close menu", systemImage: "xmark", tint: Color(red: 0.55, green: 0.16, blue: 0.18)) {
+        return HStack(spacing: spacing) {
+            menuButton("Close menu", systemImage: "xmark", size: button, tint: Color(red: 0.55, green: 0.16, blue: 0.18)) {
                 // Closes the menu only — menuOpen is already set
                 // false by menuButton before the action runs.
             }
-            menuButton("Keyboard", systemImage: keyboardOn ? "keyboard.fill" : "keyboard", tint: .gray) {
+            menuButton("Keyboard", systemImage: keyboardOn ? "keyboard.fill" : "keyboard", size: button, tint: .gray) {
                 keyboardOn.toggle()
             }
-            menuButton("Gamepad", systemImage: showPad ? "gamecontroller.fill" : "gamecontroller", tint: Color(red: 0.227, green: 0.227, blue: 0.235)) {
+            menuButton("Gamepad", systemImage: showPad ? "gamecontroller.fill" : "gamecontroller", size: button, tint: Color(red: 0.227, green: 0.227, blue: 0.235)) {
                 showPad.toggle()
             }
-            menuButton("Trainer", systemImage: "terminal", tint: Color(red: 0.5, green: 0.35, blue: 0.15)) {
+            menuButton("Trainer", systemImage: "terminal", size: button, tint: Color(red: 0.5, green: 0.35, blue: 0.15)) {
                 onTrainer()
             }
-            menuButton("Keybinds", systemImage: "key.fill", tint: .gray) {
+            menuButton("Keybinds", systemImage: "key.fill", size: button, tint: .gray) {
                 onKeybinds()
             }
-            menuButton("Edit Controls", systemImage: "move", tint: .gray) {
+            menuButton("Edit Controls", systemImage: "move", size: button, tint: .gray) {
                 onEditControls()
             }
-            menuButton("Settings", systemImage: "gear", tint: .gray) {
+            menuButton("Settings", systemImage: "gear", size: button, tint: .gray) {
                 onSettings()
             }
-            menuButton("Reload", systemImage: "arrow.clockwise", tint: .gray) {
+            menuButton("Reload", systemImage: "arrow.clockwise", size: button, tint: .gray) {
                 onReload()
             }
-            menuButton("Exit", systemImage: "door.left.hand.open", tint: .gray) {
+            menuButton("Exit", systemImage: "door.left.hand.open", size: button, tint: .gray) {
                 onExit()
             }
             if controllerName != nil {
-                controllerIndicator
+                controllerIndicator(size: button)
             }
         }
-        .padding(.horizontal, pillPadding)
-        .padding(.vertical, pillPadding)
+        .padding(.horizontal, pad)
+        .padding(.vertical, pad)
         .background(.ultraThinMaterial, in: Capsule())
         .frame(width: pillWidth, height: pillHeight)
         .offset(x: menuX, y: menuY)
@@ -164,7 +195,7 @@ struct FloatingBallMenu: View {
     /// One circular icon button in the pill. `label` is the
     /// accessibility label only — no visible text. Tapping closes
     /// the menu, then runs the action.
-    private func menuButton(_ label: String, systemImage: String, tint: Color, action: @escaping () -> Void) -> some View {
+    private func menuButton(_ label: String, systemImage: String, size: CGFloat, tint: Color, action: @escaping () -> Void) -> some View {
         Button {
             menuOpen = false
             action()
@@ -172,7 +203,7 @@ struct FloatingBallMenu: View {
             Image(systemName: systemImage)
                 .font(.body)
                 .foregroundStyle(.white)
-                .frame(width: buttonSize, height: buttonSize)
+                .frame(width: size, height: size)
                 .background(tint, in: Circle())
         }
         .buttonStyle(.plain)
@@ -182,12 +213,12 @@ struct FloatingBallMenu: View {
     /// Connected-controller indicator at the end of the pill: a
     /// gamepad icon with a green dot. Not a button — it shows the
     /// controller's name through VoiceOver only.
-    private var controllerIndicator: some View {
+    private func controllerIndicator(size: CGFloat) -> some View {
         ZStack(alignment: .bottomTrailing) {
             Image(systemName: "gamecontroller.fill")
                 .font(.body)
                 .foregroundStyle(.white)
-                .frame(width: buttonSize, height: buttonSize)
+                .frame(width: size, height: size)
                 .background(Color(white: 0.32), in: Circle())
             Circle()
                 .fill(.green)

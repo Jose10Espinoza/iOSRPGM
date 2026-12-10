@@ -181,7 +181,7 @@ struct PluginCompatReport {
             parts.append("\(review.count) to review: \(names)")
         }
         if parts.isEmpty { return "All plugins look compatible with iOS." }
-        return "Plugin check: " + parts.joined(separator: ". ") + ". See Plugins & Settings for the reasons."
+        return "Plugin check: " + parts.joined(separator: ". ") + ". See Plugins for the reasons."
     }
 }
 

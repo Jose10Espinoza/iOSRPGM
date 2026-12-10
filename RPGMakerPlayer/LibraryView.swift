@@ -20,7 +20,7 @@ extension UTType {
 /// list, from Settings), library search, a "Continue Playing" row
 /// with accumulated play time, a prominent Add Game button, and a
 /// ⋯ menu (Settings, Storage Manager, Backup All Game Saves). The
-/// long-press "Plugins & Settings" per-game menu still works.
+/// long-press per-game menu still works.
 ///
 /// Build 75: no large title (the games start right under the top
 /// bar); search is the first row at the top; Add Game is pinned
@@ -60,10 +60,14 @@ struct LibraryView: View {
     /// swipe / Storage Manager.
     @State private var gamePendingFullDelete: GameInfo?
     /// The game whose Media Browser is open, and which tab it
-    /// starts on (Gallery starts on Videos, Screenshots starts
-    /// on Pictures).
+    /// starts on (Gallery starts on Videos).
     @State private var mediaBrowserTarget: MediaBrowserTarget?
-    @State private var optionsGame: GameInfo?
+    /// The game whose Plugins sheet is open (long-press menu,
+    /// build 82) and the game whose Game Settings sheet is open
+    /// (long-press menu, build 82) — the old combined
+    /// "Plugins & Settings" sheet is split in two.
+    @State private var pluginsGame: GameInfo?
+    @State private var settingsGame: GameInfo?
     @State private var searchText = ""
     /// Build 81: the selected collection chip (nil = All). A
     /// selected collection that no longer exists is treated as
@@ -181,9 +185,6 @@ struct LibraryView: View {
             UpdateGameView(game: game) { url, _ in
                 updatePicked(url, for: game)
             }
-        }
-        .sheet(item: $optionsGame) { game in
-            GameOptionsSheet(game: game)
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(settings: settings, games: library.games)
@@ -321,7 +322,7 @@ struct LibraryView: View {
             )
         ) {
             Button("Open Plugins") {
-                if let game = importSummaryGame { optionsGame = game }
+                if let game = importSummaryGame { pluginsGame = game }
                 importSummary = nil
             }
             Button("OK", role: .cancel) { importSummary = nil }
@@ -342,6 +343,16 @@ struct LibraryView: View {
         }
         .sheet(isPresented: $showHelp) {
             HelpSupportView()
+        }
+        // Build 82: the Plugins and Game Settings sheets live
+        // here too — the split of the old combined sheet adds a
+        // second sheet, and `body` is already at the type-checker's
+        // limit.
+        .sheet(item: $pluginsGame) { game in
+            PluginsSheet(game: game)
+        }
+        .sheet(item: $settingsGame) { game in
+            GameSettingsSheet(game: game)
         }
     }
 
@@ -581,18 +592,24 @@ struct LibraryView: View {
     }
 
     /// Build 77: the long-press menu on a library game card —
-    /// Game Settings, Favorite, Gallery, Screenshots, Manage
-    /// Saves, Update Game (build 78), Lock Game (build 80),
+    /// Game Settings, Plugins (build 82), Favorite, Gallery,
+    /// Manage Saves, Update Game (build 78), Lock Game (build 80),
     /// Delete Game. No dead items: View Logs is deliberately
     /// absent (logs are Files-only per build 75); Ask Siri is a
-    /// system item, not an app feature. Shared by the grid card
-    /// and the list row.
+    /// system item, not an app feature; Screenshots is gone
+    /// (build 82 — it only opened the Gallery on Pictures).
+    /// Shared by the grid card and the list row.
     @ViewBuilder
     private func gameContextMenu(_ game: GameInfo) -> some View {
         Button {
-            optionsGame = game
+            settingsGame = game
         } label: {
             Label("Game Settings", systemImage: "slider.horizontal.3")
+        }
+        Button {
+            pluginsGame = game
+        } label: {
+            Label("Plugins", systemImage: "puzzlepiece")
         }
         Button {
             settings.toggleFavorite(game.folderName)
@@ -607,11 +624,6 @@ struct LibraryView: View {
             mediaBrowserTarget = MediaBrowserTarget(game: game, initialTab: .videos)
         } label: {
             Label("Gallery", systemImage: "photo.on.rectangle")
-        }
-        Button {
-            mediaBrowserTarget = MediaBrowserTarget(game: game, initialTab: .pictures)
-        } label: {
-            Label("Screenshots", systemImage: "camera")
         }
         Button {
             savesGame = game
@@ -1032,12 +1044,13 @@ struct LibraryView: View {
 // MARK: - Cover art
 
 /// A game's cover thumbnail, resolved by GameCover: a custom pick
-/// first, then the game's own auto-detected icon, then the title
-/// image (img/titles1, then img/titles2, then img/pictures), else a
-/// plain grey placeholder with the game's initials. Never crashes
-/// on a missing image; loads off the main thread and caches, so
-/// scrolling the grid stays smooth. Reloads when the game's cover
-/// changes (GameCover.didChangeNotification).
+/// first, then the title screen (System.json title1Name), then the
+/// game's own icon (when it is not the stock default), then the
+/// first title image (img/titles1, then img/titles2, then
+/// img/pictures), else a plain grey placeholder with the game's
+/// initials. Never crashes on a missing image; loads off the main
+/// thread and caches, so scrolling the grid stays smooth. Reloads
+/// when the game's cover changes (GameCover.didChangeNotification).
 ///
 /// Build 17: the whole image is always shown, never cropped.
 /// The old version used scaledToFill with no fixed frame, so a
@@ -1104,9 +1117,14 @@ struct CoverImage: View {
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            // Custom pick → auto-detected icon → title image.
+            // Custom pick → title screen → non-stock icon →
+            // first title image (GameCover's order, build 82).
+            // Decrypted through AssetDecrypter so a still-encrypted
+            // title screen (.png_ / .rpgmvp, hand-dropped game)
+            // decodes; plain files pass through untouched.
             guard let url = GameCover.resolvedCoverURL(for: game),
-                  let loaded = UIImage(contentsOfFile: url.path) else { return }
+                  let data = AssetDecrypter.decryptedData(for: url, gameRoot: game.rootURL),
+                  let loaded = UIImage(data: data) else { return }
             let thumb = downsampled(loaded, maxDimension: 1024)
             Self.cache.setObject(thumb, forKey: key)
             DispatchQueue.main.async { image = thumb }

@@ -406,29 +406,40 @@ struct MediaBrowserView: View {
 
     // MARK: - Content
 
+    /// Build 82: every tile is the SAME fixed size — the tile
+    /// side is computed once from the available width (3 columns,
+    /// 8px spacing, 16px side padding), and each image is
+    /// aspect-filled and clipped to exactly that square, so a
+    /// wide banner, a tall portrait, and a square image can never
+    /// stagger the rows or spill over a neighbour (Jose's
+    /// Backgrounds screenshot). Tiles are sorted by name
+    /// (alphabetical, case-insensitive) — MediaScan.files already
+    /// sorts that way; the grid only fixes the sizing.
     private var imageGrid: some View {
-        ScrollView {
-            if filteredItems.isEmpty {
-                emptyState("No \(selectedTab.name.lowercased()) in this game")
-            } else {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
-                    spacing: 8
-                ) {
-                    ForEach(filteredItems) { item in
-                        imageCell(item)
+        GeometryReader { geo in
+            let tile = max(80, (geo.size.width - 32 - 16) / 3)
+            ScrollView {
+                if filteredItems.isEmpty {
+                    emptyState("No \(selectedTab.name.lowercased()) in this game")
+                } else {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.fixed(tile), spacing: 8), count: 3),
+                        spacing: 8
+                    ) {
+                        ForEach(filteredItems) { item in
+                            imageCell(item, size: tile)
+                        }
                     }
+                    .padding(16)
                 }
-                .padding(16)
             }
         }
     }
 
-    private func imageCell(_ item: MediaItem) -> some View {
+    private func imageCell(_ item: MediaItem, size: CGFloat) -> some View {
         ZStack(alignment: .topTrailing) {
             MediaThumb(url: item.url, gameRoot: game.rootURL)
-                .aspectRatio(1, contentMode: .fill)
-                .frame(maxWidth: .infinity)
+                .frame(width: size, height: size)
                 .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             if isSelecting {
@@ -439,6 +450,7 @@ struct MediaBrowserView: View {
                     .padding(6)
             }
         }
+        .frame(width: size, height: size)
         .onTapGesture {
             if isSelecting {
                 if selection.contains(item) { selection.remove(item) } else { selection.insert(item) }
@@ -515,6 +527,7 @@ struct MediaBrowserView: View {
                         HStack(spacing: 12) {
                             MediaThumb(url: sequence.frames[0], gameRoot: game.rootURL)
                                 .frame(width: 72, height: 54)
+                                .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(sequence.name)

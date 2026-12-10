@@ -1,11 +1,19 @@
 import SwiftUI
 
-/// App settings, reachable from the library ⋯ menu.
+/// App settings, reachable from the library ⋯ menu, the game
+/// detail page gear, and the ball menu while playing.
+///
+/// Build 82: a card layout that is iOSRPGM's own — each area is a
+/// rounded card with a clear title and a one-line description of
+/// what it does, grouped by what the setting DOES (Playing,
+/// Library, Storage, About) instead of a plain grouped list.
+/// Nothing was removed: every control from the old layout is
+/// here, reachable in at most two taps from where it was.
 ///
 /// Every control here is wired to AppSettings and actually applied
-/// — there are no dead toggles. Sections mirror what Jose asked for
-/// cut to what this app can really do:
-/// no Face ID lock, no iCloud sync, no translation, no RTP manager.
+/// — there are no dead toggles. Sections are cut to what this app
+/// can really do: no Face ID lock, no iCloud sync, no translation,
+/// no RTP manager.
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
     /// Games in the library, for the Keybinds picker (bindings
@@ -18,7 +26,7 @@ struct SettingsView: View {
 
     @State private var showResetConfirm = false
     @State private var searchText = ""
-    /// Memory readout (About section): the current headroom before
+    /// Memory readout (About card): the current headroom before
     /// the jetsam limit. Recomputed every time Settings appears
     /// (see refreshMemoryReadout). There is deliberately no
     /// Increased Memory Limit On/Off row: the SecCode API that would
@@ -32,13 +40,27 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                appearanceSection
-                controlsSection
-                gameplaySection
-                importBackupSection
-                aboutSection
-                buildSection
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if cardMatches("playing gamepad rotate scaling auto-rotate screen fit fill keyboard keybinds haptics touch") {
+                        playingCard
+                    }
+                    if cardMatches("library dark mode layout grid list appearance") {
+                        libraryCard
+                    }
+                    if cardMatches("storage import backup convert media saves") {
+                        storageCard
+                    }
+                    if cardMatches("about app version platform memory libraries reset defaults build") {
+                        aboutCard
+                    }
+                    if !anyCardMatches {
+                        Text("No settings match \"\(searchText)\".")
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 8)
+                    }
+                }
+                .padding(16)
             }
             .searchable(text: $searchText, prompt: "Search settings")
             .navigationTitle("Settings")
@@ -58,27 +80,55 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Appearance
-
-    private var appearanceSection: some View {
-        Section {
-            Toggle("Dark mode", isOn: $settings.darkMode)
-            Picker("Library layout", selection: $settings.libraryLayoutGrid) {
-                Text("Grid").tag(true)
-                Text("List").tag(false)
-            }
-            .pickerStyle(.segmented)
-        } header: {
-            Text("Appearance")
-        } footer: {
-            Text("Dark mode is the dark grey theme. Turn it off to follow the system appearance.")
-        }
+    /// True when the search query is empty or matches this card's
+    /// keywords (title, description, and row labels).
+    private func cardMatches(_ keywords: String) -> Bool {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return true }
+        return keywords.lowercased().contains(query.lowercased())
     }
 
-    // MARK: - Controls
+    private var anyCardMatches: Bool {
+        cardMatches("playing gamepad rotate scaling auto-rotate screen fit fill keyboard keybinds haptics touch")
+            || cardMatches("library dark mode layout grid list appearance")
+            || cardMatches("storage import backup convert media saves")
+            || cardMatches("about app version platform memory libraries reset defaults build")
+    }
 
-    private var controlsSection: some View {
-        Section {
+    /// One settings card: a title, a one-line description of what
+    /// the card does, and the controls. The card, not a plain
+    /// grouped list, is what makes this layout iOSRPGM's own.
+    private func card<Content: View>(title: String, description: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.headline)
+            Text(description)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            content()
+        }
+        .padding(14)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    // MARK: - Playing
+
+    private var playingCard: some View {
+        card(title: "Playing", description: "How the game plays and how the on-screen controls feel.") {
+            Toggle("Auto-rotate in games", isOn: $settings.autoRotate)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Screen scaling")
+                    .font(.subheadline)
+                Picker("Screen scaling", selection: $settings.scaling) {
+                    Text("Fit").tag(AppSettings.Scaling.fit)
+                    Text("Fill").tag(AppSettings.Scaling.fill)
+                }
+                .pickerStyle(.segmented)
+                Text("Fit shows the whole game with bars on the sides. Fill zooms in until the screen is covered, cropping the edges. Turning off auto-rotate locks games to landscape.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Gamepad size", value: String(format: "%.1fx", settings.padSize))
                 Slider(value: $settings.padSize, in: 0.8...1.4, step: 0.05)
@@ -87,9 +137,15 @@ struct SettingsView: View {
                 LabeledContent("Gamepad opacity", value: "\(Int(settings.padOpacity * 100))%")
                 Slider(value: $settings.padOpacity, in: 0.3...1.0, step: 0.05)
             }
+            Text("Gamepad size and opacity apply the next time you open a game.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             Toggle("Auto-activate gamepad", isOn: $settings.autoActivatePad)
             Toggle("Haptics on pad press", isOn: $settings.hapticsEnabled)
             Toggle("Touch game while pad is open", isOn: $settings.touchWithPad)
+            Text("Turning off \"Touch game while pad is open\" makes the pad take over the screen — only its buttons work until you close it.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             if let currentGame {
                 NavigationLink {
                     KeybindsView(game: currentGame)
@@ -109,76 +165,68 @@ struct SettingsView: View {
                     Label("Keybinds", systemImage: "key.fill")
                 }
             }
-        } header: {
-            Text("Controls")
-        } footer: {
-            Text("Gamepad size and opacity apply the next time you open a game. Turning off \"Touch game while pad is open\" makes the pad take over the screen — only its buttons work until you close it. Keybinds are per game: bind any action to a keyboard key or a controller button. The keybind editor is also in the ball menu while playing.")
-        }
-    }
-
-    // MARK: - Gameplay
-
-    private var gameplaySection: some View {
-        Section {
-            Toggle("Auto-rotate in games", isOn: $settings.autoRotate)
-            Picker("Screen scaling", selection: $settings.scaling) {
-                Text("Fit").tag(AppSettings.Scaling.fit)
-                Text("Fill").tag(AppSettings.Scaling.fill)
+            if !games.isEmpty || currentGame != nil {
+                Text("Keybinds are per game: bind any action to a keyboard key or a controller button. The keybind editor is also in the ball menu while playing.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-        } header: {
-            Text("Gameplay")
-        } footer: {
-            Text("Fit shows the whole game with bars on the sides, as today. Fill zooms in until the screen is covered, cropping the edges. Turning off auto-rotate locks games to landscape.")
         }
     }
 
-    // MARK: - Import & Backup
+    // MARK: - Library
 
-    private var importBackupSection: some View {
-        Section {
+    private var libraryCard: some View {
+        card(title: "Library", description: "How your game collection looks.") {
+            Toggle("Dark mode", isOn: $settings.darkMode)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Library layout")
+                    .font(.subheadline)
+                Picker("Library layout", selection: $settings.libraryLayoutGrid) {
+                    Text("Grid").tag(true)
+                    Text("List").tag(false)
+                }
+                .pickerStyle(.segmented)
+            }
+            Text("Dark mode is the dark grey theme. Turn it off to follow the system appearance.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: - Storage
+
+    private var storageCard: some View {
+        card(title: "Storage", description: "What the app does with your files when games arrive and saves happen.") {
             Toggle("Convert media at import", isOn: $settings.convertMediaAtImport)
             Toggle("Auto backup saves", isOn: $settings.autoBackupSaves)
-        } header: {
-            Text("Import & Backup")
-        } footer: {
             Text("Converting media at import makes each game's audio and movies playable files on disk — .ogg audio becomes .m4a and .webm movies become .mp4, both converted on the phone in one pass — so they play natively. When it's off, imports skip conversion and the game relies on the built-in decoder for audio while playing, and its title movies won't play at all. Auto backup saves a copy of your save data to Files (Documents/Saves) every time a game starts.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
     // MARK: - About
 
-    private var aboutSection: some View {
-        Section {
+    private var aboutCard: some View {
+        card(title: "About", description: "This app, its memory, and a way back to defaults.") {
             LabeledContent("App", value: "iOSRPGM")
             LabeledContent("Version", value: AppBuildInfo.displayedBuildLabel)
             LabeledContent("Platform", value: "iPhone")
             LabeledContent("Memory available", value: memoryAvailableText)
             LabeledContent("Open source libraries", value: "ZIPFoundation, libogg, libvorbis, libvpx, libnestegg, BZip2, Zstd, LZMA SDK, ogg-vorbis-decoder, lz-string")
+            Text("Memory available is the headroom before iOS closes the app for using too much RAM, refreshed each time Settings opens.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Divider()
             Button(role: .destructive) {
                 showResetConfirm = true
             } label: {
                 Label("Reset to Defaults", systemImage: "arrow.uturn.backward")
             }
-        } header: {
-            Text("About")
-        } footer: {
-            Text("Memory available is the headroom before iOS closes the app for using too much RAM, refreshed each time Settings opens.")
-        }
-    }
-
-    // MARK: - Build
-
-    /// The build installed on this phone, as the very last row of
-    /// Settings. Display-only — Jose checks this number to confirm
-    /// which build he is testing. The number comes from the bundle
-    /// (stamped at build time from AppBuildInfo), falling back to
-    /// the AppBuildInfo constant when the bundle is unstamped.
-    private var buildSection: some View {
-        Section {
             LabeledContent("Build", value: "\(AppBuildInfo.displayedBuildNumber)")
-        } footer: {
             Text("The build installed on this phone. Check this number to confirm which build you are testing.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

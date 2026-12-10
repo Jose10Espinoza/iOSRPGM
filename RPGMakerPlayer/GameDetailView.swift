@@ -4,7 +4,7 @@ import SwiftUI
 /// launching straight into the game — big cover art, title, engine
 /// badge, the active Save Profile card (name, save count,
 /// last-modified), a New Profile button, a big Play button, and
-/// Manage Saves + Plugins & Settings buttons, plus Gallery and
+/// Manage Saves + Plugins + Game Settings buttons, plus Gallery and
 /// Mods (builds 77/79) and Favorite + Report Issue (build 81).
 /// Top bar: close (X) and a settings gear.
 ///
@@ -35,7 +35,10 @@ struct GameDetailView: View {
     @State private var saveCount = 0
     @State private var lastModified: Date?
     @State private var showSaves = false
-    @State private var showOptions = false
+    /// Build 82: Plugins and Game Settings are separate screens
+    /// now (the old combined "Plugins & Settings" sheet is split).
+    @State private var showPlugins = false
+    @State private var showGameSettings = false
     @State private var showSettings = false
     @State private var showGallery = false
     @State private var showMods = false
@@ -170,6 +173,12 @@ struct GameDetailView: View {
                     }
                     .buttonStyle(.plain)
 
+                    // Build 82: Plugins and Game Settings are two
+                    // separate buttons now (the old combined sheet
+                    // is split). The Plugins sheet is attached to
+                    // this row, not the NavigationStack, so the big
+                    // body expression does not grow (build 78's
+                    // type-checker lesson).
                     HStack(spacing: 12) {
                         Button { showSaves = true } label: {
                             Label("Manage Saves", systemImage: "square.and.arrow.down")
@@ -179,8 +188,8 @@ struct GameDetailView: View {
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
-                        Button { showOptions = true } label: {
-                            Label("Plugins & Settings", systemImage: "slider.horizontal.3")
+                        Button { showPlugins = true } label: {
+                            Label("Plugins", systemImage: "puzzlepiece")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
@@ -188,8 +197,19 @@ struct GameDetailView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    .sheet(isPresented: $showPlugins) {
+                        PluginsSheet(game: game)
+                    }
 
                     HStack(spacing: 12) {
+                        Button { showGameSettings = true } label: {
+                            Label("Game Settings", systemImage: "slider.horizontal.3")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
                         Button { showGallery = true } label: {
                             Label("Gallery", systemImage: "photo.on.rectangle")
                                 .font(.subheadline.weight(.semibold))
@@ -198,23 +218,20 @@ struct GameDetailView: View {
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
+                    }
+                    .sheet(isPresented: $showGameSettings) {
+                        GameSettingsSheet(game: game)
+                    }
+
+                    HStack(spacing: 12) {
                         Button { showMods = true } label: {
-                            Label("Mods", systemImage: "puzzlepiece")
+                            Label("Mods", systemImage: "puzzlepiece.extension")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
-                    }
-
-                    // Build 81: Favorite toggles the same flag the
-                    // long-press menu uses (build 77); Report
-                    // Issue opens the report sheet. The sheet is
-                    // attached to this row, not the NavigationStack,
-                    // so the big body expression does not grow
-                    // (build 78's type-checker lesson).
-                    HStack(spacing: 12) {
                         Button { settings.toggleFavorite(game.folderName) } label: {
                             Label(
                                 settings.isFavorite(game.folderName) ? "Favorited" : "Favorite",
@@ -226,15 +243,20 @@ struct GameDetailView: View {
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                         }
                         .buttonStyle(.plain)
-                        Button { showReportIssue = true } label: {
-                            Label("Report Issue", systemImage: "exclamationmark.bubble")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
                     }
+
+                    // Build 81: Report Issue opens the report sheet.
+                    // The sheet is attached to this row, not the
+                    // NavigationStack, so the big body expression
+                    // does not grow (build 78's type-checker lesson).
+                    Button { showReportIssue = true } label: {
+                        Label("Report Issue", systemImage: "exclamationmark.bubble")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
                     .sheet(isPresented: $showReportIssue) {
                         ReportIssueView(game: game)
                     }
@@ -263,9 +285,6 @@ struct GameDetailView: View {
             .onAppear { refresh() }
             .sheet(isPresented: $showSaves, onDismiss: refresh) {
                 ManageSavesView(game: game)
-            }
-            .sheet(isPresented: $showOptions) {
-                GameOptionsSheet(game: game)
             }
             .sheet(isPresented: $showGallery) {
                 MediaBrowserView(game: game)

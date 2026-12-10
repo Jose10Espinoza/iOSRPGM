@@ -97,7 +97,7 @@ import Foundation
 ///    OFF: the base box is restored. Stored per game in
 ///    UserDefaults (folder-name key, like playTime /
 ///    activeProfile). The toggle lives in the per-game
-///    settings tab of GameOptionsSheet; the state is
+///    settings screen (GameSettingsSheet); the state is
 ///    published as window.__iosrpgmFillScreen before the
 ///    game scripts run, and applied by a boot poll.
 ///
