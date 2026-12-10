@@ -31,8 +31,9 @@ import Foundation
 ///      is reported (build 91 made the engine tolerant, but the
 ///      check still names it).
 ///   4. Movies: every file under movies/ with its format; VP9
-///      WebM is unplayable (the app plays mp4 and VP8 WebM via
-///      the vendored decoder). The codec is read from the WebM
+///      WebM converts to mp4 at import (build 94 — the app
+///      plays mp4, and VP8/VP9 WebM via the vendored decoder
+///      + converter). The codec is read from the WebM
 ///      header; when it cannot be determined the movie is
 ///      "unknown codec", never guessed.
 ///   5. OOM risk: the action-sequence frame count under
@@ -417,10 +418,11 @@ enum GameHealthCheck {
     // MARK: - Movies (check 4)
 
     /// Every file under movies/, with its format. mp4 plays;
-    /// VP8 WebM plays via the vendored decoder; VP9 WebM does
-    /// not play; anything else is "unknown codec" — never
-    /// guessed. The list is small (a game has a handful of
-    /// movies at most), so the report keeps it whole.
+    /// VP8 and VP9 WebM convert to mp4 at import (build 94 —
+    /// VP9 used to be unplayable, now the converter handles
+    /// it); anything else is "unknown codec" — never guessed.
+    /// The list is small (a game has a handful of movies at
+    /// most), so the report keeps it whole.
     private static func listMovies(in root: URL) -> [GameHealthReport.Movie] {
         let fm = FileManager.default
         let moviesDir = root.appendingPathComponent("movies")
@@ -536,8 +538,9 @@ struct GameHealthReport: Codable, Equatable {
     struct Movie: Codable, Equatable {
         let name: String
         let format: MovieFormat
-        /// mp4 and VP8 WebM play; VP9 and unknown do not.
-        var playable: Bool { format == .mp4 || format == .vp8 }
+        /// mp4, VP8 WebM and VP9 WebM play — VP9 converts to
+        /// mp4 at import (build 94); unknown does not.
+        var playable: Bool { format == .mp4 || format == .vp8 || format == .vp9 }
     }
 
     var status: Status

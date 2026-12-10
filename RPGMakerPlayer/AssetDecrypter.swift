@@ -34,8 +34,8 @@ enum AssetDecrypter {
         let decryptedImages: Int
         let decryptedAudio: Int
         /// Found but not decrypted: no RPGMV header (already plain,
-        /// or not actually encrypted), a PNG that didn't verify, or
-        /// a failed write.
+        /// or not actually encrypted), an image that verified as
+        /// neither PNG nor WebP (build 94), or a failed write.
         var skipped: Int { encryptedFound - decryptedImages - decryptedAudio }
         var decrypted: Int { decryptedImages + decryptedAudio }
         /// Build 56: encrypted image files whose decrypted bytes
@@ -214,6 +214,17 @@ enum AssetDecrypter {
 
     // MARK: - File discovery
 
+    /// WebP header: "RIFF" + 4-byte size + "WEBP" at bytes 8-11.
+    /// Build 94: an MZ game can encrypt a WebP image as .png_,
+    /// so the decrypt check accepts it alongside PNG. Only the
+    /// header is checked — the engine and the server sniff
+    /// (LocalGameServer) validate the rest at serve time.
+    static func isWebP(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        return data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46
+            && data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50
+    }
+
     /// Encrypted extension -> plain extension.
     private static func plainExtension(for url: URL) -> String? {
         switch url.pathExtension.lowercased() {
@@ -251,10 +262,17 @@ enum AssetDecrypter {
     /// if the plain file was written. A file whose first bytes
     /// don't start with "RPGMV" is left alone (already plain, or
     /// not actually encrypted). For PNGs, the decrypted bytes must
-    /// start with the PNG signature before the original is
-    /// replaced — a failure there is .invalidSignature (build 56),
-    /// so the caller can name the file instead of silently
-    /// counting it in `skipped`.
+    /// start with the PNG signature OR the WebP header (build 94:
+    /// an MZ game encrypts some WebP images as .png_ — about 12%
+    /// sampled, concentrated in CG pictures — and the old
+    /// PNG-only check rejected them, so those pictures stayed
+    /// encrypted and blank) before the original is replaced — a
+    /// failure there is .invalidSignature (build 56), so the
+    /// caller can name the file instead of silently counting it
+    /// in `skipped`. The decrypted file keeps the .png extension
+    /// either way: the server sniffs image content, not the
+    /// extension (build 57, and the build 94 WebP sniff), so a
+    /// WebP under a .png name is served and decoded as WebP.
     private static func decryptFile(_ url: URL, key: [UInt8], plainExtension: String) -> DecryptOutcome {
         guard let data = try? Data(contentsOf: url), data.count > 32 else { return .skipped }
         // Header is 16 bytes, starting with ASCII "RPGMV".
@@ -270,7 +288,7 @@ enum AssetDecrypter {
 
         if plainExtension == "png" {
             let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-            guard plain.prefix(8).elementsEqual(pngSignature) else { return .invalidSignature }
+            guard plain.prefix(8).elementsEqual(pngSignature) || Self.isWebP(plain) else { return .invalidSignature }
         }
 
         let destination = url.deletingPathExtension().appendingPathExtension(plainExtension)

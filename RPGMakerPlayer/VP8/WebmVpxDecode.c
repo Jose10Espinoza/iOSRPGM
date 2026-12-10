@@ -11,14 +11,16 @@
  *     because it is pure C (no C++/ObjC++ wrapper needed to reach it
  *     from Swift) and over a hand-rolled EBML parser because it
  *     already handles lacing, cues, and the CodecPrivate split.
- *   - Video decode: libvpx 1.15.0, VP8 decoder only, pure C (no asm,
- *     no NEON, no multithreading). The vendored subset is exactly
- *     the file list libvpx's own makefiles give for a VP8-decoder
- *     build (see VP8/README.md); vpx_config.h and the three *_rtcd.h
+ *   - Video decode: libvpx 1.15.0, VP8 and VP9 decoders, pure C (no
+ *     asm, no NEON, no multithreading). The vendored subset is exactly
+ *     the file list libvpx's own makefiles give for a VP8+VP9-decoder
+ *     build (see VP8/README.md); vpx_config.h and the four *_rtcd.h
  *     headers are the ones libvpx's configure + rtcd.pl generate for
  *     that configuration, adapted for arm64 (VPX_ARCH_ARM /
- *     VPX_ARCH_AARCH64 = 1, all SIMD = 0). Only VP8 is decoded —
- *     VP9 would need the whole vp9/ tree; the real file is VP8.
+ *     VPX_ARCH_AARCH64 = 1, all SIMD = 0). The track's codec ID picks
+ *     the decoder (vpx_codec_vp8_dx / vpx_codec_vp9_dx); both decode
+ *     to I420 frames. This is decode-for-conversion only — the frames
+ *     feed the existing transcode path, not playback.
  *   - Audio decode: the vendored libvorbis 1.3.7 directly (the same
  *     library the ogg converter uses), fed the raw Vorbis packets
  *     from the WebM audio track. Vorbis-in-WebM has no Ogg framing,
@@ -32,10 +34,10 @@
  * so a big movie never sits in memory decoded.
  *
  * Verified on the VM (see VP8/README.md): the vendored subset
- * compiles with gcc and decodes ffmpeg-made VP8 WebMs (video-only
- * and VP8+Vorbis) — frame counts, dimensions, and audio sample
- * counts match ffprobe, and the decoded Y plane matches ffmpeg's
- * own decode.
+ * compiles with gcc and decodes ffmpeg-made VP8 and VP9 WebMs
+ * (video-only and VP8/VP9+Vorbis) — frame counts, dimensions, and
+ * audio sample counts match ffprobe, and the decoded Y plane matches
+ * ffmpeg's own decode.
  */
 
 #include "WebmVpxDecode.h"
@@ -129,7 +131,7 @@ static int find_track(nestegg *demux, int type, int codec) {
 }
 
 /* ------------------------------------------------------------------ */
-/* VP8 video                                                           */
+/* VP8/VP9 video                                                       */
 /* ------------------------------------------------------------------ */
 
 struct iosrpgm_webm_video {
@@ -137,6 +139,7 @@ struct iosrpgm_webm_video {
     nestegg *demux;
     unsigned int track;
     vpx_codec_ctx_t codec;
+    int is_vp9; /* 1 = VP9 track (vpx_codec_vp9_dx), 0 = VP8 track. */
     int width;
     int height;
     uint64_t default_duration_ns;
@@ -169,9 +172,16 @@ iosrpgm_webm_video *iosrpgm_webm_video_open(const char *path, int *widthOut,
         return NULL;
     }
     track = find_track(dec->demux, NESTEGG_TRACK_VIDEO, NESTEGG_CODEC_VP8);
+    if (track >= 0) {
+        dec->is_vp9 = 0;
+    } else {
+        track = find_track(dec->demux, NESTEGG_TRACK_VIDEO, NESTEGG_CODEC_VP9);
+        if (track >= 0) dec->is_vp9 = 1;
+    }
     if (track < 0) {
-        /* No VP8 video track — not an error, just nothing to do.
-         * Leave errorOut empty so the caller can tell the two apart. */
+        /* No VP8 or VP9 video track — not an error, just nothing to
+         * do. Leave errorOut empty so the caller can tell the two
+         * apart. */
         if (errorOut && errorCap > 0) errorOut[0] = '\0';
         nestegg_destroy(dec->demux);
         fclose(dec->file);
@@ -190,9 +200,16 @@ iosrpgm_webm_video *iosrpgm_webm_video_open(const char *path, int *widthOut,
                                        &default_duration) == 0) {
         dec->default_duration_ns = default_duration;
     }
-    err = vpx_codec_dec_init(&dec->codec, vpx_codec_vp8_dx(), NULL, 0);
+    /* vpx_codec_vp9_dx() is declared in vpx/vp8dx.h (libvpx 1.15 has
+     * no separate vp9dx.h); both codecs decode to I420. */
+    err = vpx_codec_dec_init(&dec->codec,
+                             dec->is_vp9 ? vpx_codec_vp9_dx()
+                                         : vpx_codec_vp8_dx(),
+                             NULL, 0);
     if (err != VPX_CODEC_OK) {
-        set_error(errorOut, errorCap, "could not initialise VP8 decoder");
+        set_error(errorOut, errorCap,
+                  dec->is_vp9 ? "could not initialise VP9 decoder"
+                              : "could not initialise VP8 decoder");
         nestegg_destroy(dec->demux);
         fclose(dec->file);
         free(dec);
@@ -232,7 +249,8 @@ static int decode_packet_to_frame(iosrpgm_webm_video *dec,
     if (err != VPX_CODEC_OK) {
         if (errorOut && errorCap > 0) {
             const char *detail = vpx_codec_error_detail(&dec->codec);
-            snprintf(errorOut, errorCap, "VP8 decode failed: %s",
+            snprintf(errorOut, errorCap, "%s decode failed: %s",
+                     dec->is_vp9 ? "VP9" : "VP8",
                      detail ? detail : vpx_codec_err_to_string(err));
         }
         return -1;
@@ -242,7 +260,7 @@ static int decode_packet_to_frame(iosrpgm_webm_video *dec,
     if (!img) return 0; /* Invisible frame — no display output. */
     if (img->fmt != VPX_IMG_FMT_I420) {
         set_error(errorOut, errorCap,
-                  "VP8 frame is not I420 (unsupported pixel format)");
+                  "video frame is not I420 (unsupported pixel format)");
         return -1;
     }
     dec->frames_returned++;
@@ -304,7 +322,8 @@ int iosrpgm_webm_video_read_frame(
             if (!img) return 0;
             if (img->fmt != VPX_IMG_FMT_I420) {
                 set_error(errorOut, errorCap,
-                          "VP8 frame is not I420 (unsupported pixel format)");
+                          "video frame is not I420 (unsupported pixel "
+                          "format)");
                 return -1;
             }
             dec->frames_returned++;
@@ -346,7 +365,11 @@ int iosrpgm_webm_video_read_frame(
             packet = NULL;
             continue;
         }
-        /* A VP8 WebM packet is a single chunk holding one frame. */
+        /* A VP8/VP9 WebM packet is a single chunk holding one frame
+         * in practice (ffmpeg-made files are unlaced). A laced
+         * block would arrive as one packet with one chunk per
+         * frame; only the first chunk is decoded here, same as the
+         * VP8 behaviour before VP9 support. */
         if (nestegg_packet_data(packet, 0, &data, &len) != 0 || !data ||
             len == 0) {
             nestegg_free_packet(packet);

@@ -8,14 +8,14 @@
 extern "C" {
 #endif
 
-/// Opaque handle for one WebM file's VP8 video track.
+/// Opaque handle for one WebM file's VP8 or VP9 video track.
 typedef struct iosrpgm_webm_video iosrpgm_webm_video;
 
 /// Opaque handle for one WebM file's Vorbis audio track.
 typedef struct iosrpgm_webm_audio iosrpgm_webm_audio;
 
-/// Open `path` for VP8 video decode. Returns NULL on failure, with a
-/// message in `errorOut` ("" when the file simply has no VP8 video
+/// Open `path` for VP8/VP9 video decode. Returns NULL on failure, with a
+/// message in `errorOut` ("" when the file simply has no VP8 or VP9 video
 /// track — that is not an error, it just means there is nothing to
 /// decode). On success, *widthOut/*heightOut are the display
 /// dimensions in pixels. Each handle is independent and may be used

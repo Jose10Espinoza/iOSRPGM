@@ -268,16 +268,68 @@ final class GameLibrary: ObservableObject {
     /// The folder the game actually runs from: the folder itself when
     /// index.html is at its root, its www/ subfolder when that's where
     /// index.html lives, nil when there's no game here at all.
+    /// Build 94: the search is recursive (see locateGameRoot) — a
+    /// game nested two folders down, or inside a bin/ folder, is
+    /// found instead of failing the import, and when several
+    /// index.html files exist the one next to js/ and data/ wins.
     static func gameRoot(for folder: URL) -> URL? {
+        locateGameRoot(in: folder)
+    }
+
+    /// Find the game root under `folder`: the directory holding
+    /// index.html. Searches breadth-first to `maxDepth` levels
+    /// (4 — a game nested two folders down, or inside a bin/
+    /// folder, is found; deeper than that is not a game layout,
+    /// it is a junk drawer). When several index.html files exist,
+    /// the one whose directory contains js/ AND data/ wins — the
+    /// real game root, not a subdirectory's copy (a game that
+    /// ships a second index.html under uicustom/ must not boot
+    /// from there). Among candidates at the same level the
+    /// js/+data/ one wins; otherwise the shallowest index.html
+    /// wins. Symlinked directories are not followed (no cycles);
+    /// hidden directories are skipped. Pure file existence, so
+    /// it never throws.
+    static func locateGameRoot(in folder: URL, maxDepth: Int = 4) -> URL? {
         let fm = FileManager.default
-        if fm.fileExists(atPath: folder.appendingPathComponent("index.html").path) {
-            return folder
+        func hasIndex(_ url: URL) -> Bool {
+            fm.fileExists(atPath: url.appendingPathComponent("index.html").path)
         }
-        let www = folder.appendingPathComponent("www")
-        if fm.fileExists(atPath: www.appendingPathComponent("index.html").path) {
-            return www
+        func hasGameDirs(_ url: URL) -> Bool {
+            var isDir: ObjCBool = false
+            let js = url.appendingPathComponent("js")
+            let data = url.appendingPathComponent("data")
+            return fm.fileExists(atPath: js.path, isDirectory: &isDir) && isDir.boolValue
+                && fm.fileExists(atPath: data.path, isDirectory: &isDir) && isDir.boolValue
         }
-        return nil
+        func subdirectories(of url: URL) -> [URL] {
+            guard let entries = try? fm.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            ) else { return [] }
+            return entries.compactMap { entry in
+                guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      values.isDirectory == true, values.isSymbolicLink != true
+                else { return nil }
+                return entry
+            }
+        }
+        // Breadth-first, level by level: a js/+data/ candidate at
+        // a shallow level beats any candidate deeper down.
+        var level: [URL] = [folder]
+        var fallback: URL? = nil
+        for _ in 0...maxDepth {
+            var next: [URL] = []
+            for dir in level {
+                if hasIndex(dir) {
+                    if hasGameDirs(dir) { return dir }
+                    if fallback == nil { fallback = dir }
+                }
+                next.append(contentsOf: subdirectories(of: dir))
+            }
+            if next.isEmpty { break }
+            level = next
+        }
+        return fallback
     }
 
     // MARK: - Metadata

@@ -15,7 +15,7 @@ import Foundation
 ///
 /// Deliberate limits (all surfaced as errors, never silent):
 /// - No RAR — ZIP only (7z is handled by SevenZipExtractor, build
-///   41; see README).
+///   41; RAR by RarExtractor, build 94; see README).
 /// - No encrypted ZIP entries: ZIPFoundation drops encrypted
 ///   entries from the archive listing entirely, so an archive with
 ///   no readable entries is reported as damaged/possibly encrypted.

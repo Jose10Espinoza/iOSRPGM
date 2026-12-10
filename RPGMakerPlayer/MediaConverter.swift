@@ -89,9 +89,10 @@ import Foundation
 /// The 2 decode failures are settled (not Vorbis AND AVFoundation
 /// rejects them — corrupt or not audio) and are left alone.
 ///
-/// Video path (build 29): a .webm is demuxed with libnestegg and
-/// its VP8 track is decoded with the vendored libvpx (VP8 decoder
-/// only, pure C — see VP8/WebmVpxDecode.c), then re-encoded to
+/// Video path (build 29, VP9 added build 94): a .webm is demuxed
+/// with libnestegg and its VP8/VP9 track is decoded with the
+/// vendored libvpx (VP8/VP9 decoder, pure C — see
+/// VP8/WebmVpxDecode.c), then re-encoded to
 /// H.264 with AVAssetWriter + a pixel-buffer adaptor. A Vorbis
 /// audio track in the same .webm is decoded with the same vendored
 /// libvorbis the audio path uses (raw packets — Vorbis-in-WebM has
@@ -99,10 +100,10 @@ import Foundation
 /// in as AAC; a video-only .webm produces a video-only .mp4. The
 /// .mp4 lands next to the .webm with the same base name and the
 /// server serves it in place of the .webm request. A file the
-/// in-app decoder cannot handle (VP9, or a corrupt stream) is
-/// logged with its real container/codec and the PC ffmpeg fallback
-/// — the same fallback build 25 logged, now the last resort
-/// instead of the only path.
+/// in-app decoder cannot handle (a corrupt stream, or a codec
+/// other than VP8/VP9) is logged with its real container/codec
+/// and the PC ffmpeg fallback — the same fallback build 25
+/// logged, now the last resort instead of the only path.
 ///
 /// Nothing here ever fails an import: one bad file is logged and
 /// skipped, and convertGameMedia returns only the outcome counts.
@@ -1336,7 +1337,7 @@ private struct DecodedInfo {
         return result
     }
 
-    // MARK: - Video: WebM → MP4 (build 29, in-app VP8 decode)
+    // MARK: - Video: WebM → MP4 (build 29, in-app VP8 decode; VP9 added build 94)
 
     /// Convert every movie in `videoFiles` to a sibling .mp4 of the
     /// same base name, next to the original. A .webm whose sibling
@@ -1386,7 +1387,7 @@ private struct DecodedInfo {
                     } catch {
                         // The exact stage that failed (build 33):
                         // demux = the WebM could not be opened /
-                        // has no VP8 track, decode = a VP8 frame
+                        // has no VP8/VP9 track, decode = a VP8/VP9 frame
                         // failed, encode = AVAssetWriter setup /
                         // append, mux = finishWriting, write = the
                         // output came out empty. The summary loop
@@ -1418,8 +1419,8 @@ private struct DecodedInfo {
     /// The pipeline stage a video transcode error came from
     /// (build 33), read off the ConverterError the throw sites
     /// already produce — no error-type change needed. demux =
-    /// the WebM could not be opened or has no VP8 track /
-    /// dimensions; decode = a VP8 frame failed mid-stream;
+    /// the WebM could not be opened or has no VP8/VP9 track /
+    /// dimensions; decode = a VP8/VP9 frame failed mid-stream;
     /// encode = AVAssetWriter setup or frame append; mux =
     /// finishWriting; write = the output came out empty.
     private static func videoFailureStage(_ error: Error) -> String {
@@ -1428,7 +1429,7 @@ private struct DecodedInfo {
         case .decoderMissing:
             return "decode"
         case .decodeFailed(let message):
-            if message.contains("no VP8 video track") || message.contains("no dimensions") {
+            if message.contains("no VP8/VP9 video track") || message.contains("no dimensions") {
                 return "demux"
             }
             return "decode"
@@ -1440,16 +1441,17 @@ private struct DecodedInfo {
     }
 
     /// The ffmpeg fallback line, kept from build 25: the remaining
-    /// path for a file the in-app decoder cannot handle (VP9, or a
-    /// corrupt stream). It is now the last resort, not the only
-    /// path — a VP8 file converts on the phone.
+    /// path for a file the in-app decoder cannot handle (a
+    /// corrupt stream, or a codec other than VP8/VP9). It is now
+    /// the last resort, not the only path — a VP8/VP9 file
+    /// converts on the phone.
     private static func vp8FallbackMessage(name: String, probeInfo: String, detail: String) -> String {
         "\(probeInfo) — \(detail). Convert it on a PC: ffmpeg -i \(name) -c:v libx264 -pix_fmt yuv420p -c:a aac \(name.replacingOccurrences(of: ".webm", with: ".mp4")) and place the .mp4 next to the .webm."
     }
 
-    /// Transcode one .webm to H.264 .mp4 with the in-app VP8
-    /// decoder (VP8/WebmVpxDecode.c: libnestegg demux + libvpx VP8
-    /// decode → I420 frames → H.264 via AVAssetWriter + a
+    /// Transcode one .webm to H.264 .mp4 with the in-app VP8/VP9
+    /// decoder (VP8/WebmVpxDecode.c: libnestegg demux + libvpx
+    /// VP8/VP9 decode → I420 frames → H.264 via AVAssetWriter + a
     /// pixel-buffer adaptor). If the WebM has a Vorbis audio
     /// track, it is decoded with the vendored libvorbis (the same
     /// library the audio path uses — raw packets, since
@@ -1459,7 +1461,7 @@ private struct DecodedInfo {
     /// removed by the caller on failure, so a partial .mp4 is
     /// never served as a good conversion.
     private static func transcodeWebmToMp4(source: URL, destination: URL, name: String, probeInfo: String) async throws {
-        // --- Open the VP8 video track.
+        // --- Open the VP8/VP9 video track.
         var videoErr = [CChar](repeating: 0, count: 512)
         var width: Int32 = 0
         var height: Int32 = 0
@@ -1469,7 +1471,7 @@ private struct DecodedInfo {
             let detail = String(cString: videoErr)
             throw ConverterError.decodeFailed(vp8FallbackMessage(
                 name: name, probeInfo: probeInfo,
-                detail: detail.isEmpty ? "no VP8 video track found" : detail))
+                detail: detail.isEmpty ? "no VP8/VP9 video track found" : detail))
         }
         defer { iosrpgm_webm_video_close(video) }
         guard width > 0, height > 0 else {
@@ -1614,11 +1616,11 @@ private struct DecodedInfo {
                 video, &y, &u, &v, &yStride, &uStride, &vStride,
                 &fw, &fh, &ptsNs, &durNs, &keyframe, &frameErr, frameErr.count)
             if r < 0 {
-                throw ConverterError.decodeFailed("VP8 decode failed: \(String(cString: frameErr))")
+                throw ConverterError.decodeFailed("decode failed: \(String(cString: frameErr))")
             }
             if r == 0 { break }
             guard let y, let u, let v else {
-                throw ConverterError.decodeFailed("VP8 decoder returned a frame with no planes")
+                throw ConverterError.decodeFailed("decoder returned a frame with no planes")
             }
             if basePtsNs == nil { basePtsNs = ptsNs }
             let pts = CMTime(value: ptsNs - (basePtsNs ?? 0), timescale: 1_000_000_000)
@@ -1667,7 +1669,7 @@ private struct DecodedInfo {
         guard framesWritten > 0 else {
             throw ConverterError.decodeFailed(vp8FallbackMessage(
                 name: name, probeInfo: probeInfo,
-                detail: "VP8 track produced no frames"))
+                detail: "video track produced no frames"))
         }
 
         // --- Audio: normalize the Vorbis PCM to 44.1 kHz stereo

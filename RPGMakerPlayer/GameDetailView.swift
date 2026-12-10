@@ -629,7 +629,7 @@ struct GameDetailView: View {
             switch movie.format {
             case .mp4: return "\(movie.name) — MP4, plays."
             case .vp8: return "\(movie.name) — VP8, plays."
-            case .vp9: return "\(movie.name) — VP9, won't play (no VP9 decoder)."
+            case .vp9: return "\(movie.name) — VP9, converts and plays."
             case .unknown: return "\(movie.name) — unknown codec, may not play."
             }
         }.joined(separator: " ")

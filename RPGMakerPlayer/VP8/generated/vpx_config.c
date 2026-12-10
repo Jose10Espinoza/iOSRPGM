@@ -9,5 +9,5 @@
  * flag list), with the configure arguments below describing the
  * arm64 iOS decoder-only build. Only used by vpx_codec_build_config(). */
 #include "vpx/vpx_codec.h"
-static const char* const cfg = "libvpx 1.15.0 arm64 iOS, VP8 decoder only, no asm, no NEON, no multithread, no postproc, no runtime CPU detection (see VP8/README.md)";
+static const char* const cfg = "libvpx 1.15.0 arm64 iOS, VP8 + VP9 decoders, no asm, no NEON, no multithread, no postproc, no runtime CPU detection (see VP8/README.md)";
 const char *vpx_codec_build_config(void) {return cfg;}

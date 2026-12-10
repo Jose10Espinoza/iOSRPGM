@@ -4,11 +4,14 @@ import Foundation
 /// Documents/Games/<title>/.
 ///
 /// Accepted archives (build 41 adds 7z and APK to the ZIP that was
-/// there from the start):
+/// there from the start; build 94 adds RAR):
 ///   - .zip — extracted with the vendored ZIPFoundation streamer
 ///   - .7z — extracted with the vendored LZMA SDK streamer
 ///     (SevenZipExtractor); password-protected archives fail with a
 ///     named error, there is no password prompt
+///   - .rar — extracted with the vendored unrar 7.1.7 (RarExtractor,
+///     DLL API); password-protected archives fail with a named
+///     error, there is no password prompt
 ///   - .apk — an Android APK is a ZIP holding the game under
 ///     assets/www/ (or elsewhere); only the game subtree is
 ///     extracted (ApkGameExtractor), the rest is discarded
@@ -18,6 +21,9 @@ import Foundation
 ///   2. index.html inside a www/ subfolder (the usual MV/MZ deploy layout)
 ///   3. everything one folder deep — a single top-level folder holding
 ///      either of the above (the usual "extract and run" download)
+///   4. (build 94) index.html nested deeper — up to 4 levels down
+///      (a bin/ folder, two folders down), and the right index.html
+///      when several exist (the one next to js/ and data/)
 ///
 /// The located game root is moved into place as-is; anything else in the
 /// archive (readmes, extra folders) is discarded with the staging area.
@@ -81,7 +87,7 @@ enum GameImporter {
             case .sameFolder:
                 return "That's the game itself — pick a different folder or archive with the new version."
             case .unsupportedArchiveType(let ext):
-                return "That file type (.\(ext)) can't be imported — pick a .zip, .7z or .apk file, or an already-extracted game folder."
+                return "That file type (.\(ext)) can't be imported — pick a .zip, .7z, .rar or .apk file, or an already-extracted game folder."
             }
         }
     }
@@ -110,6 +116,7 @@ enum GameImporter {
             // line a black screen on a dropped encrypted game
             // looks like the decrypter ran and found nothing.
             DebugLog.log("decrypt skipped for \"\(sourceURL.lastPathComponent)\" — folder already in the library; manually dropped folders are not decrypted")
+            extractNestedArchives(in: gameRoot)
             await convertMediaIfEnabled(in: gameRoot, progress: progress)
             let bootCheck = logBootCheck(in: gameRoot)
             let game = GameInfo(
@@ -128,7 +135,9 @@ enum GameImporter {
         // Decrypt in place before copying in (never fails the import;
         // unencrypted games are a no-op). Manually dropped folders
         // are not decrypted — use Import Folder for an encrypted game.
+        extractNestedArchives(in: gameRoot)
         decryptAndLog(in: gameRoot)
+        ensureGameTitle(in: gameRoot, fallback: sourceURL.lastPathComponent)
         await convertMediaIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: sourceURL.lastPathComponent)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
@@ -150,16 +159,18 @@ enum GameImporter {
     /// Import `archiveURL` — the picked file itself, read in place
     /// by the streaming extractor for that format (no temp copy: a
     /// game archive can be ~9 GB). Dispatches on the file extension:
-    /// .zip, .7z, or .apk. The caller must hold security-scoped
-    /// access for the whole call. Throws ImportError, ZipError,
-    /// SevenZipError, or ApkError; the staging area is always
-    /// cleaned up.
+    /// .zip, .7z, .rar (build 94), or .apk. The caller must hold
+    /// security-scoped access for the whole call. Throws ImportError,
+    /// ZipError, SevenZipError, RarError, or ApkError; the staging
+    /// area is always cleaned up.
     static func importArchive(at archiveURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
         switch archiveURL.pathExtension.lowercased() {
         case "zip":
             return try await importZip(at: archiveURL, progress: progress)
         case "7z":
             return try await importSevenZip(at: archiveURL, progress: progress)
+        case "rar":
+            return try await importRar(at: archiveURL, progress: progress)
         case "apk":
             return try await importApk(at: archiveURL, progress: progress)
         default:
@@ -194,6 +205,22 @@ enum GameImporter {
         )
     }
 
+    /// RAR (build 94): extract into staging with the vendored
+    /// unrar 7.1.7 (RarExtractor, DLL API), then the shared tail.
+    /// A .rar imports exactly like a .zip/.7z — same post-extract
+    /// game-root search, decrypt, and media conversion.
+    private static func importRar(at rarURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        try RarExtractor.extract(rarURL: rarURL, to: staging, progress: progress)
+        return try await finishImport(
+            from: staging,
+            fallbackTitle: rarURL.deletingPathExtension().lastPathComponent,
+            progress: progress
+        )
+    }
+
     /// APK: extract only the game subtree into staging, then the
     /// shared tail.
     private static func importApk(at apkURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
@@ -220,10 +247,18 @@ enum GameImporter {
         guard let gameRoot = locateGameRoot(in: staging) else {
             throw ImportError.noIndexFound
         }
+        // Build 94: nested archives inside the game folder are
+        // extracted in place first, so their files are present
+        // for decryption and media conversion below.
+        extractNestedArchives(in: gameRoot)
         // Decrypt the extracted game before moving it into the
         // library (never fails the import; unencrypted games are
         // a no-op). The web view then loads plain files.
         decryptAndLog(in: gameRoot)
+        // Build 94: an empty gameTitle is replaced with the
+        // fallback name, so the engine's title screen and save
+        // headers carry the same name the library shows.
+        ensureGameTitle(in: gameRoot, fallback: fallbackTitle)
         await convertMediaIfEnabled(in: gameRoot, progress: progress)
         let title = displayTitle(for: gameRoot, fallback: fallbackTitle)
         guard !title.isEmpty else { throw ImportError.emptyTitle }
@@ -279,10 +314,13 @@ enum GameImporter {
         guard let newRoot = locateGameRoot(in: staging) else {
             throw isDir ? ImportError.noIndexInFolder : ImportError.noIndexFound
         }
-        // Same preparation as a fresh import: decrypt, then
-        // convert media (never fails the update; unencrypted
-        // games and conversion failures are logged, not thrown).
+        // Same preparation as a fresh import: nested archives,
+        // decrypt, then convert media (never fails the update;
+        // unencrypted games and conversion failures are logged,
+        // not thrown).
+        extractNestedArchives(in: newRoot)
         decryptAndLog(in: newRoot)
+        ensureGameTitle(in: newRoot, fallback: game.folderName)
         await convertMediaIfEnabled(in: newRoot, progress: progress)
         // Snapshot the old plugin on/off choices BEFORE the swap
         // — the old plugins.js goes away with the old folder.
@@ -337,6 +375,8 @@ enum GameImporter {
             try ZipExtractor.extract(zipURL: archiveURL, to: staging)
         case "7z":
             try SevenZipExtractor.extract(sevenZipURL: archiveURL, to: staging, progress: progress)
+        case "rar":
+            try RarExtractor.extract(rarURL: archiveURL, to: staging, progress: progress)
         case "apk":
             try ApkGameExtractor.extract(apkURL: archiveURL, to: staging, progress: progress)
         default:
@@ -425,7 +465,91 @@ enum GameImporter {
             let shown = report.invalidSignatureFiles.prefix(10).joined(separator: ", ")
             let more = report.invalidSignatureFiles.count > 10
                 ? " (+\(report.invalidSignatureFiles.count - 10) more)" : ""
-            DebugLog.log("decrypt game=\"\(gameRoot.lastPathComponent)\" invalid PNG signature after decrypt: \(shown)\(more)")
+            DebugLog.log("decrypt game=\"\(gameRoot.lastPathComponent)\" invalid PNG/WebP signature after decrypt: \(shown)\(more)")
+        }
+    }
+
+    // MARK: - Nested archives + empty title (build 94)
+
+    /// Extract archives nested inside the game folder (a .zip in
+    /// img/system/, a .zip in img/tilesets/) in place, into the
+    /// folder that holds each archive, so the files the game needs
+    /// from them are present for decryption and media conversion
+    /// below. One level deep only: the nested archives are
+    /// collected in a single enumeration pass and the folder is
+    /// never re-scanned, so an archive inside a nested archive is
+    /// not extracted and the loop cannot recurse. A nested archive
+    /// that extracts cleanly is deleted afterwards (its files are
+    /// now in place, and the game never references the archive
+    /// itself); one that fails is left in place and logged, and
+    /// the import continues — a bad nested archive must not fail
+    /// the whole import. Never throws.
+    private static func extractNestedArchives(in gameRoot: URL) {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: gameRoot,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return }
+        var nested: [URL] = []
+        for case let url as URL in enumerator {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+            switch url.pathExtension.lowercased() {
+            case "zip", "7z", "rar": nested.append(url)
+            default: continue
+            }
+        }
+        guard !nested.isEmpty else { return }
+        for archive in nested {
+            let dest = archive.deletingLastPathComponent()
+            do {
+                switch archive.pathExtension.lowercased() {
+                case "zip":
+                    try ZipExtractor.extract(zipURL: archive, to: dest)
+                case "7z":
+                    try SevenZipExtractor.extract(sevenZipURL: archive, to: dest)
+                case "rar":
+                    try RarExtractor.extract(rarURL: archive, to: dest)
+                default:
+                    continue
+                }
+                try? fm.removeItem(at: archive)
+                DebugLog.log("nested archive extracted \"\(archive.lastPathComponent)\" in \"\(dest.lastPathComponent)\"")
+            } catch {
+                DebugLog.log("nested archive skipped \"\(archive.lastPathComponent)\": \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// When data/System.json has no gameTitle, or it is empty or
+    /// whitespace-only, write the fallback title (the folder or
+    /// archive name) into it — so the engine's title screen and
+    /// the save headers it writes carry the same name the library
+    /// shows, and the save identity is the folder name. The
+    /// library display title and the folder name already fall
+    /// back on their own; this closes the engine side, which
+    /// reads $dataSystem.gameTitle directly. Only the gameTitle
+    /// key is touched, and only when it is missing/empty — a
+    /// real title is never rewritten. A failed write is
+    /// swallowed; the import continues with the fallback title.
+    private static func ensureGameTitle(in gameRoot: URL, fallback: String) {
+        let systemURL = gameRoot.appendingPathComponent("data/System.json")
+        guard let data = try? Data(contentsOf: systemURL),
+              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return }
+        let current = (json["gameTitle"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current.isEmpty else { return }
+        let title = sanitized(fallback)
+        guard !title.isEmpty else { return }
+        json["gameTitle"] = title
+        guard let out = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted]) else { return }
+        do {
+            try out.write(to: systemURL, options: [.atomic])
+            DebugLog.log("game title was empty — set to \"\(title)\" in System.json")
+        } catch {
+            DebugLog.log("could not write fallback game title: \(error.localizedDescription)")
         }
     }
 
@@ -512,27 +636,12 @@ enum GameImporter {
     // MARK: - Layout detection
 
     private static func locateGameRoot(in staging: URL) -> URL? {
-        let fm = FileManager.default
-        func hasIndex(_ url: URL) -> Bool {
-            fm.fileExists(atPath: url.appendingPathComponent("index.html").path)
-        }
-        if hasIndex(staging) { return staging }
-        let www = staging.appendingPathComponent("www")
-        if hasIndex(www) { return www }
-        // One folder deep: exactly one real top-level folder (ignoring
-        // __MACOSX, which the extractor already skips, and dot-files).
-        guard let entries = try? fm.contentsOfDirectory(
-            at: staging, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
-        ) else { return nil }
-        let folders = entries.filter {
-            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        }
-        guard folders.count == 1, let only = folders.first else { return nil }
-        if hasIndex(only) { return only }
-        if hasIndex(only.appendingPathComponent("www")) {
-            return only.appendingPathComponent("www")
-        }
-        return nil
+        // Build 94: the shared recursive search (GameLibrary) —
+        // root, www/, one folder deep, two folders deep, inside
+        // bin/, and the right index.html when several exist (the
+        // one next to js/ and data/). The old local version only
+        // handled root, www/, and exactly one top-level folder.
+        GameLibrary.locateGameRoot(in: staging)
     }
 
     // MARK: - Naming

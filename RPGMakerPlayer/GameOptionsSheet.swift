@@ -454,7 +454,7 @@ struct GameSettingsSheet: View {
                     .foregroundStyle(.secondary)
             }
             SettingsCardDivider()
-            Text("For a game imported before media conversion existed (or imported with conversion off): decodes every .ogg audio file to a playable .m4a and every .webm movie to a playable H.264 .mp4 next to it, in one pass, so the game plays audio and movies natively. The original .ogg and .webm files are kept. A big game takes a while — keep the app open. Files that fail to convert are skipped: failed audio falls back to the built-in decoder, and a movie that can't be decoded on this iPhone (VP9, or a corrupt file) is named in the debug log in the Files app with the PC ffmpeg fallback.")
+            Text("For a game imported before media conversion existed (or imported with conversion off): decodes every .ogg audio file to a playable .m4a and every .webm movie to a playable H.264 .mp4 next to it, in one pass, so the game plays audio and movies natively. The original .ogg and .webm files are kept. A big game takes a while — keep the app open. Files that fail to convert are skipped: failed audio falls back to the built-in decoder, and a movie that can't be decoded on this iPhone (a corrupt file, or a codec other than VP8/VP9) is named in the debug log in the Files app with the PC ffmpeg fallback.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -508,10 +508,10 @@ struct GameSettingsSheet: View {
     /// Convert this game's media in place (same single pass a
     /// fresh import runs): .ogg audio to .m4a and .webm movies to
     /// .mp4. Progress shows live; failed files are listed, never
-    /// fatal. A movie that can't be decoded on this iPhone (VP9,
-    /// or a corrupt file) stays unconverted — the result text
-    /// says so and points at the debug log for the ffmpeg
-    /// fallback.
+    /// fatal. A movie that can't be decoded on this iPhone (a
+    /// corrupt file, or a codec other than VP8/VP9) stays
+    /// unconverted — the result text says so and points at the
+    /// debug log for the ffmpeg fallback.
     private func convertMedia() {
         isConvertingMedia = true
         convertResult = nil

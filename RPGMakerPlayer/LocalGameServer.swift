@@ -116,6 +116,13 @@ final class LocalGameServer {
                 DebugLog.log("sniff: \(self.jpegAsPngPaths.count) .png path(s) are JPEG content — served as-is (browsers decode by magic number)")
             }
             self.jpegAsPngPaths.removeAll()
+            // Build 94: how many .png paths were really WebP
+            // content (served as image/webp — see sniffImage).
+            // One line, not one per path.
+            if !self.webpAsPngPaths.isEmpty {
+                DebugLog.log("sniff: \(self.webpAsPngPaths.count) .png path(s) are WebP content — served as image/webp")
+            }
+            self.webpAsPngPaths.removeAll()
             // Build 71: how many served images were >= 1M
             // nominal px, and their total px (diagnostic
             // only — no downscaling). One line, not one per
@@ -169,7 +176,7 @@ final class LocalGameServer {
         case valid(DetectedFormat, width: Int?, height: Int?)
         case invalid(String) // reason, for the log line
     }
-    private enum DetectedFormat: Equatable { case png, jpeg, unknown }
+    private enum DetectedFormat: Equatable { case png, jpeg, webp, unknown }
     private var imageSniffResults: [String: ImageSniff] = [:]
 
     /// Build 57: .png paths whose bytes are really JPEG
@@ -179,6 +186,12 @@ final class LocalGameServer {
     /// per path (819 of them drowned the log in the build 56
     /// test).
     private var jpegAsPngPaths: Set<String> = []
+
+    /// Build 94: .png paths whose bytes are really WebP (RIFF
+    /// + WEBP — an MZ game encrypts some WebP images as .png_,
+    /// and the decrypter now accepts them). Same counting as
+    /// the JPEG case above; the stop() summary names them.
+    private var webpAsPngPaths: Set<String> = []
 
     /// Build 38: every image response served this server session
     /// (repeats counted — a tileset requested a hundred times is
@@ -651,6 +664,11 @@ final class LocalGameServer {
         // primary fix for those; this layer covers the PNG/JPEG
         // paths the engine actually uses for pictures and
         // action sequences.
+        // Build 94: WebP IS sniffed now — an MZ game encrypts
+        // some WebP images as .png_, and the decrypter accepts
+        // them, so a WebP under a .png name is valid and must be
+        // served (as image/webp) instead of getting the
+        // placeholder. GIF is still not sniffed.
         // Build 57: the sniff is by CONTENT, not extension.
         // Build 56 branched on the extension first, so a JPEG
         // under a .png name was rejected as "bad PNG signature"
@@ -662,6 +680,11 @@ final class LocalGameServer {
         // .png name loads fine and must be served as-is; only
         // the count is logged (in stop(), one line), never one
         // line per path.
+        // Build 94: the sniff verdict can also carry a
+        // content type — a WebP under a .png name is served as
+        // image/webp, not image/png (see the sniff block below
+        // and serveFile's contentTypeOverride).
+        var sniffedContentType: String? = nil
         if ext == "png" || ext == "jpg" || ext == "jpeg" {
             let verdict: ImageSniff
             if let cached = imageSniffResults[relative] {
@@ -673,6 +696,8 @@ final class LocalGameServer {
                     DebugLog.log("serving placeholder PNG for undecodable image \"\(relative)\" (\(reason))")
                 } else if case .valid(.jpeg, _, _) = verdict, ext == "png" {
                     jpegAsPngPaths.insert(relative)
+                } else if case .valid(.webp, _, _) = verdict, ext == "png" {
+                    webpAsPngPaths.insert(relative)
                 }
                 // Build 71 — oversize logging (diagnostic
                 // only): a served image >= 1M nominal px (a
@@ -685,6 +710,14 @@ final class LocalGameServer {
                    oversizeImagePaths.insert(relative).inserted {
                     oversizeTotalPx += w * h
                 }
+            }
+            // Build 94: a WebP under a .png name is served as
+            // image/webp (the extension would say image/png).
+            // Computed from the verdict on every serve, cached
+            // or fresh — the count above is first-occurrence
+            // only, the content type is not.
+            if case .valid(.webp, _, _) = verdict {
+                sniffedContentType = "image/webp"
             }
             if case .invalid = verdict {
                 serveData(Self.placeholderPNG, contentType: "image/png", method: method, headers: headerLines(lines), on: connection)
@@ -738,7 +771,7 @@ final class LocalGameServer {
                 return
             }
         }
-        serveFile(fileURL, method: method, headers: headerLines(lines), on: connection)
+        serveFile(fileURL, method: method, headers: headerLines(lines), on: connection, contentTypeOverride: sniffedContentType)
     }
 
     private func headerLines(_ lines: [String]) -> [String: String] {
@@ -866,9 +899,13 @@ final class LocalGameServer {
     /// ffd8ffe0: SOI + JFIF APP0) got the placeholder and the
     /// CG scenes went missing/green. The format is decided by
     /// the magic bytes: FFD8 -> JPEG (needs EOI at the end),
-    /// PNG signature -> PNG (needs IEND at the end), anything
-    /// else -> invalid. A JPEG under a .png name is valid and
-    /// is served as-is; browsers decode by magic number.
+    /// PNG signature -> PNG (needs IEND at the end), RIFF +
+    /// WEBP -> WebP (build 94: an MZ game encrypts some WebP
+    /// images as .png_, and the decrypter accepts them — a
+    /// WebP under a .png name is valid and is served as
+    /// image/webp), anything else -> invalid. A JPEG under a
+    /// .png name is valid and is served as-is; browsers decode
+    /// by magic number.
     private func sniffImage(at fileURL: URL) -> ImageSniff {
         guard let data = try? Data(contentsOf: fileURL) else { return .valid(.unknown, width: nil, height: nil) }
         // JPEG first: SOI (FF D8) at the head, EOI (FF D9) at
@@ -894,6 +931,22 @@ final class LocalGameServer {
                 let dims = Self.imageDimensions(from: data, format: .png)
                 return .valid(.png, width: dims?.width, height: dims?.height)
             }
+        }
+        // WebP (build 94): "RIFF" + 4-byte little-endian size
+        // + "WEBP" at bytes 8-11. The RIFF size is the byte
+        // count after its own 4 bytes, so a file shorter than
+        // 8 + size is truncated. A WebP under a .png name is
+        // valid — the decrypter accepts it and the handler
+        // serves it as image/webp.
+        if data.count >= 12,
+           data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46,
+           data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50 {
+            let riffSize = Int(data[4]) | (Int(data[5]) << 8) | (Int(data[6]) << 16) | (Int(data[7]) << 24)
+            if data.count < 8 + riffSize {
+                return .invalid("truncated WebP — RIFF size \(riffSize) but only \(data.count) bytes")
+            }
+            let dims = Self.imageDimensions(from: data, format: .webp)
+            return .valid(.webp, width: dims?.width, height: dims?.height)
         }
         // Still encrypted: the decrypter missed this file.
         if data.count >= 5 && data[0] == 0x52 && data[1] == 0x50 && data[2] == 0x47 && data[3] == 0x4D && data[4] == 0x56 {
@@ -946,6 +999,39 @@ final class LocalGameServer {
                 i += 2 + length
             }
             return nil
+        case .webp:
+            // WebP (build 94): the first chunk after the 12-byte
+            // RIFF header names the flavour. VP8X (extended):
+            // canvas width-1 (24 bits LE) at bytes 24-26,
+            // height-1 at 27-29. VP8 (lossy): the frame header
+            // carries a 3-byte start code (9D 01 2A) at 23-25,
+            // then width/height as 14-bit LE at 26-27 and 28-29.
+            // VP8L (lossless): 5 bytes at 21-24 pack width-1
+            // (14 bits) and height-1 (14 bits). Nil when the
+            // layout doesn't match — dimensions are a diagnostic,
+            // never a verdict.
+            guard data.count >= 20 else { return nil }
+            let chunk = String(bytes: data[12..<16], encoding: .ascii)
+            switch chunk {
+            case "VP8X":
+                guard data.count >= 30 else { return nil }
+                let w = 1 + (Int(data[24]) | (Int(data[25]) << 8) | (Int(data[26]) << 16))
+                let h = 1 + (Int(data[27]) | (Int(data[28]) << 8) | (Int(data[29]) << 16))
+                return (w, h)
+            case "VP8 ":
+                guard data.count >= 30,
+                      data[23] == 0x9D && data[24] == 0x01 && data[25] == 0x2A else { return nil }
+                let w = Int(data[26]) | ((Int(data[27]) & 0x3F) << 8)
+                let h = Int(data[28]) | ((Int(data[29]) & 0x3F) << 8)
+                return (w, h)
+            case "VP8L":
+                guard data.count >= 25 else { return nil }
+                let w = 1 + (Int(data[21]) | ((Int(data[22]) & 0x3F) << 8))
+                let h = 1 + (((Int(data[22]) >> 6) | (Int(data[23]) << 2) | ((Int(data[24]) & 0x0F) << 10)))
+                return (w, h)
+            default:
+                return nil
+            }
         case .unknown:
             return nil
         }
@@ -1000,14 +1086,17 @@ final class LocalGameServer {
         sendBytes(connection, response) { connection.cancel() }
     }
 
-    private func serveFile(_ fileURL: URL, method: String, headers: [String: String], on connection: NWConnection) {
+    private func serveFile(_ fileURL: URL, method: String, headers: [String: String], on connection: NWConnection, contentTypeOverride: String? = nil) {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
               let sizeNumber = attrs[.size] as? NSNumber else {
             sendSimple(connection, status: "404 Not Found", body: "Not found")
             return
         }
         let fileSize = UInt64(sizeNumber.uint64Value)
-        let contentType = contentType(for: fileURL.pathExtension)
+        // Build 94: the sniff can override the content type —
+        // a WebP under a .png name is served as image/webp,
+        // not image/png. Otherwise the extension decides.
+        let contentType = contentTypeOverride ?? contentType(for: fileURL.pathExtension)
 
         // Empty file: headers only, no body math (avoids UInt64
         // underflow on fileSize - 1 below).
