@@ -94,6 +94,7 @@ enum GameHealthCheck {
             guard let data = try? Data(contentsOf: systemURL),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return nil }
+            return json
         }()
 
         // 2. Missing referenced files.
