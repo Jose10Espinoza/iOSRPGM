@@ -281,7 +281,7 @@ struct GameSettingsSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 20) {
                     gameCard
                     displayCard
                     coverCard
@@ -294,6 +294,9 @@ struct GameSettingsSheet: View {
                 }
                 .padding(16)
             }
+            // Build 84: near-black screen so the cards stand out.
+            .scrollContentBackground(.hidden)
+            .background(SettingsScreenBackground())
             .navigationTitle("Game Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -330,19 +333,11 @@ struct GameSettingsSheet: View {
     }
 
     /// One settings card, same shape as the app Settings cards
-    /// (build 82): a title, a one-line description of what the
+    /// (build 82). The shared style lives in SettingsCard.swift
+    /// (build 84): a title, a one-line description of what the
     /// card does, and the controls.
     private func card<Content: View>(title: String, description: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.headline)
-            Text(description)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            content()
-        }
-        .padding(14)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        SettingsCard(title: title, description: description, content: content)
     }
 
     // MARK: - Game info
@@ -350,10 +345,14 @@ struct GameSettingsSheet: View {
     private var gameCard: some View {
         card(title: "Game", description: "What this game is and what the app knows about it.") {
             LabeledContent("Engine", value: game.engine.displayName)
+            SettingsCardDivider()
             LabeledContent("Folder", value: game.folderName)
+            SettingsCardDivider()
             LabeledContent("Plugins", value: pluginsLoadFailed ? "—" : "\(pluginCount)")
+            SettingsCardDivider()
             LabeledContent("Plugins backup", value: backupExists ? "Saved" : "None yet")
             if turnedOffCount > 0 {
+                SettingsCardDivider()
                 LabeledContent("Turned off by the check", value: "\(turnedOffCount)")
             }
         }
@@ -389,23 +388,24 @@ struct GameSettingsSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Button { showFileCoverPicker = true } label: {
-                Label("From Files", systemImage: "folder")
+            SettingsCardDivider()
+            SettingsActionRow(label: "From Files", systemImage: "folder") {
+                showFileCoverPicker = true
             }
-            Button { showPhotoCoverPicker = true } label: {
-                Label("From Gallery", systemImage: "photo")
+            SettingsCardDivider()
+            SettingsActionRow(label: "From Gallery", systemImage: "photo") {
+                showPhotoCoverPicker = true
             }
-            Button { showFolderCoverBrowser = true } label: {
-                Label("From Game Folder", systemImage: "folder.badge.plus")
+            SettingsCardDivider()
+            SettingsActionRow(label: "From Game Folder", systemImage: "folder.badge.plus") {
+                showFolderCoverBrowser = true
             }
-            Button {
+            SettingsCardDivider()
+            SettingsActionRow(label: "Default", systemImage: "arrow.uturn.backward", disabled: coverSource != .custom) {
                 GameCover.removeCustomCover(for: game)
                 coverSource = GameCover.source(for: game)
                 coverMessage = "Cover reset to the default."
-            } label: {
-                Label("Default", systemImage: "arrow.uturn.backward")
             }
-            .disabled(coverSource != .custom)
             if let coverMessage {
                 Text(coverMessage)
                     .font(.caption)
@@ -453,6 +453,7 @@ struct GameSettingsSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            SettingsCardDivider()
             Text("For a game imported before media conversion existed (or imported with conversion off): decodes every .ogg audio file to a playable .m4a and every .webm movie to a playable H.264 .mp4 next to it, in one pass, so the game plays audio and movies natively. The original .ogg and .webm files are kept. A big game takes a while — keep the app open. Files that fail to convert are skipped: failed audio falls back to the built-in decoder, and a movie that can't be decoded on this iPhone (VP9, or a corrupt file) is named in the debug log in the Files app with the PC ffmpeg fallback.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

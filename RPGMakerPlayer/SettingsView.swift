@@ -41,7 +41,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 20) {
                     if cardMatches("playing gamepad rotate scaling auto-rotate screen fit fill keyboard keybinds haptics touch") {
                         playingCard
                     }
@@ -62,6 +62,9 @@ struct SettingsView: View {
                 }
                 .padding(16)
             }
+            // Build 84: near-black screen so the cards stand out.
+            .scrollContentBackground(.hidden)
+            .background(SettingsScreenBackground())
             .searchable(text: $searchText, prompt: "Search settings")
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -96,19 +99,11 @@ struct SettingsView: View {
     }
 
     /// One settings card: a title, a one-line description of what
-    /// the card does, and the controls. The card, not a plain
+    /// the card does, and the controls. The shared style lives in
+    /// SettingsCard.swift (build 84) — the card, not a plain
     /// grouped list, is what makes this layout iOSRPGM's own.
     private func card<Content: View>(title: String, description: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.headline)
-            Text(description)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            content()
-        }
-        .padding(14)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        SettingsCard(title: title, description: description, content: content)
     }
 
     // MARK: - Playing
@@ -116,6 +111,7 @@ struct SettingsView: View {
     private var playingCard: some View {
         card(title: "Playing", description: "How the game plays and how the on-screen controls feel.") {
             Toggle("Auto-rotate in games", isOn: $settings.autoRotate)
+            SettingsCardDivider()
             VStack(alignment: .leading, spacing: 4) {
                 Text("Screen scaling")
                     .font(.subheadline)
@@ -128,11 +124,12 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Divider()
+            SettingsCardDivider()
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Gamepad size", value: String(format: "%.1fx", settings.padSize))
                 Slider(value: $settings.padSize, in: 0.8...1.4, step: 0.05)
             }
+            SettingsCardDivider()
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Gamepad opacity", value: "\(Int(settings.padOpacity * 100))%")
                 Slider(value: $settings.padOpacity, in: 0.3...1.0, step: 0.05)
@@ -140,25 +137,31 @@ struct SettingsView: View {
             Text("Gamepad size and opacity apply the next time you open a game.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            SettingsCardDivider()
             Toggle("Auto-activate gamepad", isOn: $settings.autoActivatePad)
+            SettingsCardDivider()
             Toggle("Haptics on pad press", isOn: $settings.hapticsEnabled)
+            SettingsCardDivider()
             Toggle("Touch game while pad is open", isOn: $settings.touchWithPad)
             Text("Turning off \"Touch game while pad is open\" makes the pad take over the screen — only its buttons work until you close it.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let currentGame {
+                SettingsCardDivider()
                 NavigationLink {
                     KeybindsView(game: currentGame)
                 } label: {
                     Label("Keybinds", systemImage: "key.fill")
                 }
             } else if games.count == 1, let game = games.first {
+                SettingsCardDivider()
                 NavigationLink {
                     KeybindsView(game: game)
                 } label: {
                     Label("Keybinds", systemImage: "key.fill")
                 }
             } else if !games.isEmpty {
+                SettingsCardDivider()
                 NavigationLink {
                     KeybindsGamePickerView(games: games)
                 } label: {
@@ -178,6 +181,7 @@ struct SettingsView: View {
     private var libraryCard: some View {
         card(title: "Library", description: "How your game collection looks.") {
             Toggle("Dark mode", isOn: $settings.darkMode)
+            SettingsCardDivider()
             VStack(alignment: .leading, spacing: 4) {
                 Text("Library layout")
                     .font(.subheadline)
@@ -198,6 +202,7 @@ struct SettingsView: View {
     private var storageCard: some View {
         card(title: "Storage", description: "What the app does with your files when games arrive and saves happen.") {
             Toggle("Convert media at import", isOn: $settings.convertMediaAtImport)
+            SettingsCardDivider()
             Toggle("Auto backup saves", isOn: $settings.autoBackupSaves)
             Text("Converting media at import makes each game's audio and movies playable files on disk — .ogg audio becomes .m4a and .webm movies become .mp4, both converted on the phone in one pass — so they play natively. When it's off, imports skip conversion and the game relies on the built-in decoder for audio while playing, and its title movies won't play at all. Auto backup saves a copy of your save data to Files (Documents/Saves) every time a game starts.")
                 .font(.caption)
@@ -210,19 +215,24 @@ struct SettingsView: View {
     private var aboutCard: some View {
         card(title: "About", description: "This app, its memory, and a way back to defaults.") {
             LabeledContent("App", value: "iOSRPGM")
+            SettingsCardDivider()
             LabeledContent("Version", value: AppBuildInfo.displayedBuildLabel)
+            SettingsCardDivider()
             LabeledContent("Platform", value: "iPhone")
+            SettingsCardDivider()
             LabeledContent("Memory available", value: memoryAvailableText)
+            SettingsCardDivider()
             LabeledContent("Open source libraries", value: "ZIPFoundation, libogg, libvorbis, libvpx, libnestegg, BZip2, Zstd, LZMA SDK, ogg-vorbis-decoder, lz-string")
             Text("Memory available is the headroom before iOS closes the app for using too much RAM, refreshed each time Settings opens.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Divider()
+            SettingsCardDivider()
             Button(role: .destructive) {
                 showResetConfirm = true
             } label: {
                 Label("Reset to Defaults", systemImage: "arrow.uturn.backward")
             }
+            SettingsCardDivider()
             LabeledContent("Build", value: "\(AppBuildInfo.displayedBuildNumber)")
             Text("The build installed on this phone. Check this number to confirm which build you are testing.")
                 .font(.caption)
