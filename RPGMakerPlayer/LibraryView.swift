@@ -111,186 +111,199 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if library.games.isEmpty {
-                    emptyView
-                } else if settings.libraryLayoutGrid {
-                    gridContent
-                } else {
-                    listContent
-                }
+            libraryContent
+        }
+        .confirmationDialog(
+            "Delete this game?",
+            isPresented: Binding(
+                get: { gamePendingDelete != nil },
+                set: { if !$0 { gamePendingDelete = nil } }
+            ),
+            presenting: gamePendingDelete
+        ) { game in
+            Button("Delete Game", role: .destructive) {
+                library.delete(game)
+                gamePendingDelete = nil
             }
-            // Build 75: no large title — the games start right
-            // under the top bar, which holds only the ⋯ menu.
-            // The debug-log button is gone: logs are Files-only
-            // now (the files are still written, see DebugLog).
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button { showSettings = true } label: {
-                            Label("Settings", systemImage: "gear")
-                        }
-                        Button { showStorageManager = true } label: {
-                            Label("Storage Manager", systemImage: "internaldrive")
-                        }
-                        Button { backupAllSaves() } label: {
-                            Label("Backup All Saves", systemImage: "arrow.down.doc")
-                        }
-                    } label: {
-                        Label("More", systemImage: "ellipsis.circle")
+            Button("Keep It", role: .cancel) { gamePendingDelete = nil }
+        } message: { game in
+            // Saves now live as files under Documents/Saves/
+            // <game>/, not in the game folder and not in the web
+            // view's storage, so deleting the folder does not
+            // delete saves — but a re-imported copy of the same
+            // game would pick those old saves back up.
+            Text("“\(game.title)” will be removed from this iPhone. Its save files are kept in Files → iOSRPGM → Saves, so re-importing the game later brings them back.")
+        }
+        .confirmationDialog(
+            "Delete this game?",
+            isPresented: Binding(
+                get: { gamePendingFullDelete != nil },
+                set: { if !$0 { gamePendingFullDelete = nil } }
+            ),
+            presenting: gamePendingFullDelete
+        ) { game in
+            Button("Delete Game", role: .destructive) {
+                library.deleteCompletely(game)
+                gamePendingFullDelete = nil
+            }
+            Button("Keep It", role: .cancel) { gamePendingFullDelete = nil }
+        } message: { game in
+            // Unlike the folder-only delete above, this one
+            // takes the saves and backups with it — the
+            // warning has to say so.
+            Text("“\(game.title)” will be removed from this iPhone, along with its save files and backups. This cannot be undone.")
+        }
+        .sheet(item: $detailGame) { game in
+            GameDetailView(game: game)
+        }
+        .sheet(item: $mediaBrowserTarget) { target in
+            MediaBrowserView(game: target.game, initialTab: target.initialTab)
+        }
+        .sheet(item: $savesGame) { game in
+            ManageSavesView(game: game)
+        }
+        .sheet(item: $updateGame) { game in
+            UpdateGameView(game: game) { url, _ in
+                updatePicked(url, for: game)
+            }
+        }
+        .sheet(item: $optionsGame) { game in
+            GameOptionsSheet(game: game)
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsView(settings: settings, games: library.games)
+        }
+        .sheet(isPresented: $showStorageManager) {
+            StorageManagerView(library: library)
+        }
+        .onAppear { library.refresh() }
+    }
+
+    /// The library content with the top bar, the import
+    /// overlay, the bottom bar, the import pickers and the
+    /// alerts. The sheets and delete dialogs live on `body`
+    /// (see above) so no single expression grows past what
+    /// the type-checker can handle — build 78: the extra
+    /// sheet + alert for Update Game pushed `body` over the
+    /// limit ("unable to type-check this expression in
+    /// reasonable time").
+    private var libraryContent: some View {
+        Group {
+            if library.games.isEmpty {
+                emptyView
+            } else if settings.libraryLayoutGrid {
+                gridContent
+            } else {
+                listContent
+            }
+        }
+        // Build 75: no large title — the games start right
+        // under the top bar, which holds only the ⋯ menu.
+        // The debug-log button is gone: logs are Files-only
+        // now (the files are still written, see DebugLog).
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button { showSettings = true } label: {
+                        Label("Settings", systemImage: "gear")
                     }
-                    .disabled(library.isImporting)
+                    Button { showStorageManager = true } label: {
+                        Label("Storage Manager", systemImage: "internaldrive")
+                    }
+                    Button { backupAllSaves() } label: {
+                        Label("Backup All Saves", systemImage: "arrow.down.doc")
+                    }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
                 }
+                .disabled(library.isImporting)
             }
-            .overlay {
-                if library.isImporting {
-                    importOverlay
-                }
+        }
+        .overlay {
+            if library.isImporting {
+                importOverlay
             }
-            // Build 75: Add Game is pinned to a bottom bar in all
-            // three states (empty, grid, list). The import menu
-            // opens upward from it.
-            .safeAreaInset(edge: .bottom) {
-                bottomBar
+        }
+        // Build 75: Add Game is pinned to a bottom bar in all
+        // three states (empty, grid, list). The import menu
+        // opens upward from it.
+        .safeAreaInset(edge: .bottom) {
+            bottomBar
+        }
+        .fileImporter(
+            isPresented: $showArchiveImporter,
+            allowedContentTypes: [.zip, .sevenZip, .apk],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { importPickedFile(url) }
+            case .failure(let error):
+                library.importError = detailedError(error, sourceURL: nil, fileInfo: "The Files picker itself failed.")
             }
-            .fileImporter(
-                isPresented: $showArchiveImporter,
-                allowedContentTypes: [.zip, .sevenZip, .apk],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first { importPickedFile(url) }
-                case .failure(let error):
-                    library.importError = detailedError(error, sourceURL: nil, fileInfo: "The Files picker itself failed.")
-                }
+        }
+        .fileImporter(
+            isPresented: $showFolderImporter,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { importPickedFolder(url) }
+            case .failure(let error):
+                library.importError = detailedError(error, sourceURL: nil, fileInfo: "The Files picker itself failed.")
             }
-            .fileImporter(
-                isPresented: $showFolderImporter,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first { importPickedFolder(url) }
-                case .failure(let error):
-                    library.importError = detailedError(error, sourceURL: nil, fileInfo: "The Files picker itself failed.")
-                }
+        }
+        .alert(
+            "Couldn't import that game",
+            isPresented: Binding(
+                get: { library.importError != nil },
+                set: { if !$0 { library.importError = nil } }
+            )
+        ) {
+            Button("OK") { library.importError = nil }
+        } message: {
+            Text(library.importError ?? "")
+        }
+        .alert(
+            "Couldn't update that game",
+            isPresented: Binding(
+                get: { updateError != nil },
+                set: { if !$0 { updateError = nil } }
+            )
+        ) {
+            Button("OK") { updateError = nil }
+        } message: {
+            Text(updateError ?? "")
+        }
+        .alert(
+            "Backup All Saves",
+            isPresented: Binding(
+                get: { backupMessage != nil },
+                set: { if !$0 { backupMessage = nil } }
+            )
+        ) {
+            Button("OK") { backupMessage = nil }
+        } message: {
+            Text(backupMessage ?? "")
+        }
+        .alert(
+            "Plugin compatibility",
+            isPresented: Binding(
+                get: { importSummary != nil },
+                set: { if !$0 { importSummary = nil } }
+            )
+        ) {
+            Button("Open Plugins") {
+                if let game = importSummaryGame { optionsGame = game }
+                importSummary = nil
             }
-            .alert(
-                "Couldn't import that game",
-                isPresented: Binding(
-                    get: { library.importError != nil },
-                    set: { if !$0 { library.importError = nil } }
-                )
-            ) {
-                Button("OK") { library.importError = nil }
-            } message: {
-                Text(library.importError ?? "")
-            }
-            .alert(
-                "Couldn't update that game",
-                isPresented: Binding(
-                    get: { updateError != nil },
-                    set: { if !$0 { updateError = nil } }
-                )
-            ) {
-                Button("OK") { updateError = nil }
-            } message: {
-                Text(updateError ?? "")
-            }
-            .alert(
-                "Backup All Saves",
-                isPresented: Binding(
-                    get: { backupMessage != nil },
-                    set: { if !$0 { backupMessage = nil } }
-                )
-            ) {
-                Button("OK") { backupMessage = nil }
-            } message: {
-                Text(backupMessage ?? "")
-            }
-            .alert(
-                "Plugin compatibility",
-                isPresented: Binding(
-                    get: { importSummary != nil },
-                    set: { if !$0 { importSummary = nil } }
-                )
-            ) {
-                Button("Open Plugins") {
-                    if let game = importSummaryGame { optionsGame = game }
-                    importSummary = nil
-                }
-                Button("OK", role: .cancel) { importSummary = nil }
-            } message: {
-                Text(importSummary ?? "")
-            }
-            .confirmationDialog(
-                "Delete this game?",
-                isPresented: Binding(
-                    get: { gamePendingDelete != nil },
-                    set: { if !$0 { gamePendingDelete = nil } }
-                ),
-                presenting: gamePendingDelete
-            ) { game in
-                Button("Delete Game", role: .destructive) {
-                    library.delete(game)
-                    gamePendingDelete = nil
-                }
-                Button("Keep It", role: .cancel) { gamePendingDelete = nil }
-            } message: { game in
-                // Saves now live as files under Documents/Saves/
-                // <game>/, not in the game folder and not in the web
-                // view's storage, so deleting the folder does not
-                // delete saves — but a re-imported copy of the same
-                // game would pick those old saves back up.
-                Text("“\(game.title)” will be removed from this iPhone. Its save files are kept in Files → iOSRPGM → Saves, so re-importing the game later brings them back.")
-            }
-            .confirmationDialog(
-                "Delete this game?",
-                isPresented: Binding(
-                    get: { gamePendingFullDelete != nil },
-                    set: { if !$0 { gamePendingFullDelete = nil } }
-                ),
-                presenting: gamePendingFullDelete
-            ) { game in
-                Button("Delete Game", role: .destructive) {
-                    library.deleteCompletely(game)
-                    gamePendingFullDelete = nil
-                }
-                Button("Keep It", role: .cancel) { gamePendingFullDelete = nil }
-            } message: { game in
-                // Unlike the folder-only delete above, this one
-                // takes the saves and backups with it — the
-                // warning has to say so.
-                Text("“\(game.title)” will be removed from this iPhone, along with its save files and backups. This cannot be undone.")
-            }
-            .sheet(item: $detailGame) { game in
-                GameDetailView(game: game)
-            }
-            .sheet(item: $mediaBrowserTarget) { target in
-                MediaBrowserView(game: target.game, initialTab: target.initialTab)
-            }
-            .sheet(item: $savesGame) { game in
-                ManageSavesView(game: game)
-            }
-            .sheet(item: $updateGame) { game in
-                UpdateGameView(game: game) { url, _ in
-                    updatePicked(url, for: game)
-                }
-            }
-            .sheet(item: $optionsGame) { game in
-                GameOptionsSheet(game: game)
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsView(settings: settings, games: library.games)
-            }
-            .sheet(isPresented: $showStorageManager) {
-                StorageManagerView(library: library)
-            }
-            .onAppear { library.refresh() }
+            Button("OK", role: .cancel) { importSummary = nil }
+        } message: {
+            Text(importSummary ?? "")
         }
     }
+
 
     // MARK: - Empty state
 
