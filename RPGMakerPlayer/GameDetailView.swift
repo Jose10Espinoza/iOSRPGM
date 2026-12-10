@@ -26,6 +26,15 @@ struct GameDetailView: View {
     let game: GameInfo
 
     @Environment(\.dismiss) private var dismiss
+    /// Build 90: the rotation-reliable orientation signal.
+    /// On iPhone verticalSizeClass is .regular in portrait and
+    /// .compact in landscape, and it updates on rotation on all
+    /// models including Max. This is NOT horizontalSizeClass —
+    /// that is the unreliable one build 89 avoided. GeometryReader
+    /// width > height is also not a reliable rotation signal
+    /// (build 89): it let the layout switch but the CoverImage
+    /// kept a stale landscape frame when rotating back.
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// Build 81: observed so the Favorite button re-renders when
     /// the flag changes (here or from the long-press menu).
     @ObservedObject private var settings = AppSettings.shared
@@ -70,16 +79,21 @@ struct GameDetailView: View {
 
     var body: some View {
         NavigationStack {
-            // Build 89: landscape is a two-column layout. The cover
-            // sizes itself from the available width (build 86), so
-            // in landscape the ~900pt-wide screen made it ~900pt
-            // wide x ~675pt tall with everything below it in one
-            // tall column and most of the wide screen unused.
-            // GeometryReader checks width > height — do NOT use
-            // horizontalSizeClass, it is unreliable on Max-model
-            // iPhones in landscape.
+            // Build 90: orientation comes from verticalSizeClass
+            // (see the property above), not from the GeometryReader
+            // — the GeometryReader now only supplies the width the
+            // landscape left column needs. The content is keyed by
+            // orientation with .id(), so SwiftUI destroys and
+            // recreates it — including the CoverImage and its
+            // internal GeometryReader — on every flip, and the
+            // cover re-computes its frame for the new width
+            // instead of keeping a stale landscape size when
+            // rotating back to portrait. The @State (profile,
+            // sheets, passcode) lives on this view, outside the
+            // keyed content, so nothing is lost on a flip.
             GeometryReader { geo in
-                detailContent(isLandscape: geo.size.width > geo.size.height, width: geo.size.width)
+                detailContent(isLandscape: verticalSizeClass == .compact, width: geo.size.width)
+                    .id(verticalSizeClass == .compact)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

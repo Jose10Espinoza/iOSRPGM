@@ -31,6 +31,12 @@ struct LibraryView: View {
     @ObservedObject var library: GameLibrary
     @EnvironmentObject var settings: AppSettings
     @Environment(\.colorScheme) private var colorScheme
+    /// Build 90: the rotation-reliable orientation signal for
+    /// the grid column count (same as the detail page).
+    /// verticalSizeClass is .regular in portrait and .compact
+    /// in landscape on iPhone, and it updates on rotation on
+    /// all models including Max. This is NOT horizontalSizeClass.
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var showArchiveImporter = false
     @State private var showFolderImporter = false
@@ -386,44 +392,46 @@ struct LibraryView: View {
     // MARK: - Grid layout
 
     private var gridContent: some View {
-        // Build 89: 3 columns in landscape. The grid used 2 columns
-        // in both orientations, so in landscape each card was ~430pt
-        // wide and the covers were enormous. GeometryReader checks
-        // width > height — the same orientation check as the detail
-        // page; do NOT use horizontalSizeClass, it is unreliable
-        // on Max-model iPhones in landscape.
-        GeometryReader { geo in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Build 75: search is the first row, at the top;
-                    // Add Game is pinned to the bottom bar instead.
-                    searchField
+        // Build 90: 3 columns in landscape, 2 in portrait, driven
+        // by verticalSizeClass (see the property above) — the
+        // build 89 GeometryReader width > height check is gone;
+        // it switched the count but a stale geometry could leave
+        // the cards sized for the wrong orientation. The grid is
+        // keyed by orientation with .id(), so it is recreated
+        // with fresh card widths on every flip. The search field,
+        // chips, and Continue Playing row sit outside the keyed
+        // grid, so typing and focus are not lost on a rotation.
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Build 75: search is the first row, at the top;
+                // Add Game is pinned to the bottom bar instead.
+                searchField
 
-                    // Build 81: collection chips under search (hidden
-                    // when there are no collections).
-                    collectionChips
+                // Build 81: collection chips under search (hidden
+                // when there are no collections).
+                collectionChips
 
-                    if let game = continuePlayingGame {
-                        continuePlayingRow(game)
-                    }
+                if let game = continuePlayingGame {
+                    continuePlayingRow(game)
+                }
 
-                    LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: geo.size.width > geo.size.height ? 3 : 2),
-                        spacing: 16
-                    ) {
-                        ForEach(filteredGames) { game in
-                            gameCard(game)
-                        }
-                    }
-
-                    if filteredGames.isEmpty {
-                        Text("No games match \"\(searchText)\".")
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 8)
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: verticalSizeClass == .compact ? 3 : 2),
+                    spacing: 16
+                ) {
+                    ForEach(filteredGames) { game in
+                        gameCard(game)
                     }
                 }
-                .padding(16)
+                .id(verticalSizeClass == .compact)
+
+                if filteredGames.isEmpty {
+                    Text("No games match \"\(searchText)\".")
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 8)
+                }
             }
+            .padding(16)
         }
         .background(themeBackground)
     }
@@ -538,6 +546,16 @@ struct LibraryView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    // Build 90: the title takes the remaining width
+                    // after the cover and wraps to its 2-line limit
+                    // inside the card. Without this the title sized
+                    // to its unwrapped intrinsic width (one long
+                    // line) once the play button and its Spacer
+                    // were removed in build 86, so it ran off the
+                    // card's right edge and was clipped — the card
+                    // was not symmetrical. No play button is
+                    // re-added; the cover stays 96x72.
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     // Build 86: the small play button is gone — the
                     // whole card is already a button that opens the
                     // game, so the icon was redundant. The Spacer
@@ -717,6 +735,12 @@ struct LibraryView: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
+                                // Build 90: same bound as the grid
+                                // card — the title takes the row
+                                // width and wraps instead of sizing
+                                // to its unwrapped intrinsic width
+                                // and clipping at the right edge.
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 // Build 86: the small play button is
                                 // gone here too (same as the grid
                                 // layout's Continue Playing card) —
