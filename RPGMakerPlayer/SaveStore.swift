@@ -1009,7 +1009,7 @@ enum SaveStore {
             }
             DebugLog.log("saves: import finished — 0 imported, \(skipped.count) skipped, profile \"\(profile)\" still has \(total) file(s)")
             throw NSError(domain: "RPGMakerPlayer", code: 6,
-                          userInfo: [NSLocalizedDescriptionKey: "No save files were found in that import (the file had \(entries.count) entr\(entries.count == 1 ? "y" : "ies")). Backups are a zip of bare-named saves (file1, global, …) — the debug log lists everything that was in it."])
+                          userInfo: [NSLocalizedDescriptionKey: "No save files were found in that import (the file had \(entries.count) entr\(entries.count == 1 ? "y" : "ies")). Backups are a zip of bare-named saves (file1, global, …) — the debug log in Files lists everything that was in it."])
         }
         DebugLog.log("saves: imported \(imported) save file(s) into profile \"\(profile)\" for \"\(game.folderName)\" — profile now has \(total) file(s)\(skipped.isEmpty ? "" : "; skipped \(skipped.count): \(skipped.joined(separator: ", "))")")
         // Name the remap outcome: how many above-20 slots got a

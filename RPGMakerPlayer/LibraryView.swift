@@ -19,6 +19,12 @@ private extension UTType {
 /// with accumulated play time, a prominent Add Game button, and a
 /// ⋯ menu (Settings, Storage Manager, Backup All Saves). The
 /// long-press "Plugins & Settings" per-game menu still works.
+///
+/// Build 75: no large title (the games start right under the top
+/// bar); search is the first row at the top; Add Game is pinned
+/// to a bottom bar; no in-app log viewer — the debug and errors
+/// logs are written to Documents as before and read in the Files
+/// app.
 struct LibraryView: View {
     @ObservedObject var library: GameLibrary
     @EnvironmentObject var settings: AppSettings
@@ -37,8 +43,6 @@ struct LibraryView: View {
     /// or the detail page).
     @State private var savesGame: GameInfo?
     @State private var gamePendingDelete: GameInfo?
-    @State private var showDebugLog = false
-    @State private var debugLogText = ""
     @State private var optionsGame: GameInfo?
     @State private var searchText = ""
     @State private var showSettings = false
@@ -87,16 +91,11 @@ struct LibraryView: View {
                     listContent
                 }
             }
-            .navigationTitle("iOSRPGM")
+            // Build 75: no large title — the games start right
+            // under the top bar, which holds only the ⋯ menu.
+            // The debug-log button is gone: logs are Files-only
+            // now (the files are still written, see DebugLog).
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        debugLogText = DebugLog.read()
-                        showDebugLog = true
-                    } label: {
-                        Label("Debug Log", systemImage: "doc.text")
-                    }
-                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button { showSettings = true } label: {
@@ -118,6 +117,12 @@ struct LibraryView: View {
                 if library.isImporting {
                     importOverlay
                 }
+            }
+            // Build 75: Add Game is pinned to a bottom bar in all
+            // three states (empty, grid, list). The import menu
+            // opens upward from it.
+            .safeAreaInset(edge: .bottom) {
+                bottomBar
             }
             .fileImporter(
                 isPresented: $showArchiveImporter,
@@ -216,26 +221,6 @@ struct LibraryView: View {
             .sheet(isPresented: $showStorageManager) {
                 StorageManagerView(library: library)
             }
-            .sheet(isPresented: $showDebugLog) {
-                NavigationStack {
-                    ScrollView {
-                        Text(debugLogText)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                    }
-                    .navigationTitle("Debug Log")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { showDebugLog = false }
-                        }
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("Copy") { UIPasteboard.general.string = debugLogText }
-                        }
-                    }
-                }
-            }
             .onAppear { library.refresh() }
         }
     }
@@ -249,11 +234,21 @@ struct LibraryView: View {
                 systemImage: "gamecontroller",
                 description: Text("Import a ZIP, 7z or APK of an RPG Maker MV or MZ game, import a folder you already extracted, or drop a game folder into Games in the Files app.")
             )
-            addGameButton
-                .padding(.horizontal, 32)
+            // Build 75: no Add Game button here any more — it is
+            // pinned to the bottom bar for all three states.
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(themeBackground)
+    }
+
+    /// Build 75: the bottom bar that pins Add Game to the bottom
+    /// of the library in every state. The import menu opens
+    /// upward from it.
+    private var bottomBar: some View {
+        addGameButton
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.bar)
     }
 
     // MARK: - Grid layout
@@ -261,7 +256,8 @@ struct LibraryView: View {
     private var gridContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                addGameButton
+                // Build 75: search is the first row, at the top;
+                // Add Game is pinned to the bottom bar instead.
                 searchField
 
                 if let game = continuePlayingGame {
@@ -289,8 +285,9 @@ struct LibraryView: View {
     }
 
     /// Build 17: the search field lives in the scroll content,
-    /// right under Add Game — `.searchable` put it at the bottom
-    /// of the screen on this phone, so it is not used here.
+    /// at the top of the library (build 75) — `.searchable` put
+    /// it at the bottom of the screen on this phone, so it is not
+    /// used here.
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
@@ -329,11 +326,15 @@ struct LibraryView: View {
         .disabled(library.isImporting)
     }
 
+    /// Build 75: the "Continue Playing" label sits INSIDE the
+    /// card, as a small caption at the top of the card, instead
+    /// of a headline above it.
     private func continuePlayingRow(_ game: GameInfo) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Continue Playing")
-                .font(.headline)
-            Button { detailGame = game } label: {
+        Button { detailGame = game } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Continue Playing")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     CoverImage(game: game)
                         .frame(width: 96, height: 72)
@@ -352,11 +353,11 @@ struct LibraryView: View {
                         .font(.title2)
                         .foregroundStyle(accentGrey)
                 }
-                .padding(10)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
             }
-            .buttonStyle(.plain)
+            .padding(10)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
         }
+        .buttonStyle(.plain)
     }
 
     private func gameCard(_ game: GameInfo) -> some View {
@@ -416,26 +417,30 @@ struct LibraryView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
             }
-            Section {
-                addGameButton
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
-            }
+            // Build 75: no Add Game section here — it is pinned
+            // to the bottom bar. The "Continue Playing" label
+            // sits inside the row, not as a section header above
+            // it.
             if let game = continuePlayingGame {
-                Section("Continue Playing") {
+                Section {
                     Button { detailGame = game } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(game.title)
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
-                                Text(AppSettings.formattedPlayTime(for: game.folderName))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Continue Playing")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(game.title)
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                    Text(AppSettings.formattedPlayTime(for: game.folderName))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "play.circle.fill")
+                                    .foregroundStyle(accentGrey)
                             }
-                            Spacer()
-                            Image(systemName: "play.circle.fill")
-                                .foregroundStyle(accentGrey)
                         }
                     }
                     .buttonStyle(.plain)

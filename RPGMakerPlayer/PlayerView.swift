@@ -1592,7 +1592,7 @@ struct GameWebView: UIViewRepresentable {
 /// the game is the floating ball menu (FloatingBallMenu) — the old
 /// top bar (back / reload / gamepad toggle / controller name) is
 /// gone; everything it did lives in the ball menu now (Reload,
-/// Gamepad, View Logs, Exit). The optional on-screen pad and the
+/// Gamepad, Exit). The optional on-screen pad and the
 /// optional on-screen keyboard sit below it.
 struct PlayerView: View {
     let game: GameInfo
@@ -1606,7 +1606,6 @@ struct PlayerView: View {
     @State private var keyboardEcho = ""
     @State private var showExitConfirm = false
     @State private var showSettings = false
-    @State private var showDebugLog = false
     @State private var showTrainer = false
     @State private var showKeybinds = false
     /// The visual pad layout (build 28): positions + looks, per game.
@@ -1695,7 +1694,6 @@ struct PlayerView: View {
                 keyboardOn: $keyboardOn,
                 controllerName: controllers.controllerName,
                 onSettings: { showSettings = true },
-                onViewLogs: { showDebugLog = true },
                 onTrainer: { showTrainer = true },
                 onKeybinds: { showKeybinds = true },
                 onEditControls: { editingPad = true; showPad = true },
@@ -1792,9 +1790,6 @@ struct PlayerView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsView(settings: settings)
-        }
-        .sheet(isPresented: $showDebugLog) {
-            DebugLogView()
         }
         .sheet(isPresented: $showTrainer) {
             TrainerView(game: game) { script in
@@ -1952,31 +1947,8 @@ struct PlayerView: View {
     }
 }
 
-/// The debug log viewer (same content as the library's Debug Log
-/// button). The ball menu opens this in-game via "View Logs".
-struct DebugLogView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var logText = ""
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                Text(logText)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-            .navigationTitle("Debug Log")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Copy") { UIPasteboard.general.string = logText }
-                }
-            }
-            .onAppear { logText = DebugLog.read() }
-        }
-    }
-}
+/// The debug log writer is DebugLog (top of this file) — the log
+/// files are still written to Documents and read in the Files app.
+/// Build 75 removed the in-app log viewer (DebugLogView) that used
+/// to live here: the ball menu's "View Logs" entry is gone, so
+/// there is no in-app way to read the logs any more.

@@ -16,7 +16,6 @@ struct FloatingBallMenu: View {
     @Binding var keyboardOn: Bool
     var controllerName: String?
     var onSettings: () -> Void
-    var onViewLogs: () -> Void
     var onTrainer: () -> Void
     var onKeybinds: () -> Void
     var onEditControls: () -> Void
@@ -97,17 +96,18 @@ struct FloatingBallMenu: View {
     /// is dragged low or near a side. The buttons use this
     /// icon language and order: red X to close, keyboard, grey
     /// gamepad, brown terminal for the Trainer, gear, reload arrow;
-    /// the iOSRPGM-only actions (Keybinds, Edit Controls, View
-    /// Logs, Exit) follow in the same row. Tapping a button runs
-    /// its action and closes the menu; the X just closes it. Every
-    /// button carries an accessibility label so VoiceOver still
-    /// names the action. When a controller is connected, a
-    /// gamepad icon with a green dot rides at the end of the pill
-    /// (not a button) with the controller's name as its label.
+    /// the iOSRPGM-only actions (Keybinds, Edit Controls, Exit)
+    /// follow in the same row. Tapping a button runs its action
+    /// and closes the menu; the X just closes it. Every button
+    /// carries an accessibility label so VoiceOver still names
+    /// the action. When a controller is connected, a gamepad icon
+    /// with a green dot rides at the end of the pill (not a
+    /// button) with the controller's name as its label.
     private func sideMenu(geometry geo: GeometryProxy) -> some View {
-        // 10 action buttons, plus the controller indicator when a
-        // controller is connected.
-        let count = controllerName == nil ? 10 : 11
+        // Build 75: 9 action buttons (View Logs is gone — logs
+        // are Files-only now), plus the controller indicator when
+        // a controller is connected.
+        let count = controllerName == nil ? 9 : 10
         let pillWidth = CGFloat(count) * buttonSize
             + CGFloat(count - 1) * buttonSpacing
             + pillPadding * 2
@@ -143,9 +143,6 @@ struct FloatingBallMenu: View {
             }
             menuButton("Settings", systemImage: "gear", tint: .gray) {
                 onSettings()
-            }
-            menuButton("View Logs", systemImage: "doc.text", tint: .gray) {
-                onViewLogs()
             }
             menuButton("Reload", systemImage: "arrow.clockwise", tint: .gray) {
                 onReload()

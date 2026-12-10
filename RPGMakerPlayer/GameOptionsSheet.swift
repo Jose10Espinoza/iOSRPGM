@@ -7,8 +7,10 @@ import UniformTypeIdentifiers
 ///
 /// Two tabs: Plugins (the main content — an on/off toggle per plugin
 /// in js/plugins.js) and Settings (game info, restore the plugins.js
-/// backup, view the debug log). Changes take effect the next time the
-/// game is opened — nothing here touches a running game.
+/// backup). Changes take effect the next time the game is opened —
+/// nothing here touches a running game. Build 75: the "View Debug
+/// Log" entry is gone — logs are read in the Files app now, not
+/// in the app.
 struct GameOptionsSheet: View {
     let game: GameInfo
 
@@ -20,8 +22,6 @@ struct GameOptionsSheet: View {
     @State private var loadFailed = false
     @State private var backupExists = false
     @State private var errorMessage: String?
-    @State private var showDebugLog = false
-    @State private var debugLogText = ""
     @State private var isConvertingMedia = false
     @State private var convertFile = ""
     @State private var convertDone = 0
@@ -99,26 +99,6 @@ struct GameOptionsSheet: View {
             }
             .sheet(isPresented: $showFolderCoverBrowser) {
                 GameFolderCoverBrowser(game: game)
-            }
-            .sheet(isPresented: $showDebugLog) {
-                NavigationStack {
-                    ScrollView {
-                        Text(debugLogText)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                    }
-                    .navigationTitle("Debug Log")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { showDebugLog = false }
-                        }
-                        ToolbarItem(placement: .primaryAction) {
-                            Button("Copy") { UIPasteboard.general.string = debugLogText }
-                        }
-                    }
-                }
             }
         }
     }
@@ -243,14 +223,8 @@ struct GameOptionsSheet: View {
                     Label("Restore plugins.js from backup", systemImage: "arrow.uturn.backward")
                 }
                 .disabled(!backupExists)
-                Button {
-                    debugLogText = DebugLog.read()
-                    showDebugLog = true
-                } label: {
-                    Label("View Debug Log", systemImage: "doc.text")
-                }
             } footer: {
-                Text("Restoring puts back the original plugins.js from before your first change, and deletes the backup. Audio: this build decodes the game's .ogg files in the player (built-in Vorbis decoder) — if you still hear nothing, check the debug log for an 'ogg' line.")
+                Text("Restoring puts back the original plugins.js from before your first change, and deletes the backup. Audio: this build decodes the game's .ogg files in the player (built-in Vorbis decoder) — if you still hear nothing, check iOSRPGM-debug.log in the Files app for an 'ogg' line.")
             }
             Section {
                 HStack(spacing: 12) {
@@ -328,7 +302,7 @@ struct GameOptionsSheet: View {
             } header: {
                 Text("Media")
             } footer: {
-                Text("For a game imported before media conversion existed (or imported with conversion off): decodes every .ogg audio file to a playable .m4a and every .webm movie to a playable H.264 .mp4 next to it, in one pass, so the game plays audio and movies natively. The original .ogg and .webm files are kept. A big game takes a while — keep the app open. Files that fail to convert are skipped: failed audio falls back to the built-in decoder, and a movie that can't be decoded on this iPhone (VP9, or a corrupt file) is named in the debug log with the PC ffmpeg fallback.")
+                Text("For a game imported before media conversion existed (or imported with conversion off): decodes every .ogg audio file to a playable .m4a and every .webm movie to a playable H.264 .mp4 next to it, in one pass, so the game plays audio and movies natively. The original .ogg and .webm files are kept. A big game takes a while — keep the app open. Files that fail to convert are skipped: failed audio falls back to the built-in decoder, and a movie that can't be decoded on this iPhone (VP9, or a corrupt file) is named in the debug log in the Files app with the PC ffmpeg fallback.")
             }
             if let errorMessage {
                 Section {
@@ -432,7 +406,7 @@ struct GameOptionsSheet: View {
                     if !result.videoFailed.isEmpty {
                         let names = result.videoFailed.prefix(3).joined(separator: ", ")
                         let more = result.videoFailed.count > 3 ? " (+\(result.videoFailed.count - 3) more)" : ""
-                        parts.append("\(names)\(more) (video — needs the PC ffmpeg step, see the debug log)")
+                        parts.append("\(names)\(more) (video — needs the PC ffmpeg step, see the debug log in Files)")
                     }
                     convertResult = "Done — \(result.totalConverted) of \(result.totalFiles) converted (\(result.totalSkipped) already converted). \(result.totalFailed.count) failed: \(parts.joined(separator: "; "))"
                 }
