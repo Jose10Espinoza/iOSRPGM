@@ -139,10 +139,29 @@ struct PadLayout: Codable, Equatable {
 /// reproduces build 26's pad exactly (D-pad bottom-left, Menu /
 /// custom keys / Cancel / OK bottom-right), so nothing moves for
 /// existing users until they open the visual editor.
+///
+/// Build 83: positions are derived from the buttons' REAL
+/// diameters (style.size × the pad-size scale), not from fixed
+/// fractions — the old fixed 0.055 spacing let the A/W/P/T keys
+/// overlap once the scale grew, and the D-pad (190pt) hung off
+/// the left edge at scale 1.4. Every position below is computed
+/// in points at a view size and then stored as a fraction, so a
+/// layout stays correct at any scale and on any screen.
 enum PadLayoutStore {
     private static func key(for folderName: String) -> String {
         "padlayout.v1.\(folderName)"
     }
+
+    /// Reference player-view size used when the real size is not
+    /// known yet (PlayerView init / Reset). The real landscape
+    /// phone is wider and taller than this, so fractions derived
+    /// here stay on-screen there: point distances only grow with
+    /// a wider/taller view.
+    static let referenceViewSize = CGSize(width: 800, height: 400)
+
+    /// Gap kept between neighbouring buttons, and between a
+    /// button and a screen edge, in the default layout.
+    private static let layoutGap: CGFloat = 8
 
     /// The default layout for a game's bindings: the D-pad, Menu,
     /// Cancel and OK in build 26's spots, plus one button per
@@ -150,7 +169,13 @@ enum PadLayoutStore {
     /// above the A/B cluster. Shift / Page Up / Page Down have no
     /// pad button by default (build 26 didn't show them either) —
     /// they can be added from the visual editor's + button.
-    static func defaults(for bindings: KeyBindings) -> PadLayout {
+    ///
+    /// Positions come from `repositioned`, so they are derived
+    /// from the real button diameters at `scale`: at scale 1.0
+    /// this reproduces the old spots; at 1.4 the D-pad, the
+    /// custom-key row and the Cancel/OK pair are all re-spaced
+    /// and still fully on-screen with gaps.
+    static func defaults(for bindings: KeyBindings, scale: CGFloat = 1.0, viewSize: CGSize = referenceViewSize) -> PadLayout {
         var buttons: [PadButtonLayout] = [
             PadButtonLayout(id: UUID(), actionId: "dpad", x: 0.13, y: 0.74,
                             style: PadButtonStyle(size: 190)),
@@ -161,17 +186,15 @@ enum PadLayoutStore {
             PadButtonLayout(id: UUID(), actionId: "ok", x: 0.925, y: 0.85,
                             style: PadButtonStyle(size: 68)),
         ]
-        let shown = bindings.customKeys.filter { $0.showOnPad }
-        for (index, custom) in shown.enumerated() {
-            // A row above the A/B cluster, right-aligned, ~48pt
-            // apart (about 0.055 of a landscape phone's width).
-            let x = 0.88 - CGFloat(shown.count - 1 - index) * 0.055
+        for custom in bindings.customKeys.filter({ $0.showOnPad }) {
             buttons.append(PadButtonLayout(
-                id: UUID(), actionId: "key_\(custom.keyCode)", x: x, y: 0.70,
+                id: UUID(), actionId: "key_\(custom.keyCode)", x: 0.88, y: 0.70,
                 style: PadButtonStyle(size: 40)
             ))
         }
-        return PadLayout(buttons: buttons)
+        // The x/y above are placeholders — repositioned derives
+        // the real positions from the diameters.
+        return repositioned(buttons, scale: scale, viewSize: viewSize)
     }
 
     /// Load the layout, synced to the current bindings: standard
@@ -179,13 +202,19 @@ enum PadLayoutStore {
     /// keys that are gone or hidden are dropped. A layout that was
     /// saved before this build (there is none — layouts are new
     /// in build 28) would fall back to defaults.
-    static func layout(for folderName: String, bindings: KeyBindings) -> PadLayout {
+    ///
+    /// Build 83: a saved layout that overlaps or hangs off-screen
+    /// (Jose's current one does both — A/W/P/T merged, X/Enter
+    /// merged, D-pad cut off) is re-derived on load instead of
+    /// silently kept: positions only, each button keeps its style
+    /// and action.
+    static func layout(for folderName: String, bindings: KeyBindings, scale: CGFloat = 1.0, viewSize: CGSize = referenceViewSize) -> PadLayout {
         let d = UserDefaults.standard
         guard let data = d.data(forKey: key(for: folderName)),
               let decoded = try? JSONDecoder().decode(PadLayout.self, from: data) else {
-            return defaults(for: bindings)
+            return defaults(for: bindings, scale: scale, viewSize: viewSize)
         }
-        return synced(decoded, with: bindings)
+        return repaired(synced(decoded, with: bindings, scale: scale, viewSize: viewSize), scale: scale, viewSize: viewSize)
     }
 
     static func save(_ layout: PadLayout, for folderName: String) {
@@ -196,6 +225,168 @@ enum PadLayoutStore {
 
     static func reset(for folderName: String) {
         UserDefaults.standard.removeObject(forKey: key(for: folderName))
+    }
+
+    /// Return the layout unchanged when it is already fine; when
+    /// a button overlaps another or hangs off-screen, re-derive
+    /// the positions (styles and actions are kept).
+    static func repaired(_ layout: PadLayout, scale: CGFloat, viewSize: CGSize = referenceViewSize) -> PadLayout {
+        hasOverlapOrOffScreen(layout, scale: scale, viewSize: viewSize)
+            ? repositioned(layout.buttons, scale: scale, viewSize: viewSize)
+            : layout
+    }
+
+    /// True when any button overlaps another (centre distance
+    /// less than the two radii) or hangs off-screen (any part
+    /// outside the view). The trigger is actual overlap /
+    /// off-screen, not the 8pt gap — a layout the user dragged
+    /// tight but valid is left alone.
+    static func hasOverlapOrOffScreen(_ layout: PadLayout, scale: CGFloat, viewSize: CGSize) -> Bool {
+        let w = viewSize.width, h = viewSize.height
+        let discs = layout.buttons.map { entry in
+            (x: entry.x * w, y: entry.y * h, r: entry.style.size * scale / 2)
+        }
+        for disc in discs {
+            if disc.x < disc.r || disc.x > w - disc.r
+                || disc.y < disc.r || disc.y > h - disc.r {
+                return true
+            }
+        }
+        for i in discs.indices {
+            for j in (i + 1)..<discs.count {
+                let dx = discs[i].x - discs[j].x
+                let dy = discs[i].y - discs[j].y
+                if (dx * dx + dy * dy).squareRoot() < discs[i].r + discs[j].r {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Assign corrected positions to a button set, by role, from
+    /// the buttons' real diameters (style.size × scale) at the
+    /// given view size. Every button ends up fully on-screen with
+    /// at least an 8pt gap to its neighbours. Styles, actionIds
+    /// and ids are kept — only positions change. Used by
+    /// `defaults` and by the load-time repair.
+    ///
+    /// - D-pad: bottom-left, centre at least (radius + 8pt) from
+    ///   the left and bottom edges.
+    /// - OK: bottom-right, same margin. Cancel: left of OK on the
+    ///   same baseline, centres at least (cancel radius + OK
+    ///   radius + 8pt) apart.
+    /// - Menu: build 26's spot (0.93, 0.60), radius-clamped.
+    /// - Everything else (custom keys, duplicates): a row above
+    ///   the OK/Cancel baseline, right-to-left, centre-to-centre
+    ///   spacing = the two diameters / 2 + 8pt, ending left of
+    ///   the menu; it wraps to a row above when it would reach
+    ///   the D-pad.
+    static func repositioned(_ buttons: [PadButtonLayout], scale: CGFloat, viewSize: CGSize) -> PadLayout {
+        let w = viewSize.width, h = viewSize.height
+        let gap: CGFloat = 8
+        func radius(_ entry: PadButtonLayout) -> CGFloat { entry.style.size * scale / 2 }
+        var placed = buttons
+        func setPosition(_ entry: PadButtonLayout, _ centre: CGPoint) {
+            guard let i = placed.firstIndex(where: { $0.id == entry.id }) else { return }
+            placed[i].x = centre.x / w
+            placed[i].y = centre.y / h
+        }
+        // First occurrence of each standard action takes the
+        // standard spot; any extra copies join the custom row.
+        var dpad: PadButtonLayout?
+        var ok: PadButtonLayout?
+        var cancel: PadButtonLayout?
+        var menu: PadButtonLayout?
+        var row: [PadButtonLayout] = []
+        for entry in buttons {
+            switch entry.actionId {
+            case "dpad" where dpad == nil: dpad = entry
+            case "ok" where ok == nil: ok = entry
+            case "cancel" where cancel == nil: cancel = entry
+            case "menu" where menu == nil: menu = entry
+            default: row.append(entry)
+            }
+        }
+        // D-pad: bottom-left, fully on-screen.
+        var dpadRightEdge: CGFloat = 0
+        if let dpad {
+            let r = radius(dpad)
+            let centre = CGPoint(x: r + gap, y: h - (r + gap))
+            setPosition(dpad, centre)
+            dpadRightEdge = centre.x + r
+        }
+        // OK: bottom-right, fully on-screen.
+        var okCentre = CGPoint(x: w - gap, y: h - gap)
+        var okR: CGFloat = 0
+        if let ok {
+            okR = radius(ok)
+            okCentre = CGPoint(x: w - (okR + gap), y: h - (okR + gap))
+            setPosition(ok, okCentre)
+        }
+        // Cancel: left of OK on the same baseline. When OK is
+        // missing, Cancel takes the bottom-right corner itself.
+        var anchorY = h
+        var anchorR: CGFloat = 0
+        if let cancel {
+            let r = radius(cancel)
+            let centre: CGPoint
+            if ok != nil {
+                centre = CGPoint(x: okCentre.x - (r + okR + gap), y: okCentre.y)
+            } else {
+                centre = CGPoint(x: w - (r + gap), y: h - (r + gap))
+            }
+            setPosition(cancel, centre)
+            anchorY = centre.y
+            anchorR = max(anchorR, r)
+        }
+        if ok != nil {
+            anchorY = okCentre.y
+            anchorR = max(anchorR, okR)
+        }
+        // Menu: build 26's spot, radius-clamped inside the view.
+        var menuCentre = CGPoint(x: 0.93 * w, y: 0.60 * h)
+        var menuR: CGFloat = 0
+        if let menu {
+            menuR = radius(menu)
+            menuCentre = CGPoint(
+                x: min(max(0.93 * w, menuR + gap), w - (menuR + gap)),
+                y: min(max(0.60 * h, menuR + gap), h - (menuR + gap))
+            )
+            setPosition(menu, menuCentre)
+        }
+        // Custom row: right-to-left above the OK/Cancel baseline,
+        // ending left of the menu, wrapping above when it would
+        // reach the D-pad.
+        if !row.isEmpty {
+            let maxKeyR = row.map(radius).max() ?? 0
+            var rowY: CGFloat
+            if ok != nil || cancel != nil {
+                rowY = anchorY - (anchorR + maxKeyR + 12)
+            } else {
+                rowY = h - (maxKeyR + gap)
+            }
+            rowY = max(rowY, maxKeyR + gap)
+            let rightEdge: CGFloat = menu != nil
+                ? menuCentre.x - (menuR + gap)
+                : w - gap
+            var cursorX = rightEdge
+            for entry in row {
+                let r = radius(entry)
+                var centreX = cursorX - r
+                let leftBound = dpadRightEdge + r + gap
+                if centreX < leftBound {
+                    // Wrap to a row above and start again at the
+                    // right edge.
+                    rowY = max(rowY - (maxKeyR * 2 + 12), maxKeyR + gap)
+                    cursorX = rightEdge
+                    centreX = max(cursorX - r, leftBound)
+                }
+                setPosition(entry, CGPoint(x: centreX, y: rowY))
+                cursorX = centreX - r - gap
+            }
+        }
+        return PadLayout(buttons: placed)
     }
 
     /// Bring a layout in line with the current bindings — called
@@ -213,12 +404,12 @@ enum PadLayoutStore {
     ///   layout) — restoring it here would make Delete look
     ///   broken. Fresh layouts get the standard buttons from
     ///   `defaults`, and Reset restores them.
-    static func synced(_ layout: PadLayout, with bindings: KeyBindings) -> PadLayout {
+    static func synced(_ layout: PadLayout, with bindings: KeyBindings, scale: CGFloat = 1.0, viewSize: CGSize = referenceViewSize) -> PadLayout {
         var buttons = layout.buttons
         for custom in bindings.customKeys where custom.showOnPad {
             let actionId = "key_\(custom.keyCode)"
             if !buttons.contains(where: { $0.actionId == actionId }) {
-                let spot = freeSpot(in: PadLayout(buttons: buttons), preferred: CGPoint(x: 0.88, y: 0.70))
+                let spot = freeSpot(in: PadLayout(buttons: buttons), preferred: CGPoint(x: 0.88, y: 0.70), newRadius: 20 * scale, scale: scale, viewSize: viewSize)
                 buttons.append(PadButtonLayout(
                     id: UUID(), actionId: actionId, x: spot.x, y: spot.y,
                     style: PadButtonStyle(size: 40)
@@ -237,37 +428,47 @@ enum PadLayoutStore {
     /// A free spot for a new button, near `preferred` (fractions
     /// of the player view). Tries the preferred spot, then a grid
     /// of candidates across the lower half of the screen, and
-    /// takes the first whose centre is at least 80pt from every
-    /// existing button's centre (at the given view size). Falls
-    /// back to the preferred spot when the screen is crowded.
-    static func freeSpot(in layout: PadLayout, preferred: CGPoint, viewSize: CGSize = CGSize(width: 800, height: 400)) -> CGPoint {
-        let minDistance: CGFloat = 80
+    /// takes the first whose centre is at least (existing radius
+    /// + new radius + 8pt) from every existing button's centre
+    /// (at the given view size and scale). The returned spot is
+    /// radius-clamped, so the new button is fully on-screen.
+    /// Falls back to the preferred spot when the screen is
+    /// crowded.
+    static func freeSpot(in layout: PadLayout, preferred: CGPoint, newRadius: CGFloat, scale: CGFloat, viewSize: CGSize = referenceViewSize) -> CGPoint {
         func isFree(_ point: CGPoint) -> Bool {
             layout.buttons.allSatisfy { entry in
+                let r = entry.style.size * scale / 2
                 let dx = (entry.x - point.x) * viewSize.width
                 let dy = (entry.y - point.y) * viewSize.height
-                return (dx * dx + dy * dy).squareRoot() >= minDistance
+                return (dx * dx + dy * dy).squareRoot() >= r + newRadius + 8
             }
         }
-        if isFree(preferred) { return preferred }
+        let clampedPreferred = clamped(preferred, radius: newRadius, viewSize: viewSize)
+        if isFree(clampedPreferred) { return clampedPreferred }
         // Candidates: a coarse grid over the lower two-thirds.
         for y in stride(from: 0.55, through: 0.9, by: 0.1) {
             for x in stride(from: 0.5, through: 0.95, by: 0.05) {
-                let candidate = CGPoint(x: x, y: y)
+                let candidate = clamped(CGPoint(x: x, y: y), radius: newRadius, viewSize: viewSize)
                 if isFree(candidate) { return candidate }
             }
         }
         for y in stride(from: 0.2, through: 0.9, by: 0.1) {
             for x in stride(from: 0.1, through: 0.95, by: 0.05) {
-                let candidate = CGPoint(x: x, y: y)
+                let candidate = clamped(CGPoint(x: x, y: y), radius: newRadius, viewSize: viewSize)
                 if isFree(candidate) { return candidate }
             }
         }
-        return preferred
+        return clampedPreferred
     }
 
-    /// Clamp a dragged position so the button stays on screen.
-    static func clamped(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: min(max(point.x, 0.04), 0.96), y: min(max(point.y, 0.08), 0.95))
+    /// Clamp a dragged position so the WHOLE button stays on
+    /// screen: the centre must sit at least (radius + 8pt) from
+    /// every edge. Fractions, so it works at any view size. The
+    /// old centre-only clamp (x 0.04–0.96) let a large button
+    /// hang off the screen; this one cannot.
+    static func clamped(_ point: CGPoint, radius: CGFloat, viewSize: CGSize) -> CGPoint {
+        let mx = min((radius + 8) / viewSize.width, 0.5)
+        let my = min((radius + 8) / viewSize.height, 0.5)
+        return CGPoint(x: min(max(point.x, mx), 1 - mx), y: min(max(point.y, my), 1 - my))
     }
 }

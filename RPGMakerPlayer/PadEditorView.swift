@@ -120,17 +120,32 @@ struct PadEditOverlay: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
                     draggingId = entry.id
-                    dragTranslation = value.translation
+                    // Build 83: clamp the LIVE drag too, so the
+                    // button can never even look partially
+                    // off-screen while it is being dragged — the
+                    // clamp is radius-aware (centre at least
+                    // radius + 8pt from every edge).
+                    let diameter = entry.style.size * scale
+                    let proposed = CGPoint(
+                        x: entry.x + value.translation.width / size.width,
+                        y: entry.y + value.translation.height / size.height
+                    )
+                    let clamped = PadLayoutStore.clamped(proposed, radius: diameter / 2, viewSize: size)
+                    dragTranslation = CGSize(
+                        width: (clamped.x - entry.x) * size.width,
+                        height: (clamped.y - entry.y) * size.height
+                    )
                 }
                 .onEnded { value in
                     let moved = abs(value.translation.width) > 10 || abs(value.translation.height) > 10
                     draggingId = nil
                     dragTranslation = .zero
                     if moved {
+                        let diameter = entry.style.size * scale
                         let next = PadLayoutStore.clamped(CGPoint(
                             x: entry.x + value.translation.width / size.width,
                             y: entry.y + value.translation.height / size.height
-                        ))
+                        ), radius: diameter / 2, viewSize: size)
                         if let index = layout.buttons.firstIndex(where: { $0.id == entry.id }) {
                             layout.buttons[index].x = next.x
                             layout.buttons[index].y = next.y

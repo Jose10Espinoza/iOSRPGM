@@ -1626,7 +1626,7 @@ struct PlayerView: View {
         DebugLog.log("opening game \"\(game.title)\" folder=\"\(game.folderName)\" profile=\"\(SaveStore.activeProfile(for: game))\"")
         _player = StateObject(wrappedValue: GamePlayer(game: game, profile: SaveStore.activeProfile(for: game)))
         let bindings = KeyBindingsStore.bindings(for: game.folderName)
-        _padLayout = State(initialValue: PadLayoutStore.layout(for: game.folderName, bindings: bindings))
+        _padLayout = State(initialValue: PadLayoutStore.layout(for: game.folderName, bindings: bindings, scale: AppSettings.shared.padSize))
     }
 
     var body: some View {
@@ -1689,17 +1689,24 @@ struct PlayerView: View {
             // any edge; tap it for the menu. It sits above the
             // touch-swallowing layer so it stays tappable while the
             // pad is open.
-            FloatingBallMenu(
-                showPad: $showPad,
-                keyboardOn: $keyboardOn,
-                controllerName: controllers.controllerName,
-                onSettings: { showSettings = true },
-                onTrainer: { showTrainer = true },
-                onKeybinds: { showKeybinds = true },
-                onEditControls: { editingPad = true; showPad = true },
-                onReload: { player.reload() },
-                onExit: { showExitConfirm = true }
-            )
+            // Build 83: hidden entirely (ball AND pill) while the
+            // visual editor is open — a dragged button could go
+            // under the pill or the ball, where it cannot be seen
+            // or positioned. The Edit Controls top bar is the only
+            // chrome in edit mode; the ball returns when it closes.
+            if !editingPad {
+                FloatingBallMenu(
+                    showPad: $showPad,
+                    keyboardOn: $keyboardOn,
+                    controllerName: controllers.controllerName,
+                    onSettings: { showSettings = true },
+                    onTrainer: { showTrainer = true },
+                    onKeybinds: { showKeybinds = true },
+                    onEditControls: { editingPad = true; showPad = true },
+                    onReload: { player.reload() },
+                    onExit: { showExitConfirm = true }
+                )
+            }
 
             // The on-screen pad, positioned from the per-game
             // layout (build 28). In edit mode it is replaced by
@@ -1829,6 +1836,15 @@ struct PlayerView: View {
                 }
             }
         }
+        .onChange(of: settings.padSize) { _, newScale in
+            // Build 83: the pad-size slider grows every button but
+            // not the spacing between them — a layout that was fine
+            // at 1.0x can overlap at 1.4x. Re-derive the positions
+            // when (and only when) the layout is actually broken
+            // at the new size; a valid dragged layout is untouched.
+            padLayout = PadLayoutStore.repaired(padLayout, scale: newScale)
+            savePadLayout()
+        }
         .onAppear {
             controllers.onAction = { action, pressed in player.sendAction(action, pressed: pressed) }
             controllers.bindings = player.keyBindings
@@ -1908,8 +1924,11 @@ struct PlayerView: View {
 
     /// Restore the default layout (positions + looks). Key
     /// mappings are untouched — only the layout resets.
+    /// Build 83: the default is derived from the real button
+    /// diameters at the current pad size, so Reset always gives
+    /// the corrected, non-overlapping layout.
     private func resetPadLayout() {
-        padLayout = PadLayoutStore.defaults(for: player.keyBindings)
+        padLayout = PadLayoutStore.defaults(for: player.keyBindings, scale: settings.padSize)
         savePadLayout()
     }
 
@@ -1918,7 +1937,7 @@ struct PlayerView: View {
     /// gains or loses its pad button). Called when the player
     /// opens (via init) and whenever the keybinds change.
     private func syncPadLayout() {
-        padLayout = PadLayoutStore.synced(padLayout, with: player.keyBindings)
+        padLayout = PadLayoutStore.synced(padLayout, with: player.keyBindings, scale: settings.padSize)
     }
 
     /// Add a button (ball → Edit Controls → +): a new custom key
@@ -1936,7 +1955,7 @@ struct PlayerView: View {
             KeyBindingsStore.save(bindings, for: game.folderName)
         }
         player.refreshKeyBindings()
-        let spot = PadLayoutStore.freeSpot(in: padLayout, preferred: CGPoint(x: 0.88, y: 0.62))
+        let spot = PadLayoutStore.freeSpot(in: padLayout, preferred: CGPoint(x: 0.88, y: 0.62), newRadius: 24 * settings.padSize, scale: settings.padSize)
         let entry = PadButtonLayout(
             id: UUID(), actionId: "key_\(code)", x: spot.x, y: spot.y,
             style: PadButtonStyle(size: 48)

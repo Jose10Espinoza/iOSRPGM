@@ -238,6 +238,12 @@ struct MediaBrowserView: View {
     @State private var selection = Set<MediaItem>()
     @State private var videoItem: MediaItem?
     @State private var playingSequence: MediaSequence?
+    /// Build 83: the full-screen image viewer — a snapshot of the
+    /// current tab's filtered items plus the index being viewed.
+    /// The snapshot is taken when the viewer opens, so a search
+    /// change behind it cannot shift the list under the viewer.
+    @State private var viewerItems: [MediaItem] = []
+    @State private var viewerIndex: Int?
     @State private var shareURLs: [URL]?
     @StateObject private var audio = MediaAudioPlayer()
 
@@ -322,6 +328,15 @@ struct MediaBrowserView: View {
             }
             .fullScreenCover(item: $videoItem) { item in
                 VideoPlayerSheet(url: item.playURL ?? item.url, title: item.name)
+            }
+            // Build 83: tap an image to view it full-screen.
+            .fullScreenCover(isPresented: Binding(
+                get: { viewerIndex != nil },
+                set: { if !$0 { viewerIndex = nil } }
+            )) {
+                if let viewerIndex {
+                    ImageViewerView(items: viewerItems, startIndex: viewerIndex, gameRoot: game.rootURL)
+                }
             }
             .sheet(item: $playingSequence) { sequence in
                 SequencePlayerView(sequence: sequence, gameRoot: game.rootURL)
@@ -454,6 +469,12 @@ struct MediaBrowserView: View {
         .onTapGesture {
             if isSelecting {
                 if selection.contains(item) { selection.remove(item) } else { selection.insert(item) }
+            } else {
+                // Build 83: tapping an image (outside Select mode)
+                // opens it full-screen. Select mode still toggles
+                // selection, as before.
+                viewerItems = filteredItems
+                viewerIndex = filteredItems.firstIndex(of: item)
             }
         }
     }
@@ -825,6 +846,274 @@ private struct SequencePlayerView: View {
             guard let data = AssetDecrypter.decryptedData(for: url, gameRoot: gameRoot),
                   let loaded = UIImage(data: data) else { return }
             DispatchQueue.main.async { image = loaded }
+        }
+    }
+}
+
+// MARK: - Image viewer
+
+/// One image full-screen (build 83): the image aspect-fit on a
+/// black background, pinch-to-zoom (double-tap toggles), the
+/// filename up top, swipe left/right or the chevrons to move
+/// through the tab's items, Done to close, Share to hand the
+/// image to the share sheet. Images load on demand, one at a
+/// time, decrypted the same way the grid thumbnails are — a
+/// still-encrypted file decodes with the key from System.json.
+private struct ImageViewerView: View {
+    let items: [MediaItem]
+    let startIndex: Int
+    let gameRoot: URL
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var index: Int
+    @State private var image: UIImage?
+    @State private var loadFailed = false
+    @State private var zoomScale: CGFloat = 1
+    @State private var shareURLs: [URL]?
+
+    init(items: [MediaItem], startIndex: Int, gameRoot: URL) {
+        self.items = items
+        self.startIndex = startIndex
+        self.gameRoot = gameRoot
+        _index = State(initialValue: startIndex)
+    }
+
+    private var item: MediaItem { items[index] }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let image {
+                    ZoomableImageView(image: image, zoomScale: $zoomScale)
+                        .ignoresSafeArea()
+                } else if loadFailed {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.largeTitle)
+                        Text("Couldn't load this image")
+                            .font(.headline)
+                    }
+                    .foregroundStyle(.white)
+                } else {
+                    ProgressView()
+                        .tint(.white)
+                }
+                // Bottom bar: previous / position / next.
+                VStack {
+                    Spacer()
+                    HStack(spacing: 32) {
+                        Button { step(-1) } label: {
+                            Image(systemName: "chevron.left.circle.fill")
+                                .font(.largeTitle)
+                        }
+                        .disabled(index == 0)
+                        Text("\(index + 1) of \(items.count)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .monospacedDigit()
+                        Button { step(1) } label: {
+                            Image(systemName: "chevron.right.circle.fill")
+                                .font(.largeTitle)
+                        }
+                        .disabled(index == items.count - 1)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.bottom, 12)
+                }
+            }
+            .navigationTitle(item.url.lastPathComponent)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        shareURLs = [AssetDecrypter.shareableURL(for: item.playURL ?? item.url, gameRoot: gameRoot)].compactMap { $0 }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("Share")
+                }
+            }
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(Color.black, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            // Swipe to the next/previous image — only when zoomed
+            // right out, so a drag while zoomed in pans the image
+            // instead of changing it.
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onEnded { value in
+                        guard zoomScale <= 1.01,
+                              abs(value.translation.width) > 60,
+                              abs(value.translation.height) < 40 else { return }
+                        step(value.translation.width < 0 ? 1 : -1)
+                    }
+            )
+            .onAppear { load() }
+            .onChange(of: index) { _, _ in
+                zoomScale = 1
+                load()
+            }
+            .sheet(isPresented: Binding(
+                get: { shareURLs != nil },
+                set: { if !$0 { shareURLs = nil } }
+            )) {
+                if let shareURLs {
+                    ShareSheet(urls: shareURLs)
+                }
+            }
+        }
+    }
+
+    private func step(_ direction: Int) {
+        let next = index + direction
+        guard next >= 0, next < items.count else { return }
+        index = next
+    }
+
+    /// Load the current image at full resolution (bounded to
+    /// 2048px on the long side), decrypted when needed.
+    private func load() {
+        image = nil
+        loadFailed = false
+        let url = item.url
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let data = AssetDecrypter.decryptedData(for: url, gameRoot: gameRoot),
+                  let loaded = UIImage(data: data) else {
+                DispatchQueue.main.async { loadFailed = true }
+                return
+            }
+            let full = downsampled(loaded, maxDimension: 2048)
+            DispatchQueue.main.async { image = full }
+        }
+    }
+
+    private func downsampled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxDimension else { return image }
+        let scale = maxDimension / longest
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+}
+
+/// Pinch-to-zoom image in a UIScrollView (build 83). The scroll
+/// view is the reliable way to get pinch zoom + pan: SwiftUI's
+/// MagnificationGesture fights the viewer's swipe gesture.
+/// The coordinator only re-lays-out when the IMAGE changes —
+/// resetting the zoom on every zoom-scale change would snap the
+/// image back to 1x mid-pinch.
+private struct ZoomableImageView: UIViewRepresentable {
+    let image: UIImage?
+    @Binding var zoomScale: CGFloat
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.delegate = context.coordinator
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 4
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.backgroundColor = .black
+        scroll.bouncesZoom = true
+        let imageView = UIImageView()
+        imageView.contentMode = .scaleAspectFit
+        imageView.clipsToBounds = true
+        scroll.addSubview(imageView)
+        context.coordinator.imageView = imageView
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTapped(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        // Only re-layout when the image itself changed or the
+        // view rotated (bounds changed); a zoom change flows back
+        // through the binding and must NOT reset the scroll view.
+        let imageChanged = context.coordinator.currentImage !== image
+        let boundsChanged = context.coordinator.layoutSize != scroll.bounds.size
+        guard imageChanged || boundsChanged else { return }
+        context.coordinator.currentImage = image
+        context.coordinator.layoutSize = scroll.bounds.size
+        let imageView = context.coordinator.imageView
+        imageView?.image = image
+        guard let image else {
+            imageView?.frame = .zero
+            scroll.contentSize = .zero
+            return
+        }
+        let bounds = scroll.bounds.size
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let fit = AVMakeRect(aspectRatio: image.size, insideRect: CGRect(origin: .zero, size: bounds))
+        imageView?.frame = fit
+        scroll.contentSize = fit.size
+        scroll.zoomScale = 1
+        centreImage(in: scroll)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(zoomScale: $zoomScale)
+    }
+
+    private func centreImage(in scroll: UIScrollView) {
+        guard let imageView = (scroll.delegate as? Coordinator)?.imageView else { return }
+        let bounds = scroll.bounds.size
+        let frame = imageView.frame
+        let x = frame.width < bounds.width ? (bounds.width - frame.width) / 2 : 0
+        let y = frame.height < bounds.height ? (bounds.height - frame.height) / 2 : 0
+        imageView.center = CGPoint(x: frame.width / 2 + x, y: frame.height / 2 + y)
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var imageView: UIImageView?
+        var currentImage: UIImage?
+        var layoutSize: CGSize = .zero
+        var zoomScale: Binding<CGFloat>
+
+        init(zoomScale: Binding<CGFloat>) {
+            self.zoomScale = zoomScale
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            zoomScale.wrappedValue = scrollView.zoomScale
+            // Keep the image centred when it is smaller than the
+            // scroll view (zoomed right out).
+            guard let imageView else { return }
+            let bounds = scrollView.bounds.size
+            let frame = imageView.frame
+            let x = frame.width < bounds.width ? (bounds.width - frame.width) / 2 : 0
+            let y = frame.height < bounds.height ? (bounds.height - frame.height) / 2 : 0
+            imageView.center = CGPoint(x: frame.width / 2 + x, y: frame.height / 2 + y)
+        }
+
+        /// Double-tap toggles between fit and 2.5x, centred on
+        /// the tap point.
+        @objc func doubleTapped(_ recognizer: UITapGestureRecognizer) {
+            guard let scroll = recognizer.view as? UIScrollView else { return }
+            if scroll.zoomScale > 1.01 {
+                scroll.setZoomScale(1, animated: true)
+            } else {
+                let point = recognizer.location(in: scroll)
+                let zoomRect = CGRect(
+                    x: point.x - scroll.bounds.width / 5,
+                    y: point.y - scroll.bounds.height / 5,
+                    width: scroll.bounds.width / 2.5,
+                    height: scroll.bounds.height / 2.5
+                )
+                scroll.zoom(to: zoomRect, animated: true)
+            }
         }
     }
 }

@@ -1077,12 +1077,19 @@ struct CoverImage: View {
 
     var body: some View {
         ZStack {
-            // Dark backdrop behind the letterboxed image.
+            // Dark backdrop behind the image (visible only while
+            // it loads) and behind the initials placeholder.
             Color(red: 0.11, green: 0.11, blue: 0.118)
             if let image {
+                // Build 83: aspect-FILL into the fixed 4:3 frame,
+                // clipped — every card is the same size. The old
+                // scaledToFit letterboxed each image at its own
+                // aspect ratio, so a wide banner was short and a
+                // tall portrait was tall, and the cards were
+                // different heights.
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFit()
+                    .scaledToFill()
             } else {
                 LinearGradient(
                     colors: [Color(red: 0.35, green: 0.35, blue: 0.36), Color(red: 0.15, green: 0.15, blue: 0.16)],
@@ -1094,6 +1101,7 @@ struct CoverImage: View {
             }
         }
         .aspectRatio(4 / 3, contentMode: .fit)
+        .clipped()
         .onAppear { load() }
         .onReceive(NotificationCenter.default.publisher(for: GameCover.didChangeNotification)) { note in
             guard let folder = note.object as? String, folder == game.folderName else { return }
