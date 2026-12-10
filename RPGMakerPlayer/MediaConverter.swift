@@ -160,7 +160,7 @@ enum MediaConverter {
     /// WHICH step failed (read / decode / encode) and the actual
     /// error. The first 20 failures are logged in full, then a
     /// running count with a breakdown every 50 failures.
-    static func convertGameAudio(oggFiles: [URL], progress: @escaping ImportProgress) async -> AudioOutcome {
+    static func convertGameAudio(oggFiles: [URL], gameRoot: URL, progress: @escaping ImportProgress) async -> AudioOutcome {
         let total = oggFiles.count
         let reporter = ConversionReporter(total: total, progress: progress)
         let startedAt = ContinuousClock.now
@@ -186,13 +186,28 @@ enum MediaConverter {
                         // carries its own index.
                         let fileIndex = index + 1
                         let fileName = oggURL.lastPathComponent
+                        // Build 98 — game-relative path (not just
+                        // the file name): same-named files in
+                        // different folders (e.g. se/ and bgs/)
+                        // are indistinguishable by name alone, and
+                        // the 192 kHz file that trapped
+                        // PcmNormalizer on builds 95/97 was
+                        // invisible in the log for exactly that
+                        // reason. Falls back to the file name if
+                        // the URL is ever outside the game root.
+                        let relPath: String
+                        if oggURL.path.hasPrefix(gameRoot.path + "/") {
+                            relPath = String(oggURL.path.dropFirst(gameRoot.path.count + 1))
+                        } else {
+                            relPath = fileName
+                        }
                         index += laneCount
-                        DebugLog.log("media convert audio \(fileIndex)/\(total) \(fileName) started")
+                        DebugLog.log("media convert audio \(fileIndex)/\(total) \(relPath) started")
                         let m4aURL = oggURL.deletingPathExtension().appendingPathExtension("m4a")
                         if FileManager.default.fileExists(atPath: m4aURL.path) {
                             result.skipped += 1
                             await reporter.fileDone(name: fileName, skipped: true)
-                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(fileName) finished — skipped (.m4a already exists)")
+                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(relPath) finished — skipped (.m4a already exists)")
                             continue
                         }
                         let size = (try? FileManager.default.attributesOfItem(atPath: oggURL.path)[.size] as? NSNumber)?.intValue ?? -1
@@ -202,7 +217,7 @@ enum MediaConverter {
                             let oggData = try Data(contentsOf: oggURL)
                             let decodeStart = ContinuousClock.now
                             result.readMs += readStart.duration(to: decodeStart) / .milliseconds(1)
-                            let timing = try await convertFile(oggData: oggData, oggURL: oggURL, destination: m4aURL, name: oggURL.lastPathComponent, lane: &state, info: &info)
+                            let timing = try await convertFile(oggData: oggData, oggURL: oggURL, destination: m4aURL, name: relPath, lane: &state, info: &info)
                             result.decodeMs += timing.decodeMs
                             result.encodeMs += timing.encodeMs
                             // Which strategy won — for the summary
@@ -213,7 +228,7 @@ enum MediaConverter {
                             else if timing.strategy == .assetWriter { result.recoveredViaAssetWriter += 1 }
                             result.converted += 1
                             await reporter.fileDone(name: fileName, skipped: false)
-                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(fileName) finished")
+                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(relPath) finished")
                         } catch {
                             // Which step failed: Data(contentsOf:)
                             // throws a plain NSError (read); anything
@@ -244,7 +259,7 @@ enum MediaConverter {
                             await reporter.fileFailed(
                                 name: fileName, size: size,
                                 step: step, error: error, info: info.description)
-                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(fileName) finished — failed")
+                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(relPath) finished — failed")
                         }
                     }
                     return result
@@ -435,6 +450,15 @@ enum MediaConverter {
                 }
             }
         }
+
+        // Build 98 — log the file's native rate/channels with
+        // its game-relative path (not just the file name):
+        // same-named files in different folders (e.g. se/ and
+        // bgs/) are indistinguishable by name alone, and the
+        // rate is what decides the normalize path — the 192 kHz
+        // file that trapped PcmNormalizer on builds 95/97 was
+        // invisible in the log for exactly that reason.
+        DebugLog.log("media convert audio \(name): \(source.rate) Hz, \(source.channels)ch")
 
         var failures: [String] = []
         for strategy in [EncodeStrategy.aacConverter, .alacConverter, .assetWriter] {
@@ -1113,11 +1137,23 @@ enum MediaConverter {
             }
             // Drop fully consumed input frames, keeping the
             // fractional position.
-            let consumed = Int(srcPos)
-            if consumed > 0 {
-                pending.removeFirst(consumed * inChannels)
-                pendingFrames -= consumed
-                srcPos -= Double(consumed)
+            // Build 98 — clamp the drop: at input rates above
+            // 44.1 kHz, ratio > 1, so srcPos can overshoot
+            // pendingFrames (192 kHz, ratio 4.354: the loop
+            // exits with srcPos up to pendingFrames - 1 + ratio,
+            // so Int(srcPos) can be 4097 against 4096 held) and
+            // the old removeFirst(consumed) trapped with
+            // EXC_BREAKPOINT ("can't remove more items than it
+            // contains") — builds 95/97, crash reports
+            // 2026-12-10 01:25:37 and 02:12:44, inRate 192000,
+            // consumed 4097, pending.count 8192. Dropping only
+            // what is held is correct for decimation: the
+            // leftover offset carries into the next chunk.
+            let drop = min(Int(srcPos), pendingFrames)
+            if drop > 0 {
+                pending.removeFirst(drop * inChannels)
+                pendingFrames -= drop
+                srcPos -= Double(drop)
             }
             if isLast {
                 // Emit the tail up to the last input frame,
@@ -1394,7 +1430,7 @@ private struct DecodedInfo {
         // time — movies are big). Each phase reports into the same
         // combined progress: the audio phase's done counts from 0,
         // the video phase's from oggFiles.count.
-        let audioOutcome = await convertGameAudio(oggFiles: oggFiles) { _, file, done, _, detail in
+        let audioOutcome = await convertGameAudio(oggFiles: oggFiles, gameRoot: gameRoot) { _, file, done, _, detail in
             progress("Converting media", file, done, combinedTotal, detail)
         }
         result.audioConverted = audioOutcome.converted
