@@ -296,36 +296,49 @@ struct PasscodeEntryView: View {
     }
 }
 
-/// The keypad itself: 1–9 in a 3×3 grid, then blank, 0, delete.
+/// The keypad itself: 1–9 in three rows, then blank, 0, delete.
 /// Ignores input once 6 digits are in (the entry view is about
 /// to call onComplete); the parent clears the code to re-enable.
+///
+/// The rows are built by a helper, not a nested ForEach with
+/// arithmetic — the nested version failed the type-checker
+/// ("unable to type-check this expression in reasonable time",
+/// same as build 78's LibraryView body).
 private struct PasscodeKeypad: View {
     @Binding var code: String
 
     var body: some View {
         VStack(spacing: 12) {
-            ForEach(0..<3) { row in
-                HStack(spacing: 20) {
-                    ForEach(1...3) { col in
-                        keyButton(String(row * 3 + col))
-                    }
-                }
-            }
+            keyRow(["1", "2", "3"])
+            keyRow(["4", "5", "6"])
+            keyRow(["7", "8", "9"])
             HStack(spacing: 20) {
                 // Blank slot keeps 0 centred under 8.
                 Color.clear.frame(width: 72, height: 72)
                 keyButton("0")
-                Button {
-                    if !code.isEmpty { code.removeLast() }
-                } label: {
-                    Image(systemName: "delete.left")
-                        .font(.title2)
-                        .frame(width: 72, height: 72)
-                        .background(.quaternary, in: Circle())
-                }
-                .buttonStyle(.plain)
+                deleteButton
             }
         }
+    }
+
+    private func keyRow(_ digits: [String]) -> some View {
+        HStack(spacing: 20) {
+            ForEach(digits, id: \.self) { digit in
+                keyButton(digit)
+            }
+        }
+    }
+
+    private var deleteButton: some View {
+        Button {
+            if !code.isEmpty { code.removeLast() }
+        } label: {
+            Image(systemName: "delete.left")
+                .font(.title2)
+                .frame(width: 72, height: 72)
+                .background(.quaternary, in: Circle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func keyButton(_ digit: String) -> some View {
