@@ -69,7 +69,7 @@ struct UpdateGameView: View {
             }
             .fileImporter(
                 isPresented: $showArchivePicker,
-                allowedContentTypes: [.zip, .sevenZip, .apk],
+                allowedContentTypes: [.zip, .sevenZip, .rar, .apk],
                 allowsMultipleSelection: false
             ) { result in
                 switch result {

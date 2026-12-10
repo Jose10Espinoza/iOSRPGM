@@ -3,13 +3,17 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// Archive types the import picker accepts (build 41): ZIP, 7z
-/// and APK alongside each other. There is no system 7z or APK
-/// type, so both are declared from their extension — 7z conforms
-/// to .archive, APK conforms to .zip because an APK is a ZIP.
-/// Not private: UpdateGameView.swift (build 78) uses the same
-/// types for its "Choose New Version" picker.
+/// and APK alongside each other. There is no system 7z, RAR or APK
+/// type, so all three are declared from their extension — 7z and
+/// RAR conform to .archive, APK conforms to .zip because an APK is
+/// a ZIP. Build 95: RAR was importable since build 94 but was
+/// missing from the picker, so a normally-named .rar was greyed
+/// out and unpickable — only a misnamed ".rar.apk" could be
+/// picked at all. Not private: UpdateGameView.swift (build 78)
+/// uses the same types for its "Choose New Version" picker.
 extension UTType {
     static let sevenZip: UTType = UTType(filenameExtension: "7z", conformingTo: .archive) ?? .data
+    static let rar: UTType = UTType(filenameExtension: "rar", conformingTo: .archive) ?? .data
     static let apk: UTType = UTType(filenameExtension: "apk", conformingTo: .zip) ?? .zip
 }
 
@@ -265,7 +269,7 @@ struct LibraryView: View {
         }
         .fileImporter(
             isPresented: $showArchiveImporter,
-            allowedContentTypes: [.zip, .sevenZip, .apk],
+            allowedContentTypes: [.zip, .sevenZip, .rar, .apk],
             allowsMultipleSelection: false
         ) { result in
             switch result {
@@ -943,7 +947,7 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Archive import (ZIP / 7z / APK)
+    // MARK: - Archive import (ZIP / 7z / RAR / APK)
 
     /// Import the picked archive directly from its security-scoped
     /// URL — no temp copy. A game archive can be ~9 GB, so copying
@@ -951,8 +955,9 @@ struct LibraryView: View {
     /// extractor couldn't open it at all; the streaming extractors
     /// read it in place while security-scoped access is held for
     /// the whole extraction (a big game can take several minutes
-    /// to unpack). GameImporter dispatches on the extension
-    /// (.zip, .7z, .apk).
+    /// to unpack). GameImporter dispatches on the file's magic
+    /// bytes (build 95), not its name — a misnamed archive still
+    /// imports with the right extractor.
     private func importPickedFile(_ url: URL) {
         library.isImporting = true
         library.importError = nil

@@ -74,7 +74,7 @@ enum GameImporter {
         case noIndexInFolder
         case emptyTitle
         case sameFolder
-        case unsupportedArchiveType(String)
+        case unsupportedArchiveType(ext: String, detected: String)
 
         var errorDescription: String? {
             switch self {
@@ -86,8 +86,12 @@ enum GameImporter {
                 return "Couldn't work out a name for this game."
             case .sameFolder:
                 return "That's the game itself — pick a different folder or archive with the new version."
-            case .unsupportedArchiveType(let ext):
-                return "That file type (.\(ext)) can't be imported — pick a .zip, .7z, .rar or .apk file, or an already-extracted game folder."
+            case .unsupportedArchiveType(let ext, let detected):
+                // Build 95: name what the file actually is (by
+                // magic, or "unrecognised") — never claim it is a
+                // specific type it is not.
+                let name = ext.isEmpty ? "no extension" : ".\(ext)"
+                return "That file (\(name)) can't be imported — its contents are \(detected), not a ZIP, 7z, RAR or APK. Pick a .zip, .7z, .rar or .apk file, or an already-extracted game folder."
             }
         }
     }
@@ -158,81 +162,132 @@ enum GameImporter {
 
     /// Import `archiveURL` — the picked file itself, read in place
     /// by the streaming extractor for that format (no temp copy: a
-    /// game archive can be ~9 GB). Dispatches on the file extension:
-    /// .zip, .7z, .rar (build 94), or .apk. The caller must hold
+    /// game archive can be ~9 GB). Dispatches on the file's own
+    /// magic bytes (build 95), not its name — so a .rar that
+    /// arrived named ".rar.apk" is extracted as a RAR instead of
+    /// failing as "not an APK". The caller must hold
     /// security-scoped access for the whole call. Throws ImportError,
     /// ZipError, SevenZipError, RarError, or ApkError; the staging
     /// area is always cleaned up.
     static func importArchive(at archiveURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
-        switch archiveURL.pathExtension.lowercased() {
-        case "zip":
-            return try await importZip(at: archiveURL, progress: progress)
-        case "7z":
-            return try await importSevenZip(at: archiveURL, progress: progress)
-        case "rar":
-            return try await importRar(at: archiveURL, progress: progress)
-        case "apk":
-            return try await importApk(at: archiveURL, progress: progress)
-        default:
-            throw ImportError.unsupportedArchiveType(archiveURL.pathExtension)
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: staging) }
+        try extractArchiveByMagic(at: archiveURL, to: staging, progress: progress)
+        return try await finishImport(
+            from: staging,
+            fallbackTitle: archiveURL.deletingPathExtension().lastPathComponent,
+            progress: progress
+        )
+    }
+
+    // MARK: - Archive magic sniffing (build 95)
+
+    /// The archive format a file actually is, from its first bytes
+    /// (build 95) — so a misnamed file (a .rar that arrived named
+    /// ".rar.apk") is routed to the right extractor instead of
+    /// failing with the wrong error. The filename extension is only
+    /// used to disambiguate inside the ZIP family (an APK is a ZIP).
+    private enum ArchiveKind {
+        case zip      // "PK" — a plain ZIP, or an APK when the name says .apk
+        case sevenZip // "7z"
+        case rar      // "Rar!"
+        case unknown  // no recognised magic (or the file can't be read)
+
+        /// Human-readable name for the unsupported-file error.
+        var displayName: String {
+            switch self {
+            case .zip: return "a ZIP"
+            case .sevenZip: return "a 7z"
+            case .rar: return "a RAR"
+            case .unknown: return "unrecognised"
+            }
         }
     }
 
-    /// ZIP: extract into staging, then the shared tail.
-    private static func importZip(at zipURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
-        let fm = FileManager.default
-        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: staging) }
-        try ZipExtractor.extract(zipURL: zipURL, to: staging)
-        return try await finishImport(
-            from: staging,
-            fallbackTitle: zipURL.deletingPathExtension().lastPathComponent,
-            progress: progress
-        )
+    /// Read the first bytes of `url` and name the archive format.
+    /// Returns .unknown when the file can't be read or the magic
+    /// matches nothing we extract. Never throws. Only the first 8
+    /// bytes are read — a ~9 GB game archive is never loaded.
+    private static func archiveKind(at url: URL) -> ArchiveKind {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return .unknown }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 8), head.count >= 2 else { return .unknown }
+        let b = [UInt8](head)
+        // RAR: "Rar!" (0x52 0x61 0x72 0x21) — covers RAR 4.x
+        // ("Rar!\x1a\x07\x00") and RAR 5.0 ("Rar!\x1a\x07\x01\x00").
+        if b.count >= 4 && b[0] == 0x52 && b[1] == 0x61 && b[2] == 0x72 && b[3] == 0x21 { return .rar }
+        // 7z: 37 7A BC AF 27 1C.
+        if b.count >= 6 && b[0] == 0x37 && b[1] == 0x7A && b[2] == 0xBC && b[3] == 0xAF && b[4] == 0x27 && b[5] == 0x1C { return .sevenZip }
+        // ZIP: "PK" (0x50 0x4B). An APK is a ZIP, so the extension
+        // disambiguates inside this family (see extractZipFamily).
+        if b[0] == 0x50 && b[1] == 0x4B { return .zip }
+        return .unknown
     }
 
-    /// 7z: extract into staging with the LZMA SDK streamer, then
-    /// the shared tail.
-    private static func importSevenZip(at sevenZipURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
-        let fm = FileManager.default
-        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: staging) }
-        try SevenZipExtractor.extract(sevenZipURL: sevenZipURL, to: staging, progress: progress)
-        return try await finishImport(
-            from: staging,
-            fallbackTitle: sevenZipURL.deletingPathExtension().lastPathComponent,
-            progress: progress
-        )
+    /// Extract `archiveURL` into `staging` using the extractor that
+    /// matches the file's own magic bytes (build 95), not its name.
+    /// RAR and 7z are unambiguous from their magic; a ZIP ("PK") is
+    /// the ZIP family, where the extension disambiguates APK vs
+    /// plain ZIP, with a fallback to the other ZIP-family extractor
+    /// when the preferred one fails (see extractZipFamily).
+    /// Throws ImportError.unsupportedArchiveType when the magic
+    /// matches nothing we extract. Never creates `staging` itself —
+    /// the caller owns it (and cleans it up).
+    private static func extractArchiveByMagic(at archiveURL: URL, to staging: URL, progress: MediaConverter.ImportProgress? = nil) throws {
+        switch archiveKind(at: archiveURL) {
+        case .rar:
+            try RarExtractor.extract(rarURL: archiveURL, to: staging, progress: progress)
+        case .sevenZip:
+            try SevenZipExtractor.extract(sevenZipURL: archiveURL, to: staging, progress: progress)
+        case .zip:
+            try extractZipFamily(at: archiveURL, to: staging, progress: progress)
+        case .unknown:
+            throw ImportError.unsupportedArchiveType(
+                ext: archiveURL.pathExtension,
+                detected: ArchiveKind.unknown.displayName
+            )
+        }
     }
 
-    /// RAR (build 94): extract into staging with the vendored
-    /// unrar 7.1.7 (RarExtractor, DLL API), then the shared tail.
-    /// A .rar imports exactly like a .zip/.7z — same post-extract
-    /// game-root search, decrypt, and media conversion.
-    private static func importRar(at rarURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
+    /// Extract a PK-magic file: try the ZIP-family extractor the
+    /// extension prefers (.apk → the APK extractor, anything else →
+    /// the plain ZIP extractor); if it fails, try the other one, so
+    /// a .zip named .apk and an .apk named .zip both work. The
+    /// fallback starts from a clean staging directory, so partial
+    /// files from the failed attempt can never confuse the retry.
+    /// Throws the preferred extractor's error when both fail.
+    /// (ApkGameExtractor validates the game root itself — index.html
+    /// + engine script + System.json — so its "no game found" is a
+    /// real no-game signal, not a reason to keep the ZIP result.)
+    private static func extractZipFamily(at url: URL, to staging: URL, progress: MediaConverter.ImportProgress? = nil) throws {
         let fm = FileManager.default
-        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: staging) }
-        try RarExtractor.extract(rarURL: rarURL, to: staging, progress: progress)
-        return try await finishImport(
-            from: staging,
-            fallbackTitle: rarURL.deletingPathExtension().lastPathComponent,
-            progress: progress
-        )
-    }
-
-    /// APK: extract only the game subtree into staging, then the
-    /// shared tail.
-    private static func importApk(at apkURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
-        let fm = FileManager.default
-        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: staging) }
-        try ApkGameExtractor.extract(apkURL: apkURL, to: staging, progress: progress)
-        return try await finishImport(
-            from: staging,
-            fallbackTitle: apkURL.deletingPathExtension().lastPathComponent,
-            progress: progress
-        )
+        let preferApk = url.pathExtension.lowercased() == "apk"
+        if preferApk {
+            do {
+                try ApkGameExtractor.extract(apkURL: url, to: staging, progress: progress)
+            } catch let preferredError {
+                try? fm.removeItem(at: staging)
+                try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+                do {
+                    try ZipExtractor.extract(zipURL: url, to: staging)
+                } catch {
+                    throw preferredError
+                }
+            }
+        } else {
+            do {
+                try ZipExtractor.extract(zipURL: url, to: staging)
+            } catch let preferredError {
+                try? fm.removeItem(at: staging)
+                try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+                do {
+                    try ApkGameExtractor.extract(apkURL: url, to: staging, progress: progress)
+                } catch {
+                    throw preferredError
+                }
+            }
+        }
     }
 
     /// Shared tail for every archive format: locate the game root
@@ -366,22 +421,12 @@ enum GameImporter {
     /// Extract an archive into a fresh staging directory and
     /// return it — the caller owns the staging area (unlike the
     /// import methods, whose staging is cleaned up by their own
-    /// defer). Dispatches on the extension, same as importArchive.
+    /// defer). Dispatches on the file's magic bytes (build 95),
+    /// same as importArchive.
     private static func stageArchive(at archiveURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> URL {
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        switch archiveURL.pathExtension.lowercased() {
-        case "zip":
-            try ZipExtractor.extract(zipURL: archiveURL, to: staging)
-        case "7z":
-            try SevenZipExtractor.extract(sevenZipURL: archiveURL, to: staging, progress: progress)
-        case "rar":
-            try RarExtractor.extract(rarURL: archiveURL, to: staging, progress: progress)
-        case "apk":
-            try ApkGameExtractor.extract(apkURL: archiveURL, to: staging, progress: progress)
-        default:
-            throw ImportError.unsupportedArchiveType(archiveURL.pathExtension)
-        }
+        try extractArchiveByMagic(at: archiveURL, to: staging, progress: progress)
         return staging
     }
 
@@ -484,6 +529,13 @@ enum GameImporter {
     /// itself); one that fails is left in place and logged, and
     /// the import continues — a bad nested archive must not fail
     /// the whole import. Never throws.
+    /// Build 95: the archive type is detected by magic, not
+    /// extension, so a nested archive with a wrong extension is
+    /// still extracted. Every regular file is sniffed (one 8-byte
+    /// read each — the magics are distinctive, so a game file never
+    /// matches by accident). A PK-magic nested file is extracted
+    /// as a ZIP (an APK is a ZIP; nested APKs are not a separate
+    /// case).
     private static func extractNestedArchives(in gameRoot: URL) {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
@@ -491,31 +543,32 @@ enum GameImporter {
             includingPropertiesForKeys: [.isRegularFileKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants]
         ) else { return }
-        var nested: [URL] = []
+        var nested: [(url: URL, kind: ArchiveKind)] = []
         for case let url as URL in enumerator {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { continue }
-            switch url.pathExtension.lowercased() {
-            case "zip", "7z", "rar": nested.append(url)
-            default: continue
+            let kind = archiveKind(at: url)
+            switch kind {
+            case .zip, .sevenZip, .rar: nested.append((url, kind))
+            case .unknown: continue
             }
         }
         guard !nested.isEmpty else { return }
-        for archive in nested {
+        for (archive, kind) in nested {
             let dest = archive.deletingLastPathComponent()
             do {
-                switch archive.pathExtension.lowercased() {
-                case "zip":
+                switch kind {
+                case .zip:
                     try ZipExtractor.extract(zipURL: archive, to: dest)
-                case "7z":
+                case .sevenZip:
                     try SevenZipExtractor.extract(sevenZipURL: archive, to: dest)
-                case "rar":
+                case .rar:
                     try RarExtractor.extract(rarURL: archive, to: dest)
-                default:
+                case .unknown:
                     continue
                 }
                 try? fm.removeItem(at: archive)
-                DebugLog.log("nested archive extracted \"\(archive.lastPathComponent)\" in \"\(dest.lastPathComponent)\"")
+                DebugLog.log("nested archive extracted \"\(archive.lastPathComponent)\" (\(kind.displayName)) in \"\(dest.lastPathComponent)\"")
             } catch {
                 DebugLog.log("nested archive skipped \"\(archive.lastPathComponent)\": \(error.localizedDescription)")
             }
