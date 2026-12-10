@@ -67,6 +67,7 @@
 		54711F3DE624ADDDEBB54B9A /* LZString.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B18375545C82AFD69492171 /* LZString.swift */; };
 		AA7F4C85AB0F0809053393DD /* ManageSavesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8689E779F34FD39F60CF646B /* ManageSavesView.swift */; };
 		E833124BC34121A5448E6AD9 /* MediaBrowserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FA3A9DA505F2E1919EC9282 /* MediaBrowserView.swift */; };
+		AFA3FB81F3D84C60852AD289 /* UpdateGameView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F1128D317724237B524CFFA /* UpdateGameView.swift */; };
 		687AA3D1DE41A72D4D1016D3 /* GameDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06D448D89AE9426B54FD8F2B /* GameDetailView.swift */; };
 		E10888BDB4F2CAABF61C892C /* TrainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56A48F39AA4D5862A0E8626E /* TrainerView.swift */; };
 		7C587A42D0A8394584CCBE0A /* PlayerOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CA5396A31DC0A2CF52EAA74 /* PlayerOverlay.swift */; };
@@ -247,6 +248,7 @@
 		8B18375545C82AFD69492171 /* LZString.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LZString.swift; sourceTree = "<group>"; };
 		8689E779F34FD39F60CF646B /* ManageSavesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManageSavesView.swift; sourceTree = "<group>"; };
 		8FA3A9DA505F2E1919EC9282 /* MediaBrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaBrowserView.swift; sourceTree = "<group>"; };
+		8F1128D317724237B524CFFA /* UpdateGameView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateGameView.swift; sourceTree = "<group>"; };
 		06D448D89AE9426B54FD8F2B /* GameDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameDetailView.swift; sourceTree = "<group>"; };
 		56A48F39AA4D5862A0E8626E /* TrainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainerView.swift; sourceTree = "<group>"; };
 		9CA5396A31DC0A2CF52EAA74 /* PlayerOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerOverlay.swift; sourceTree = "<group>"; };
@@ -497,6 +499,7 @@
 			8B18375545C82AFD69492171 /* LZString.swift */,
 			8689E779F34FD39F60CF646B /* ManageSavesView.swift */,
 			8FA3A9DA505F2E1919EC9282 /* MediaBrowserView.swift */,
+			8F1128D317724237B524CFFA /* UpdateGameView.swift */,
 			06D448D89AE9426B54FD8F2B /* GameDetailView.swift */,
 			56A48F39AA4D5862A0E8626E /* TrainerView.swift */,
 			9CA5396A31DC0A2CF52EAA74 /* PlayerOverlay.swift */,
@@ -1017,6 +1020,7 @@
 			54711F3DE624ADDDEBB54B9A /* LZString.swift in Sources */,
 			AA7F4C85AB0F0809053393DD /* ManageSavesView.swift in Sources */,
 			E833124BC34121A5448E6AD9 /* MediaBrowserView.swift in Sources */,
+			AFA3FB81F3D84C60852AD289 /* UpdateGameView.swift in Sources */,
 			687AA3D1DE41A72D4D1016D3 /* GameDetailView.swift in Sources */,
 			E10888BDB4F2CAABF61C892C /* TrainerView.swift in Sources */,
 			7C587A42D0A8394584CCBE0A /* PlayerOverlay.swift in Sources */,

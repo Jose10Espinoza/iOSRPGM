@@ -55,6 +55,7 @@ enum GameImporter {
         case noIndexFound
         case noIndexInFolder
         case emptyTitle
+        case sameFolder
         case unsupportedArchiveType(String)
 
         var errorDescription: String? {
@@ -65,6 +66,8 @@ enum GameImporter {
                 return "That folder isn't an MV/MZ game — there's no index.html at its root or in a www/ folder inside it. Pick the folder that holds index.html (or the www/ folder)."
             case .emptyTitle:
                 return "Couldn't work out a name for this game."
+            case .sameFolder:
+                return "That's the game itself — pick a different folder or archive with the new version."
             case .unsupportedArchiveType(let ext):
                 return "That file type (.\(ext)) can't be imported — pick a .zip, .7z or .apk file, or an already-extracted game folder."
             }
@@ -220,6 +223,163 @@ enum GameImporter {
         )
         let compatibility = await checkCompatibility(game: game, progress: progress)
         return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck)
+    }
+
+    // MARK: - Game update (build 78)
+
+    /// Update an existing game in place: extract the new version
+    /// into staging, validate it, then swap it into the game's
+    /// folder under the SAME folder name — so saves
+    /// (Documents/Saves/<folder>/, outside the game folder), the
+    /// favorite flag (UserDefaults, keyed by folder name), the
+    /// custom cover (outside the game folder) and the
+    /// plugin-compatibility records (Documents/PluginStatus/,
+    /// keyed by folder name) all survive untouched. The old
+    /// plugin on/off choices are carried over to the new
+    /// version's plugins.js where the plugin still exists.
+    ///
+    /// The swap is backup-guarded: the old folder moves aside
+    /// first, and if the new version won't move in, it comes
+    /// back — so a failed update never leaves the game
+    /// half-replaced. Throws BEFORE the swap when the new
+    /// version is invalid (no index.html) or can't be extracted,
+    /// in which case the existing game is untouched.
+    static func updateGame(_ game: GameInfo, from sourceURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> ImportResult {
+        let fm = FileManager.default
+        // The game itself is not a new version of itself.
+        if sourceURL.standardizedFileURL == game.folderURL.standardizedFileURL {
+            throw ImportError.sameFolder
+        }
+        let isDir = (try? sourceURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        let staging: URL
+        if isDir {
+            staging = try stageFolder(at: sourceURL)
+        } else {
+            staging = try await stageArchive(at: sourceURL, progress: progress)
+        }
+        defer { try? fm.removeItem(at: staging) }
+        guard let newRoot = locateGameRoot(in: staging) else {
+            throw isDir ? ImportError.noIndexInFolder : ImportError.noIndexFound
+        }
+        // Same preparation as a fresh import: decrypt, then
+        // convert media (never fails the update; unencrypted
+        // games and conversion failures are logged, not thrown).
+        decryptAndLog(in: newRoot)
+        await convertMediaIfEnabled(in: newRoot, progress: progress)
+        // Snapshot the old plugin on/off choices BEFORE the swap
+        // — the old plugins.js goes away with the old folder.
+        let oldStatuses = pluginStatuses(for: game)
+        // Swap with backup/restore.
+        let backupDir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: backupDir) }
+        let existingURL = game.folderURL
+        let backupURL = backupDir.appendingPathComponent(game.folderName)
+        do {
+            try fm.moveItem(at: existingURL, to: backupURL)
+        } catch {
+            // The old folder never moved, so it is still in
+            // place — rethrow without touching anything.
+            throw error
+        }
+        do {
+            try fm.moveItem(at: newRoot, to: existingURL)
+        } catch {
+            // Move-in failed — put the old game back.
+            try? fm.moveItem(at: backupURL, to: existingURL)
+            throw error
+        }
+        // New version in place; the backup is no longer needed.
+        try? fm.removeItem(at: backupURL)
+        DebugLog.log("update game=\"\(game.folderName)\" swapped in new version from \"\(sourceURL.lastPathComponent)\"")
+        // Carry the old on/off choices over to the new
+        // plugins.js (plugins that no longer exist are dropped).
+        applyPluginStatuses(oldStatuses, to: game)
+        let bootCheck = logBootCheck(in: existingURL)
+        let updatedGame = GameInfo(
+            folderName: game.folderName,
+            title: displayTitle(for: GameLibrary.gameRoot(for: existingURL) ?? existingURL, fallback: game.folderName),
+            engine: GameLibrary.engine(for: existingURL)
+        )
+        let compatibility = await checkCompatibility(game: updatedGame, progress: progress)
+        DebugLog.log("update game=\"\(game.folderName)\" ok — saves, favorite, custom cover and plugin records kept")
+        return ImportResult(folderName: game.folderName, compatibility: compatibility, bootCheck: bootCheck)
+    }
+
+    /// Extract an archive into a fresh staging directory and
+    /// return it — the caller owns the staging area (unlike the
+    /// import methods, whose staging is cleaned up by their own
+    /// defer). Dispatches on the extension, same as importArchive.
+    private static func stageArchive(at archiveURL: URL, progress: MediaConverter.ImportProgress? = nil) async throws -> URL {
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        switch archiveURL.pathExtension.lowercased() {
+        case "zip":
+            try ZipExtractor.extract(zipURL: archiveURL, to: staging)
+        case "7z":
+            try SevenZipExtractor.extract(sevenZipURL: archiveURL, to: staging, progress: progress)
+        case "apk":
+            try ApkGameExtractor.extract(apkURL: archiveURL, to: staging, progress: progress)
+        default:
+            throw ImportError.unsupportedArchiveType(archiveURL.pathExtension)
+        }
+        return staging
+    }
+
+    /// Copy an already-extracted folder into a fresh staging
+    /// directory and return it — the caller owns the staging
+    /// area. The source folder is NEVER modified: importFolder
+    /// decrypts and converts media in place, which is right for
+    /// an import but wrong for an update (the user's original
+    /// folder would be altered). The game root is located inside
+    /// staging by locateGameRoot, so a folder holding the game at
+    /// its root, in www/, or one folder deep all work.
+    private static func stageFolder(at folderURL: URL) throws -> URL {
+        let fm = FileManager.default
+        let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        let dest = staging.appendingPathComponent(folderURL.lastPathComponent)
+        try fm.copyItem(at: folderURL, to: dest)
+        return staging
+    }
+
+    /// The old version's plugin on/off choices, by plugin name —
+    /// read before the swap. Empty when there is no plugins.js
+    /// (or it can't be read); the new version's defaults stand
+    /// in that case.
+    private static func pluginStatuses(for game: GameInfo) -> [String: Bool] {
+        guard case .loaded(let entries) = PluginManager.load(game: game) else { return [:] }
+        var map: [String: Bool] = [:]
+        for entry in entries { map[entry.name] = entry.status }
+        return map
+    }
+
+    /// Carry the old on/off choices onto the new version's
+    /// plugins.js: for each plugin that exists in BOTH versions,
+    /// flip it to the old status when it differs. Plugins that
+    /// are new in this version keep their default status;
+    /// plugins that are gone are dropped. Best-effort — a
+    /// failure here only means the new version's defaults stand,
+    /// never a failed update (the compatibility scan below still
+    /// turns off desktop-only plugins in the new version, and it
+    /// respects the user's override records).
+    private static func applyPluginStatuses(_ old: [String: Bool], to game: GameInfo) {
+        guard !old.isEmpty else { return }
+        guard case .loaded(let entries) = PluginManager.load(game: game) else { return }
+        var turnOn: [PluginEntry] = []
+        var turnOff: [PluginEntry] = []
+        for entry in entries {
+            guard let oldStatus = old[entry.name], oldStatus != entry.status else { continue }
+            if oldStatus { turnOn.append(entry) } else { turnOff.append(entry) }
+        }
+        if !turnOn.isEmpty {
+            let flipped = PluginManager.setStatuses(game: game, entries: turnOn, enabled: true)
+            DebugLog.log("update game=\"\(game.folderName)\" restored \(flipped.count) plugin(s) to on")
+        }
+        if !turnOff.isEmpty {
+            let flipped = PluginManager.setStatuses(game: game, entries: turnOff, enabled: false)
+            DebugLog.log("update game=\"\(game.folderName)\" restored \(flipped.count) plugin(s) to off")
+        }
     }
 
     // MARK: - Decryption + boot check logging (build 31)

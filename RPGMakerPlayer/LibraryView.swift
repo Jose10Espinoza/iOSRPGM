@@ -6,7 +6,9 @@ import UniformTypeIdentifiers
 /// and APK alongside each other. There is no system 7z or APK
 /// type, so both are declared from their extension — 7z conforms
 /// to .archive, APK conforms to .zip because an APK is a ZIP.
-private extension UTType {
+/// Not private: UpdateGameView.swift (build 78) uses the same
+/// types for its "Choose New Version" picker.
+extension UTType {
     static let sevenZip: UTType = UTType(filenameExtension: "7z", conformingTo: .archive) ?? .data
     static let apk: UTType = UTType(filenameExtension: "apk", conformingTo: .zip) ?? .zip
 }
@@ -42,6 +44,12 @@ struct LibraryView: View {
     /// The game whose Manage Saves sheet is open (long-press menu
     /// or the detail page).
     @State private var savesGame: GameInfo?
+    /// The game whose Update Game sheet is open (long-press menu,
+    /// build 78).
+    @State private var updateGame: GameInfo?
+    /// Update failure message (its own alert — not the import
+    /// alert, which says "Couldn't import that game").
+    @State private var updateError: String?
     @State private var gamePendingDelete: GameInfo?
     /// The game pending a FULL delete from the long-press menu
     /// (folder + saves + backups) — distinct from
@@ -181,6 +189,17 @@ struct LibraryView: View {
                 Text(library.importError ?? "")
             }
             .alert(
+                "Couldn't update that game",
+                isPresented: Binding(
+                    get: { updateError != nil },
+                    set: { if !$0 { updateError = nil } }
+                )
+            ) {
+                Button("OK") { updateError = nil }
+            } message: {
+                Text(updateError ?? "")
+            }
+            .alert(
                 "Backup All Saves",
                 isPresented: Binding(
                     get: { backupMessage != nil },
@@ -254,6 +273,11 @@ struct LibraryView: View {
             }
             .sheet(item: $savesGame) { game in
                 ManageSavesView(game: game)
+            }
+            .sheet(item: $updateGame) { game in
+                UpdateGameView(game: game) { url, _ in
+                    updatePicked(url, for: game)
+                }
             }
             .sheet(item: $optionsGame) { game in
                 GameOptionsSheet(game: game)
@@ -447,8 +471,8 @@ struct LibraryView: View {
 
     /// Build 77: the long-press menu on a library game card —
     /// Game Settings, Favorite, Gallery, Screenshots, Manage
-    /// Saves, Delete Game. No dead items: Update Game and Lock
-    /// Game join in builds 78 and 80; View Logs is deliberately
+    /// Saves, Update Game (build 78), Delete Game. No dead items:
+    /// Lock Game joins in build 80; View Logs is deliberately
     /// absent (logs are Files-only per build 75); Ask Siri is a
     /// system item, not an app feature. Shared by the grid card
     /// and the list row.
@@ -482,6 +506,11 @@ struct LibraryView: View {
             savesGame = game
         } label: {
             Label("Manage Saves", systemImage: "square.and.arrow.down")
+        }
+        Button {
+            updateGame = game
+        } label: {
+            Label("Update Game", systemImage: "arrow.down.circle")
         }
         Button(role: .destructive) {
             gamePendingFullDelete = game
@@ -805,6 +834,61 @@ struct LibraryView: View {
                     library.isImporting = false
                     library.resetImportProgress()
                     library.importError = message
+                }
+            }
+        }
+    }
+    // MARK: - Game update (build 78)
+
+    /// Update a game from a picked archive or folder: same
+    /// security-scoped + detached-task shape as the import
+    /// functions, but the update swaps the new version into the
+    /// existing folder (same folder name) instead of creating a
+    /// new one, so saves, favorites, the custom cover and plugin
+    /// records survive. GameImporter.updateGame dispatches on
+    /// whether the URL is a folder, so one function covers both
+    /// pickers. A failed/invalid update leaves the existing game
+    /// untouched and shows the "Couldn't update that game" alert
+    /// (not the import alert). The import progress overlay is
+    /// reused, with its phase seeded to "Updating game…" so the
+    /// overlay title is honest while the real phases load.
+    private func updatePicked(_ url: URL, for game: GameInfo) {
+        library.isImporting = true
+        library.importError = nil
+        library.resetImportProgress()
+        library.importPhase = "Updating game…"
+        // Build the progress closure here, on the main actor — the
+        // detached task below only receives it, never the method.
+        let progress = importProgress()
+        Task.detached(priority: .userInitiated) {
+            var fileInfo = ""
+            do {
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                guard accessing else {
+                    throw NSError(
+                        domain: "RPGMakerPlayer", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Couldn't access that file."]
+                    )
+                }
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                fileInfo = isDir ? folderInfo(for: url) : archiveFileInfo(for: url)
+                let result = try await GameImporter.updateGame(game, from: url, progress: progress)
+                await MainActor.run {
+                    library.isImporting = false
+                    library.resetImportProgress()
+                    library.refresh()
+                    if let summary = result.summaryText {
+                        importSummaryGame = library.games.first { $0.folderName == result.folderName }
+                        importSummary = summary
+                    }
+                }
+            } catch {
+                let message = detailedError(error, sourceURL: url, fileInfo: fileInfo)
+                await MainActor.run {
+                    library.isImporting = false
+                    library.resetImportProgress()
+                    updateError = message
                 }
             }
         }
