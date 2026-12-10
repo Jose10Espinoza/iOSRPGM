@@ -63,10 +63,12 @@ enum AssetDecrypter {
     /// Decrypts every encrypted asset under `gameRoot` (recursively)
     /// and returns how many files were decrypted. Also clears the
     /// matching hasEncryptedImages / hasEncryptedAudio flags in
-    /// data/System.json when at least one file of that kind was
-    /// decrypted, so the engine loads the plain files instead of
-    /// trying to decrypt them a second time. The encryptionKey value
-    /// itself is left in place.
+    /// data/System.json for the kinds with NO encrypted files
+    /// remaining on disk (build 91 — the old rule only cleared
+    /// when a file of that kind was actually decrypted, so a game
+    /// with the flag on and plain files kept the flag and the
+    /// engine threw "Header is wrong" at runtime). The
+    /// encryptionKey value itself is left in place.
     @discardableResult
     static func decryptAssets(in gameRoot: URL) -> Int {
         decryptAssetsReporting(in: gameRoot).decrypted
@@ -119,11 +121,24 @@ enum AssetDecrypter {
     /// file just leaves those files as-is.
     static func decryptAssetsReporting(in gameRoot: URL) -> DecryptReport {
         guard let key = encryptionKey(in: gameRoot) else {
-            let found = encryptedFiles(in: gameRoot).count
-            return DecryptReport(keyFound: false, encryptedFound: found, decryptedImages: 0, decryptedAudio: 0)
+            let found = encryptedFiles(in: gameRoot)
+            // Build 91: even without a key, clear the flags when
+            // no encrypted files of that kind remain — a
+            // System.json with hasEncryptedAudio: true and plain
+            // audio on disk makes the engine request .rpgmvo and
+            // throw "Header is wrong" on the plain bytes.
+            updateSystemJsonFlags(in: gameRoot, remaining: found)
+            return DecryptReport(keyFound: false, encryptedFound: found.count, decryptedImages: 0, decryptedAudio: 0)
         }
         let targets = encryptedFiles(in: gameRoot)
         guard !targets.isEmpty else {
+            // Build 91: no encrypted files at all — the flags
+            // must still be cleared if they claim encryption,
+            // otherwise the engine tries to decrypt plain files
+            // at runtime. This is the exact case that broke
+            // three MV games (flag on, plain audio, nothing to
+            // decrypt, so the old code never ran).
+            updateSystemJsonFlags(in: gameRoot, remaining: [])
             return DecryptReport(keyFound: true, encryptedFound: 0, decryptedImages: 0, decryptedAudio: 0)
         }
 
@@ -150,10 +165,17 @@ enum AssetDecrypter {
                 break
             }
         }
-        let total = decryptedImages + decryptedAudio
-        if total > 0 {
-            updateSystemJsonFlags(in: gameRoot, images: decryptedImages, audio: decryptedAudio)
-        }
+        // Build 91: re-enumerate what is still encrypted on
+        // disk (a decrypted file whose original failed to delete
+        // still counts as encrypted) and clear the flags only
+        // for the kinds with nothing left. The old rule cleared
+        // a flag only when its key already existed AND at least
+        // one file of that kind was decrypted — so a game with
+        // the flag on and plain files (or no files of that kind
+        // at all) kept the flag, and the engine threw "Header
+        // is wrong" on the plain bytes at runtime.
+        let remaining = encryptedFiles(in: gameRoot)
+        updateSystemJsonFlags(in: gameRoot, remaining: remaining)
         return DecryptReport(
             keyFound: true, encryptedFound: targets.count,
             decryptedImages: decryptedImages, decryptedAudio: decryptedAudio,
@@ -267,21 +289,31 @@ enum AssetDecrypter {
     // MARK: - System.json flags
 
     /// Sets hasEncryptedImages / hasEncryptedAudio to false in
-    /// data/System.json, but only for the kinds actually decrypted
-    /// and only when the key already exists in the file. Leaves
-    /// encryptionKey (and everything else) untouched. A failed
-    /// write is swallowed — it must never fail the import.
-    private static func updateSystemJsonFlags(in gameRoot: URL, images: Int, audio: Int) {
+    /// data/System.json for the kinds with NO encrypted files
+    /// remaining on disk (build 91). A kind with encrypted files
+    /// still on disk (decryption failed/skipped, or no key to
+    /// decrypt with) is left alone — the engine still needs to
+    /// decrypt those. The key is written as false even when it
+    /// did not exist in the file before: a missing key reads as
+    /// false at runtime, so writing it is an explicit no-op, and
+    /// it closes the case where the flag was true while the
+    /// files were already plain. A kind already false is not
+    /// rewritten. Leaves encryptionKey (and everything else)
+    /// untouched. A failed write is swallowed — it must never
+    /// fail the import.
+    private static func updateSystemJsonFlags(in gameRoot: URL, remaining: [URL]) {
         let systemURL = gameRoot.appendingPathComponent("data/System.json")
         guard let data = try? Data(contentsOf: systemURL),
               var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return }
+        let remainingImages = remaining.contains { plainExtension(for: $0) == "png" }
+        let remainingAudio = remaining.contains { plainExtension(for: $0) == "ogg" || plainExtension(for: $0) == "m4a" }
         var changed = false
-        if images > 0, json["hasEncryptedImages"] != nil {
+        if !remainingImages, json["hasEncryptedImages"] as? Bool != false {
             json["hasEncryptedImages"] = false
             changed = true
         }
-        if audio > 0, json["hasEncryptedAudio"] != nil {
+        if !remainingAudio, json["hasEncryptedAudio"] as? Bool != false {
             json["hasEncryptedAudio"] = false
             changed = true
         }

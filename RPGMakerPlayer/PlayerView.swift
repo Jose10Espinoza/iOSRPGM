@@ -496,6 +496,25 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 91: decrypt tolerance + TRP_CORE.remove polyfill
+        // (GameDecryptTolerance.swift). MV/MZ's Decrypter throws
+        // "Header is wrong" when hasEncryptedAudio is true but
+        // the served bytes are plain (the server's 404 fallback
+        // serves the plain .ogg / .m4a sibling for a .rpgmvo
+        // request) — three MV games hit exactly this at boot and
+        // lose all audio. The wrap passes plain buffers through
+        // and only decrypts RPGMV-header buffers, so
+        // already-imported games are fixed without re-import.
+        // The TRP polyfill covers an MZ game whose TRP_Core
+        // lacks `remove`, which TRP_MapFilter's filterClear
+        // calls on scene change. Both install by polling for
+        // the engine objects, so injection order is not load
+        // order — the wrap lands before the first audio load.
+        config.userContentController.addUserScript(WKUserScript(
+            source: GameDecryptTolerance.script,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         // Build 33: video playback repair (GameVideoPlayback).
         // The .mp4-sibling map tells the fetch/XHR rewrite which
         // .webm movies actually have a converted .mp4 next to

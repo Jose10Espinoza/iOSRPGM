@@ -611,6 +611,31 @@ enum PluginCompatibilityChecker {
 
     // MARK: Scan + apply
 
+    /// Plugins among `candidates` whose code references `name` as
+    /// a whole identifier — i.e. plugins that depend on the plugin
+    /// called `name`. A plugin never depends on itself. Uses the
+    /// code-only strip (comments and strings removed) so a mention
+    /// in help text or a comment does not count, and a whole-
+    /// identifier match so `TRP_CORE2` does not match `TRP_CORE`.
+    /// The plugin file name is the dependency token: library
+    /// plugins are referenced by their file name in dependent
+    /// code (TRP_MapFilter calls `TRP_CORE.remove(...)`, YEP
+    /// plugins call `Yanfly.*` — the token is the name as it
+    /// appears in the dependent's source).
+    private static func dependents(of name: String, among candidates: [(name: String, source: String)]) -> [String] {
+        let escaped = NSRegularExpression.escapedPattern(for: name)
+        guard let regex = try? NSRegularExpression(
+            pattern: "(?<![A-Za-z0-9_$])" + escaped + "(?![A-Za-z0-9_$])",
+            options: []
+        ) else { return [] }
+        return candidates.compactMap { candidate in
+            guard candidate.name != name else { return nil }
+            let code = strip(candidate.source, keepStrings: false)
+            let range = NSRange(code.startIndex..., in: code)
+            return regex.firstMatch(in: code, range: range) != nil ? candidate.name : nil
+        }
+    }
+
     /// Scan every ON plugin in a game and auto-off the incompatible
     /// ones. Only ON plugins are considered — one that is already
     /// off (by the user, or by an earlier scan) is left exactly as
@@ -632,9 +657,15 @@ enum PluginCompatibilityChecker {
         var disabledFindings: [PluginCompatFinding] = []
         var reviewFindings: [PluginCompatFinding] = []
         var checked = 0
+        // Build 91: the sources of the ON plugins, kept for the
+        // dependency protection below (a flagged plugin must not
+        // be disabled out from under a plugin staying enabled
+        // that references it).
+        var sources: [String: String] = [:]
         for entry in entries where entry.status {
             guard let source = pluginSource(for: entry.name, game: game) else { continue }
             checked += 1
+            sources[entry.name] = source
             let findings = findings(for: source, pluginName: entry.name)
             if findings.isEmpty,
                let existing = records[entry.name],
@@ -677,6 +708,75 @@ enum PluginCompatibilityChecker {
                     )
                 case .crashed:
                     break // The scan never writes crash records.
+                }
+            }
+        }
+        // Build 91: dependency protection. A flagged plugin that
+        // a plugin STAYING enabled depends on must not be
+        // disabled alone. The proven case: the scan auto-disabled
+        // TRP_CORE (a shared library) while TRP_MapFilter,
+        // TRP_SkitMZ and the rest of the TRP family stayed
+        // enabled — TRP_MapFilter then threw
+        // "TRP_CORE.remove is not a function" on the first scene
+        // change, because the library never loaded. A dependency
+        // is protected when any plugin that will remain enabled
+        // references its name in code (whole identifier, code
+        // only — a mention in help text does not count). If a
+        // flagged plugin's dependents are ALL flagged too, they
+        // are disabled together and the invariant still holds:
+        // no dependent is ever left enabled with its dependency
+        // off. A protected plugin is kept enabled with no record
+        // (the next scan re-derives the same protection).
+        if !toDisable.isEmpty {
+            let remainingEnabled = entries.filter { entry in
+                entry.status && !toDisable.contains(where: { $0.name == entry.name })
+            }
+            let remainingSources: [(name: String, source: String)] = remainingEnabled.compactMap { entry in
+                guard let source = sources[entry.name] else { return nil }
+                return (name: entry.name, source: source)
+            }
+            var protectedNames: [String] = []
+            toDisable = toDisable.filter { entry in
+                let deps = dependents(of: entry.name, among: remainingSources)
+                guard !deps.isEmpty else { return true }
+                let reason = disabledFindings.first(where: { $0.name == entry.name })?.reason ?? "incompatible with iOS"
+                protectedNames.append(entry.name)
+                DebugLog.log("plugin compat: \"\(entry.name)\" kept enabled — dependency of \(deps.joined(separator: ", ")) (would have been disabled: \(reason))")
+                return false
+            }
+            if !protectedNames.isEmpty {
+                disabledFindings = disabledFindings.filter { !protectedNames.contains($0.name) }
+            }
+        }
+        // Build 91: repair already-broken dependencies. A plugin
+        // the checker auto-disabled (record autoDisabled) whose
+        // dependents are now enabled must be re-enabled —
+        // otherwise the game crashes when a dependent calls into
+        // the missing global. This repairs a game whose library
+        // was auto-disabled before this build (TRP_CORE, with
+        // TRP_MapFilter re-enabled afterwards), or whose
+        // dependent was re-enabled after the scan. Only
+        // checker-disabled plugins are re-enabled, never one the
+        // user turned off (no autoDisabled record, or
+        // userOverridden). The re-enabled plugin keeps no record
+        // — the protection above keeps it enabled in future
+        // scans, and if it genuinely crashes at load the
+        // crash-off (with its dependency cascade) turns it and
+        // its dependents off again.
+        do {
+            let onSources: [(name: String, source: String)] = sources.map { (name: $0.key, source: $0.value) }
+            var toReEnable: [PluginEntry] = []
+            for entry in entries where !entry.status {
+                guard let record = records[entry.name], record.autoDisabled == true,
+                      record.userOverridden != true else { continue }
+                guard !dependents(of: entry.name, among: onSources).isEmpty else { continue }
+                toReEnable.append(entry)
+            }
+            if !toReEnable.isEmpty {
+                let reEnabled = PluginManager.setStatuses(game: game, entries: toReEnable, enabled: true)
+                for entry in toReEnable where reEnabled.contains(entry.name) {
+                    PluginCompatibilityStore.removeRecord(game: game, plugin: entry.name)
+                    DebugLog.log("plugin compat: \"\(entry.name)\" re-enabled — a plugin staying enabled depends on it (it was auto-disabled before)")
                 }
             }
         }
@@ -764,6 +864,38 @@ enum PluginCompatibilityChecker {
             toDisable.append((entry: entry, reason: reason))
         }
         guard !toDisable.isEmpty else { return }
+        // Build 91: dependency cascade. A crashed plugin that
+        // other enabled plugins depend on must not be disabled
+        // alone — leaving a dependent enabled with its dependency
+        // off guarantees a crash when the dependent calls into
+        // the missing global (the TRP_CORE / TRP_MapFilter case:
+        // TRP_MapFilter calls TRP_CORE.remove on scene change).
+        // A crashed plugin genuinely must go off, so unlike the
+        // scan (which KEEPS a flagged dependency) the dependents
+        // go off WITH it. User-overridden dependents are
+        // respected and never flipped by the checker.
+        do {
+            let disabledNames = Set(toDisable.map { $0.entry.name })
+            let remainingSources: [(name: String, source: String)] = entries.compactMap { entry in
+                guard entry.status, !disabledNames.contains(entry.name),
+                      records[entry.name]?.userOverridden != true,
+                      let source = pluginSource(for: entry.name, game: game) else { return nil }
+                return (name: entry.name, source: source)
+            }
+            var cascade: [(entry: PluginEntry, reason: String)] = []
+            for item in toDisable {
+                for depName in dependents(of: item.entry.name, among: remainingSources) {
+                    guard let depEntry = entries.first(where: { $0.name == depName }),
+                          !toDisable.contains(where: { $0.entry.name == depName }),
+                          !cascade.contains(where: { $0.entry.name == depName }) else { continue }
+                    cascade.append((entry: depEntry, reason: "Depends on \"\(item.entry.name)\", which crashed at load and was turned off — it cannot run without it"))
+                }
+            }
+            for item in cascade {
+                toDisable.append(item)
+                DebugLog.log("plugin crash-off: \"\(item.entry.name)\" turned off with its dependency: \(item.reason)")
+            }
+        }
         // Flip first, then record only what actually flipped — a
         // record must never claim a plugin is off when it is on.
         let flipped = PluginManager.setStatuses(game: game, entries: toDisable.map { $0.entry }, enabled: false)
