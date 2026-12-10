@@ -276,6 +276,52 @@ import Foundation
 /// 5 s sweep, Pixi GC idle handling, live-sprite guard, hot
 /// set, server headers, game files, plugin order, choice
 /// watcher, and build 62 layer repair are all unchanged.
+///
+/// Build 71: Claude's OOM answers (2026-12-09) change the
+/// plan. Two headline corrections: (a) Increased Memory
+/// Limit almost certainly does NOT help the web content
+/// process (WebKit bug 274637 closed WONTFIX; the web
+/// process has its own ~2GB ceiling) — GetMoreRam is
+/// deprioritised for the WebKit route, and this build adds
+/// nothing entitlement-related; (b) the "freeze" may be
+/// eviction never being asked — post-burst loads bypassing
+/// the ImageCache — rather than eviction breaking, and the
+/// logger suppresses identical lines, so "no heap lines"
+/// may just mean the line did not change. So build 71 adds
+/// the extra counters Claude asked for (Part 1a) and stops
+/// the burst at the source (Part 1b). Part 1a — the counters
+/// that distinguish the four freeze causes: a sweep tick
+/// counter + last sweep start/end timestamps + the
+/// in-progress flag (a stuck sweep or dead timer is
+/// visible); a caught-exception counter with the last
+/// message (the eviction/clearing path's catches were
+/// silent); a WeakRef registry of EVERY Bitmap created
+/// (cache or not — the "missing ground truth" for the
+/// bypass case); a unique sequence number in each health
+/// line (so the logger cannot dedupe identical lines); and
+/// served-folder counts for the post-burst window (the
+/// server tracks them — see LocalGameServer). Part 1b —
+/// the burst itself: Drill's action-sequence core
+/// (Drill_CoreOfActionSequence.js) reserves EVERY frame of
+/// a sequence up front when gif_preload is on (reserveBitmap
+/// per frame, ~6,500 frames in 30 s), and NEVER calls
+/// releaseReservation. Playback does NOT use the reserved
+/// bitmap — Drill's updateParentBitmap calls loadBitmap for
+/// the current frame on every frame change (verified in the
+/// game's own file) — so the reserve is pure preload. The
+/// reserve wrapper now DEFERS requests for paths under
+/// img/Special__actionSeq/: no cache entry, no reservation,
+/// no download up front; the frame loads on demand via
+/// loadBitmap when the sequence actually plays. Normal
+/// (non-actionSeq) reserves are unaffected. requestBitmap is
+/// NOT wrapped: Drill never calls it (0 occurrences), and
+/// its callers (YEP_X_CoreUpdatesOpt, DKTools) use the
+/// returned bitmap for display — it is a load-on-demand
+/// path, not the preload path. The cap (300/100M), the 5 s
+/// sweep, sync eviction (1.5x), Pixi GC idle handling, the
+/// live-sprite guard, the hot set, server headers, game
+/// files, plugin order, choice watcher, and build 62 layer
+/// repair are all unchanged.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -484,6 +530,122 @@ enum GameImageCache {
       var walkNullTotal = 0;
       var walkThrowTotal = 0;
       var walkLastFail = 'none';
+
+      // Build 71 — the extra counters Claude asked for (Part
+      // 1a, OOM answers Q1): the numbers that distinguish the
+      // four freeze causes. (1) Sweep liveness: sweepTick
+      // increments on EVERY 5 s sweep (even one that evicts
+      // nothing), sweepLastStart / sweepLastEnd bracket the
+      // last sweep in Date.now() ms, and sweepBusy is 1 while
+      // a sweep is running (set with try/finally, so a sweep
+      // that throws still clears it). A dead timer shows as
+      // a frozen tick + a growing age; a stuck sweep shows as
+      // busy=1 with an old start. (2) Caught exceptions: the
+      // eviction/clearing path's catches were silent — a
+      // throw inside evictToCap / destroyBitmap / sweep /
+      // maybeEvictSync aborted the whole eviction and left no
+      // trace. evictCaughtTotal counts them, evictCaughtLast
+      // keeps the last message (sanitised to one token, so
+      // the health line stays space-separated). (3) The
+      // WeakRef registry (below): EVERY Bitmap created, cache
+      // or not. (4) healthSeq: a unique sequence number in
+      // each __iosrpgmPixiStores() read, so the health line
+      // is never identical to the last one and the logger
+      // cannot dedupe it.
+      var sweepTick = 0;
+      var sweepLastStart = 0;
+      var sweepLastEnd = 0;
+      var sweepBusy = false;
+      var evictCaughtTotal = 0;
+      var evictCaughtLast = 'none';
+      var healthSeq = 0;
+
+      // Count an exception caught in the eviction/clearing
+      // path, with the last message. `where` names the
+      // function whose catch fired. The message is
+      // sanitised to a single token (spaces -> '_',
+      // truncated to ~120 chars) so it survives the
+      // space-separated health line. Never throws.
+      function noteEvictCaught(where, e) {
+        try {
+          evictCaughtTotal++;
+          var m = '';
+          try { m = String(e && e.message ? e.message : e); } catch (e2) { m = '?'; }
+          m = m.replace(/\s+/g, '_').slice(0, 120);
+          evictCaughtLast = String(where) + ':' + m;
+        } catch (e3) {}
+      }
+
+      // Build 71 — WeakRef registry of EVERY Bitmap created
+      // (cache or not). Claude's Q1: the missing ground
+      // truth — whether bitmaps are created outside the
+      // ImageCache and never counted or evicted (the bypass
+      // case). Registered at creation: the Bitmap
+      // constructor wrapper (catches `new Bitmap()` — the
+      // path Bitmap.load() takes, which bypasses the
+      // ImageCache) and the reserve/load hooks (which
+      // register the returned bitmap). Stores WeakRefs only,
+      // so the registry itself never keeps a bitmap alive.
+      // A bitmap counts as "holding data" at report time
+      // when its _image.src is non-empty or its __canvas is
+      // wider than 1 px (a freed bitmap has src cleared and
+      // canvas 1x1, so it reads as not holding data). Dead
+      // WeakRefs are pruned in the sweep (and when the
+      // array grows past 20,000 entries, so the registry
+      // itself stays bounded). Bitmaps only: the engine's
+      // decoded-image unit — a Bitmap's _image IS the
+      // pixels, and standalone `new Image()` elements are
+      // not part of the MV image pipeline. A bitmap is
+      // tagged __iosrpgmReg when first registered, so a
+      // bitmap that arrives through BOTH the constructor
+      // and a hook is counted once. Guarded by WeakRef
+      // support; when WeakRef is unavailable the registry
+      // stays empty and reports regSupported=no. Never
+      // throws.
+      var registrySupported = (typeof WeakRef !== 'undefined');
+      var bitmapRegistry = [];
+      function registerBitmap(bm) {
+        try {
+          if (!registrySupported || !bm || typeof bm !== 'object') return;
+          try { if (bm.__iosrpgmReg) return; } catch (e) {}
+          try { bm.__iosrpgmReg = 1; } catch (e) {}
+          bitmapRegistry.push(new WeakRef(bm));
+          if (bitmapRegistry.length > 20000) pruneRegistry();
+        } catch (e) {}
+      }
+      function pruneRegistry() {
+        try {
+          var alive = [];
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (b) alive.push(bitmapRegistry[i]);
+          }
+          bitmapRegistry = alive;
+        } catch (e) {}
+      }
+      // Returns { count, px }: count = WeakRefs still alive,
+      // px = total nominal px of those still "holding data".
+      // Reads only, never mutates.
+      function registryStats() {
+        var count = 0, px = 0;
+        try {
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (!b) continue;
+            count++;
+            var holding = false, w = 0, h = 0;
+            try { if (b._image && b._image.src) holding = true; } catch (e) {}
+            try { if (b.__canvas && typeof b.__canvas.width === 'number' && b.__canvas.width > 1) holding = true; } catch (e) {}
+            if (holding) {
+              try { w = (typeof b.width === 'number') ? b.width : 0; h = (typeof b.height === 'number') ? b.height : 0; } catch (e) {}
+              px += w * h;
+            }
+          }
+        } catch (e) {}
+        return { count: count, px: px };
+      }
 
       // Build 66 — pin the hot set: stop the first-open
       // pop-in and the 1-2 s choice delay (see the enum
@@ -893,7 +1055,7 @@ enum GameImageCache {
           // eviction candidate.
           if (clearImageAndCanvas(bm)) { canvasFreedTotal++; return 'canvas'; }
           return false;
-        } catch (e) { return false; }
+        } catch (e) { noteEvictCaught('destroyBitmap', e); return false; }
       }
 
       // Build 63 — Pixi GC idle time. The Pixi SETTINGS default
@@ -957,7 +1119,7 @@ enum GameImageCache {
               send('memory', 'cache sweep: sync eviction in hook — evicted ' + ev + ' entries (over 1.5x cap), destroyed ' + sweepDestroyed + ' texture(s), freed ' + sweepCanvasFreed + ' canvas(es), freed ' + sweepImagesFreed + ' image(s), live=' + sweepLiveCount + ' skipped=' + sweepLiveSkipped + ', ' + cacheStatsText() + ', ' + hotStatsText());
             }
           }
-        } catch (e) {}
+        } catch (e) { noteEvictCaught('maybeEvictSync', e); }
       }
 
       // Build 63 — the real live stores for the memory
@@ -1063,6 +1225,27 @@ enum GameImageCache {
           try { out.live = sweepLiveCount; } catch (e) {}
           try { out.skipped = sweepLiveSkipped; } catch (e) {}
           try { out.syncRecent = (Date.now() - lastSyncEvictAt < 30000) ? 'yes' : 'no'; } catch (e) {}
+          // Build 71 — the extra counters (see the header
+          // comment): a unique sequence number per read, the
+          // sweep liveness (tick / age / duration / busy),
+          // the caught-exception counter + last message, and
+          // the WeakRef registry (count + nominal px still
+          // holding data, and whether WeakRef is supported).
+          // sweepAgeMs / sweepDurMs are -1 before the first
+          // sweep has run or finished.
+          try { out.healthSeq = ++healthSeq; } catch (e) {}
+          try { out.sweepTick = sweepTick; } catch (e) {}
+          try { out.sweepAgeMs = sweepLastStart ? (Date.now() - sweepLastStart) : -1; } catch (e) {}
+          try { out.sweepDurMs = (sweepLastStart && sweepLastEnd) ? (sweepLastEnd - sweepLastStart) : -1; } catch (e) {}
+          try { out.sweepBusy = sweepBusy ? 1 : 0; } catch (e) {}
+          try { out.evictCaught = evictCaughtTotal; } catch (e) {}
+          try { out.evictCaughtLast = evictCaughtLast; } catch (e) {}
+          try {
+            var rs = registryStats();
+            out.regCount = rs.count;
+            out.regPx = rs.px;
+          } catch (e) {}
+          try { out.regSupported = registrySupported ? 'yes' : 'no'; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -1203,15 +1386,29 @@ enum GameImageCache {
             }
             return evicted;
           }
-        } catch (e) {}
+        } catch (e) { noteEvictCaught('evictToCap', e); }
         return evicted;
       }
 
+      // Build 71 — sweep liveness (Claude Q1): the tick
+      // increments on EVERY sweep, the start/end timestamps
+      // bracket it, and the busy flag is set with
+      // try/finally — so a dead timer shows as a frozen
+      // tick + growing age, and a sweep that throws still
+      // clears busy and records its end. The registry is
+      // pruned here too (dead WeakRefs drop out on the 5 s
+      // cadence). The early return (no ImageManager yet)
+      // still passes through the finally, so the tick/start/
+      // end/busy stay truthful even before the game loads.
       function sweep() {
+        try { sweepTick++; } catch (e) {}
+        try { sweepLastStart = Date.now(); } catch (e) {}
+        sweepBusy = true;
         try {
           try { applyPixiGCIdle(); } catch (e) {}
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
           if (!im || typeof im.releaseReservation !== 'function') return;
+          try { pruneRegistry(); } catch (e) {}
           var now = Date.now();
           var staleMs = 60000;
           var released = [];
@@ -1256,6 +1453,91 @@ enum GameImageCache {
           } else if (released.length) {
             send('memory', 'cache sweep: released ' + released.length + ' stale reservation(s), ' + cacheStatsText());
           }
+        } catch (e) { noteEvictCaught('sweep', e); }
+        finally { sweepBusy = false; try { sweepLastEnd = Date.now(); } catch (e) {} }
+      }
+
+      // Build 71 — defer the action-sequence preload
+      // (Claude Q4 option 2). Drill's action-sequence core
+      // reserves EVERY frame of a sequence up front when
+      // gif_preload is on (reserveBitmap per frame), and the
+      // return value is NEVER used (0 assignments in the
+      // file — both calls are bare statements) — playback
+      // loads the current frame via loadBitmap on every
+      // frame change. So a reserve for a path under
+      // img/Special__actionSeq/ is pure preload and can be
+      // skipped: no cache entry, no reservation, no download
+      // up front. The wrapper returns a shared placeholder
+      // Bitmap (0x0, isReady true) so a caller that keeps
+      // the return value never sees null; it is never drawn
+      // (playback uses loadBitmap). The folder is
+      // 'img/Special__actionSeq/' (Drill sets
+      // data['gif_src_file'] to exactly that) — the check is
+      // a contains-match so a leading-path variation still
+      // defers. Normal (non-actionSeq) reserves are
+      // unaffected.
+      var actionSeqPlaceholderBm = null;
+      function isActionSeqFolder(folder) {
+        try { return String(folder || '').indexOf('Special__actionSeq') !== -1; } catch (e) { return false; }
+      }
+      function actionSeqPlaceholder() {
+        try {
+          if (actionSeqPlaceholderBm) return actionSeqPlaceholderBm;
+          var B = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
+          if (B && typeof B === 'function') {
+            try { actionSeqPlaceholderBm = new B(); } catch (e) { actionSeqPlaceholderBm = null; }
+          }
+          if (!actionSeqPlaceholderBm) {
+            actionSeqPlaceholderBm = { width: 0, height: 0, isReady: function () { return true; } };
+          }
+          return actionSeqPlaceholderBm;
+        } catch (e) {
+          return { width: 0, height: 0, isReady: function () { return true; } };
+        }
+      }
+
+      // Build 71 — wrap the Bitmap constructor so EVERY
+      // `new Bitmap()` registers in the WeakRef registry
+      // (the path Bitmap.load() takes, which bypasses the
+      // ImageCache). The sweeper installs at document start,
+      // before rpg_core.js defines Bitmap, so this polls
+      // every 100 ms until Bitmap exists (300 tries = 30 s,
+      // then it gives up — the reserve/load hooks still
+      // register ImageManager bitmaps). Reflect.construct
+      // preserves `instanceof` for BOTH the wrapper and the
+      // original, and the wrapper copies the original's
+      // enumerable statics (Bitmap.load et al.) so the
+      // engine keeps working. A Bitmap created before the
+      // wrap (or via a captured pre-wrap reference) is
+      // simply not registered by this path — the hooks are
+      // the other net. Never throws; a failed install leaves
+      // the game exactly as it was.
+      var bitmapWrapInstalled = false;
+      var bitmapWrapTries = 0;
+      var bitmapWrapTimer = null;
+      function tryInstallBitmapWrap() {
+        try {
+          if (bitmapWrapInstalled) return;
+          var B = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
+          if (!B || typeof B !== 'function') {
+            bitmapWrapTries++;
+            if (bitmapWrapTries >= 300 && bitmapWrapTimer) { clearInterval(bitmapWrapTimer); bitmapWrapTimer = null; }
+            return;
+          }
+          if (bitmapWrapTimer) { clearInterval(bitmapWrapTimer); bitmapWrapTimer = null; }
+          bitmapWrapInstalled = true;
+          if (typeof Reflect === 'undefined' || typeof Reflect.construct !== 'function') return;
+          var OrigBitmap = B;
+          function BitmapWrapper() {
+            var inst = Reflect.construct(OrigBitmap, arguments, OrigBitmap);
+            try { registerBitmap(inst); } catch (e) {}
+            return inst;
+          }
+          try { BitmapWrapper.prototype = OrigBitmap.prototype; } catch (e) {}
+          try {
+            for (var k in OrigBitmap) { try { BitmapWrapper[k] = OrigBitmap[k]; } catch (e2) {} }
+          } catch (e) {}
+          window.Bitmap = BitmapWrapper;
         } catch (e) {}
       }
 
@@ -1274,6 +1556,17 @@ enum GameImageCache {
           var origReserve = im.reserveBitmap;
           var origLoad = im.loadBitmap;
           im.reserveBitmap = function (folder, filename, hue, smooth, reservationId) {
+            // Build 71 — defer the action-sequence preload:
+            // a reserve for img/Special__actionSeq/ is NOT
+            // executed (no cache entry, no reservation, no
+            // download). The frame loads on demand via
+            // loadBitmap when the sequence plays. The
+            // reservation is NOT recorded and the load is NOT
+            // counted toward the hot set (nothing was
+            // reserved or loaded).
+            if (isActionSeqFolder(folder)) {
+              return actionSeqPlaceholder();
+            }
             try {
               if (reservationId) {
                 var id = String(reservationId);
@@ -1284,6 +1577,9 @@ enum GameImageCache {
               }
             } catch (e) {}
             var rr = origReserve.apply(this, arguments);
+            // Build 71: register the bitmap (WeakRef — the
+            // registry's ground truth for the bypass case).
+            try { registerBitmap(rr); } catch (e) {}
             // Build 66: count the load toward the hot set.
             try { noteHotLoad(im, folder, filename, hue, rr); } catch (e) {}
             try { maybeEvictSync(im); } catch (e) {}
@@ -1292,12 +1588,29 @@ enum GameImageCache {
           im.loadBitmap = function (folder, filename, hue, smooth) {
             try { lastLoad[fileKey(folder, filename)] = Date.now(); } catch (e) {}
             var rl = origLoad.apply(this, arguments);
+            // Build 71: register the bitmap (WeakRef).
+            try { registerBitmap(rl); } catch (e) {}
             // Build 66: count the load toward the hot set.
             try { noteHotLoad(im, folder, filename, hue, rl); } catch (e) {}
             try { maybeEvictSync(im); } catch (e) {}
             return rl;
           };
           setInterval(sweep, SWEEP_MS);
+          // Build 71 — start the Bitmap-constructor wrap
+          // poll (registers every `new Bitmap()` in the
+          // WeakRef registry). The game never calls it;
+          // the harness can force it via
+          // __iosrpgmInstallBitmapWrap.
+          if (!bitmapWrapInstalled && !bitmapWrapTimer) {
+            try { bitmapWrapTimer = setInterval(tryInstallBitmapWrap, 100); } catch (e) {}
+          }
+          window.__iosrpgmInstallBitmapWrap = tryInstallBitmapWrap;
+          // Harness hook: register one bitmap in the WeakRef
+          // registry (the reserve/load hooks and the Bitmap
+          // wrapper call the same function). The game never
+          // calls it; the harness uses it to prove a bitmap
+          // registered twice is counted once.
+          window.__iosrpgmRegisterBitmap = registerBitmap;
           // Build 66 — warm the persisted hot set once per
           // session, 2 s after install (the title has started
           // loading by then). Exposed as __iosrpgmWarmHotSet

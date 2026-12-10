@@ -128,6 +128,30 @@ import Foundation
 /// The line rides the errors ring like the heap line (the
 /// 100-line ring survives; the 2,000-line debug log does
 /// not). ~12 lines in a 6-minute session.
+///
+/// Build 71: Claude's OOM answers (2026-12-09) add the
+/// counters that distinguish the four freeze causes, and
+/// RPGPlayer §13 adds the memory watch. The heap script
+/// merges the new fields from __iosrpgmPixiStores(): a
+/// unique sequence number per read (healthSeq), the sweep
+/// liveness (sweepTick / sweepAgeMs / sweepDurMs /
+/// sweepBusy), the caught-exception counter + last message
+/// (evictCaught / evictCaughtLast), and the WeakRef
+/// registry (regCount / regPx / regSupported). healthLine
+/// appends them after the existing fields (the build-68
+/// field order is preserved), plus the post-burst served
+/// folders and the app-process memory sample (available /
+/// peak footprint / lowest available) when the caller
+/// passes them. terminationLines gains the same memory
+/// sample, the cumulative served-folder counts, the
+/// oversize-image count + px, and the previous-session
+/// marker — all as optional parameters, appended after the
+/// existing lines. AppMemorySample is the one sample type
+/// (available / peak / lowest, all MB); the footprint is
+/// read via mach task_info, the available memory via
+/// os_proc_available_memory() (already bridged for build
+/// 70). No behaviour change: this file still only reads
+/// and reports.
 enum GameMemoryDiagnostics {
     /// Poll cadence: every 10 s while the player is open.
     static let pollInterval: TimeInterval = 10
@@ -239,6 +263,9 @@ enum GameMemoryDiagnostics {
         // fired in the last 30 s — so the health line and
         // the termination block can report why the freeing
         // stops.
+        // Build 71: also merge the extra counters — the
+        // sequence number, sweep liveness, caught-exception
+        // counter + last message, and the WeakRef registry.
         try {
           if (typeof window.__iosrpgmPixiStores === 'function') {
             var ps = JSON.parse(window.__iosrpgmPixiStores());
@@ -264,6 +291,23 @@ enum GameMemoryDiagnostics {
               if (typeof ps.live === 'number') out.live = ps.live;
               if (typeof ps.skipped === 'number') out.skipped = ps.skipped;
               if (typeof ps.syncRecent === 'string') out.syncRecent = ps.syncRecent;
+              // Build 71: the extra counters — a unique
+              // sequence number per read, the sweep liveness
+              // (tick / age / duration / busy), the
+              // caught-exception counter + last message, and
+              // the WeakRef registry (count + nominal px still
+              // holding data, and whether WeakRef is
+              // supported).
+              if (typeof ps.healthSeq === 'number') out.healthSeq = ps.healthSeq;
+              if (typeof ps.sweepTick === 'number') out.sweepTick = ps.sweepTick;
+              if (typeof ps.sweepAgeMs === 'number') out.sweepAgeMs = ps.sweepAgeMs;
+              if (typeof ps.sweepDurMs === 'number') out.sweepDurMs = ps.sweepDurMs;
+              if (typeof ps.sweepBusy === 'number') out.sweepBusy = ps.sweepBusy;
+              if (typeof ps.evictCaught === 'number') out.evictCaught = ps.evictCaught;
+              if (typeof ps.evictCaughtLast === 'string') out.evictCaughtLast = ps.evictCaughtLast;
+              if (typeof ps.regCount === 'number') out.regCount = ps.regCount;
+              if (typeof ps.regPx === 'number') out.regPx = ps.regPx;
+              if (typeof ps.regSupported === 'string') out.regSupported = ps.regSupported;
             }
           }
         } catch (e) {}
@@ -320,6 +364,26 @@ enum GameMemoryDiagnostics {
         let liveCount: Int?
         let skippedCount: Int?
         let syncRecent: String?
+        // Build 71: the extra counters (nil when the
+        // sweeper is not installed yet, or when the page
+        // predates build 71) — a unique sequence number per
+        // read, the sweep liveness (tick, ms since the last
+        // sweep started, last sweep duration, whether a
+        // sweep is in progress), the caught-exception
+        // counter + last message, and the WeakRef registry
+        // (Bitmaps still alive, their total nominal px
+        // still holding data, and whether WeakRef is
+        // supported).
+        let healthSeq: Int?
+        let sweepTick: Int?
+        let sweepAgeMs: Int?
+        let sweepDurMs: Int?
+        let sweepBusy: Int?
+        let evictCaught: Int?
+        let evictCaughtLast: String?
+        let registryCount: Int?
+        let registryPx: Int?
+        let registrySupported: String?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -359,6 +423,12 @@ enum GameMemoryDiagnostics {
             walkLastFail: str("walkLastFail"),
             liveCount: count("live"), skippedCount: count("skipped"),
             syncRecent: str("syncRecent"),
+            healthSeq: count("healthSeq"),
+            sweepTick: count("sweepTick"), sweepAgeMs: count("sweepAgeMs"),
+            sweepDurMs: count("sweepDurMs"), sweepBusy: count("sweepBusy"),
+            evictCaught: count("evictCaught"), evictCaughtLast: str("evictCaughtLast"),
+            registryCount: count("regCount"), registryPx: count("regPx"),
+            registrySupported: str("regSupported"),
             at: date
         )
     }
@@ -476,6 +546,20 @@ enum GameMemoryDiagnostics {
         if let live = reading.liveCount { parts.append("live=\(live)") }
         if let skipped = reading.skippedCount { parts.append("skipped=\(skipped)") }
         if let sync = reading.syncRecent { parts.append("syncRecent=\(sync)") }
+        // Build 71: the extra counters, appended after the
+        // build-68 group (the termination block's last-heap
+        // line carries the summary even if the health lines
+        // are evicted).
+        if let seq = reading.healthSeq { parts.append("seq=\(seq)") }
+        if let tick = reading.sweepTick { parts.append("sweepTick=\(tick)") }
+        if let age = reading.sweepAgeMs { parts.append("sweepAgeMs=\(age)") }
+        if let dur = reading.sweepDurMs { parts.append("sweepDurMs=\(dur)") }
+        if let busy = reading.sweepBusy { parts.append("sweepBusy=\(busy)") }
+        if let caught = reading.evictCaught { parts.append("evictCaught=\(caught)") }
+        if let last = reading.evictCaughtLast { parts.append("evictCaughtLast=\(last)") }
+        if let reg = reading.registryCount { parts.append("reg=\(reg)") }
+        if let regPx = reading.registryPx { parts.append("regPx=\(regPx)") }
+        if let supported = reading.registrySupported { parts.append("regSupported=\(supported)") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
         if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
         if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }
@@ -494,7 +578,18 @@ enum GameMemoryDiagnostics {
     /// in the last 30 s. Same timestamp format as the heap
     /// line (the caller adds it); the "memory freeing health:"
     /// prefix makes the line greppable in the errors ring.
-    static func healthLine(for reading: Reading) -> String {
+    /// Build 71: the extra counters are appended after the
+    /// existing fields (the build-68 field order is
+    /// preserved) — the sequence number, sweep liveness,
+    /// caught-exception counter + last message, and the
+    /// WeakRef registry — then the post-burst served folders
+    /// (top 3, only once the caller marked the baseline)
+    /// and the app-process memory sample (available / peak
+    /// footprint / lowest available MB) when the caller
+    /// passes them. Both new parameters default to empty /
+    /// nil, so a caller that passes only the reading gets
+    /// the build-68 line plus the new counters.
+    static func healthLine(for reading: Reading, postBurstFolders: [(String, Int)] = [], memory: AppMemorySample? = nil) -> String {
         var parts: [String] = []
         if let evicted = reading.evictionsTotal { parts.append("evicted=\(evicted)") }
         if let freed = reading.imagesFreed { parts.append("imagesFreed=\(freed)") }
@@ -510,6 +605,29 @@ enum GameMemoryDiagnostics {
         if let live = reading.liveCount { parts.append("live=\(live)") }
         if let skipped = reading.skippedCount { parts.append("skipped=\(skipped)") }
         if let sync = reading.syncRecent { parts.append("syncRecent=\(sync)") }
+        // Build 71: the extra counters, in the same fixed
+        // order as the stores fragment.
+        if let seq = reading.healthSeq { parts.append("seq=\(seq)") }
+        if let tick = reading.sweepTick { parts.append("sweepTick=\(tick)") }
+        if let age = reading.sweepAgeMs { parts.append("sweepAgeMs=\(age)") }
+        if let dur = reading.sweepDurMs { parts.append("sweepDurMs=\(dur)") }
+        if let busy = reading.sweepBusy { parts.append("sweepBusy=\(busy)") }
+        if let caught = reading.evictCaught { parts.append("evictCaught=\(caught)") }
+        if let last = reading.evictCaughtLast { parts.append("evictCaughtLast=\(last)") }
+        if let reg = reading.registryCount { parts.append("reg=\(reg)") }
+        if let regPx = reading.registryPx { parts.append("regPx=\(regPx)") }
+        if let supported = reading.registrySupported { parts.append("regSupported=\(supported)") }
+        // Build 71: the post-burst served folders (top 3)
+        // and the app-process memory sample, appended last.
+        if !postBurstFolders.isEmpty {
+            let folders = postBurstFolders.prefix(3).map { "\($0.0):\($0.1)" }.joined(separator: ",")
+            parts.append("postBurst=\(folders)")
+        }
+        if let memory {
+            parts.append("availMB=\(formatMB(memory.availableMB))")
+            parts.append("peakMB=\(formatMB(memory.peakFootprintMB))")
+            parts.append("lowAvailMB=\(formatMB(memory.lowestAvailableMB))")
+        }
         return "memory freeing health: " + (parts.isEmpty ? "no freeing data yet" : parts.joined(separator: " "))
     }
 
@@ -535,6 +653,11 @@ enum GameMemoryDiagnostics {
     /// was alive — the dead process cannot be asked anything.
     /// `lastReadingAgeSeconds` is how long before the kill the
     /// last reading was taken.
+    /// Build 71: the optional parameters (all defaulted, so
+    /// existing callers are unchanged) append the
+    /// previous-session marker, the app-process memory
+    /// sample, the cumulative top served folders, and the
+    /// oversize-image count + px — after the existing lines.
     static func terminationLines(
         uptimeSeconds: Int,
         lastReading: Reading?,
@@ -542,7 +665,12 @@ enum GameMemoryDiagnostics {
         scene: String?,
         lastBootStates: [String],
         imageServeCount: Int,
-        uniqueImageCount: Int
+        uniqueImageCount: Int,
+        previousSessionUnclosed: String? = nil,
+        memory: AppMemorySample? = nil,
+        folderCounts: [(String, Int)] = [],
+        oversizeCount: Int? = nil,
+        oversizePx: Int? = nil
     ) -> [String] {
         var lines: [String] = []
         lines.append("memory termination report: uptime=\(uptimeSeconds)s since player opened")
@@ -558,6 +686,25 @@ enum GameMemoryDiagnostics {
         } else {
             lines.append("memory termination report: last boot states: \(lastBootStates.joined(separator: " | "))")
         }
+        // Build 71: the previous-session marker (the
+        // open-session file survived a kill or crash, so the
+        // last session did NOT exit cleanly), the app-process
+        // memory sample, the cumulative top served folders,
+        // and the oversize-image count + px. Appended after
+        // the existing lines; omitted when absent.
+        if let previous = previousSessionUnclosed {
+            lines.append("memory termination report: previous session ended without closing (\(previous))")
+        }
+        if let memory {
+            lines.append("memory termination report: app memory available=\(formatMB(memory.availableMB))MB peak footprint=\(formatMB(memory.peakFootprintMB))MB lowest available=\(formatMB(memory.lowestAvailableMB))MB")
+        }
+        if !folderCounts.isEmpty {
+            let folders = folderCounts.prefix(5).map { "\($0.0):\($0.1)" }.joined(separator: ", ")
+            lines.append("memory termination report: top served folders: \(folders)")
+        }
+        if let oversizeCount {
+            lines.append("memory termination report: oversize images ≥1M nominal px: \(oversizeCount) unique path(s), \(oversizePx ?? 0) px total (diagnostic only — no downscaling)")
+        }
         return lines
     }
 
@@ -565,5 +712,37 @@ enum GameMemoryDiagnostics {
     /// across polls.
     private static func formatMB(_ value: Double) -> String {
         String(format: "%.1f", value)
+    }
+
+    /// Build 71 — one app-process memory sample (RPGPlayer
+    /// §13 memory watch): the available memory (headroom
+    /// before iOS closes the app), the peak resident
+    /// footprint, and the lowest available memory seen this
+    /// session. All MB. Sampled in the health poll (30 s)
+    /// and at init. The lowest-available is the number the
+    /// termination report wants — how close the APP process
+    /// came to its own jetsam limit. Distinct from the web
+    /// content process, which the app cannot sample
+    /// directly (it is a separate process; its ~2GB ceiling
+    /// is WebKit's own, per Claude's answer).
+    struct AppMemorySample {
+        let availableMB: Double
+        let peakFootprintMB: Double
+        let lowestAvailableMB: Double
+    }
+
+    /// Current app-process resident footprint in MB, via
+    /// mach task_info (TASK_BASIC_INFO). Nil when the call
+    /// fails. Read-only; never throws.
+    static func currentFootprintMB() -> Double? {
+        var info = task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<task_basic_info>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return Double(info.resident_size) / 1_048_576
     }
 }

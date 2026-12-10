@@ -104,6 +104,16 @@ final class LocalGameServer {
                 DebugLog.log("sniff: \(self.jpegAsPngPaths.count) .png path(s) are JPEG content — served as-is (browsers decode by magic number)")
             }
             self.jpegAsPngPaths.removeAll()
+            // Build 71: how many served images were >= 1M
+            // nominal px, and their total px (diagnostic
+            // only — no downscaling). One line, not one per
+            // path. The termination report carries the same
+            // numbers when the process dies instead.
+            if !self.oversizeImagePaths.isEmpty {
+                DebugLog.log("oversize: \(self.oversizeImagePaths.count) image(s) >= 1M nominal px, total \(self.oversizeTotalPx) px (diagnostic only — no downscaling)")
+            }
+            self.oversizeImagePaths.removeAll()
+            self.oversizeTotalPx = 0
         }
     }
 
@@ -139,8 +149,12 @@ final class LocalGameServer {
     /// ships JPEG bytes under .png names (819 files in SAO) —
     /// the format is content, not extension, and the stop()
     /// summary counts how many .png paths were really JPEG.
+    /// Build 71: the valid case also carries the image
+    /// dimensions (nil when they cannot be read — the
+    /// dimensions are a diagnostic for the oversize count,
+    /// never part of the verdict).
     private enum ImageSniff: Equatable {
-        case valid(DetectedFormat)
+        case valid(DetectedFormat, width: Int?, height: Int?)
         case invalid(String) // reason, for the log line
     }
     private enum DetectedFormat: Equatable { case png, jpeg, unknown }
@@ -164,6 +178,72 @@ final class LocalGameServer {
 
     /// Unique image paths served (the first-occurrence log set).
     var uniqueImageCount: Int { servedImagePaths.count }
+
+    /// Build 71 — serves by folder (Claude Q1, served-folder
+    /// counts for the post-burst window). The directory part
+    /// of each served image path (e.g.
+    /// "img/Special__actionSeq"), counted per serve (repeats
+    /// counted, like imageServeCount). The health line and
+    /// the termination report read the top folders, so the
+    /// next log shows which folder the post-burst traffic
+    /// came from. Serialized on the server queue with the
+    /// rest of respond(); read from the main thread like
+    /// imageServeCount (diagnostic counters, same pattern).
+    private var folderCounts: [String: Int] = [:]
+
+    /// Build 71 — the folder-count snapshot taken the first
+    /// time the health poll runs with uptime >= 30 s (the
+    /// post-burst baseline). postBurstFolderCounts is the
+    /// delta against it. Nil until marked.
+    private var postBurstBaseline: [String: Int]?
+
+    /// Build 71 — oversize images (diagnostic only, no
+    /// downscaling): unique paths whose served image is
+    /// >= 1M nominal px, and their total nominal px.
+    /// Counted once per unique path when the sniff first
+    /// runs (the sniff already read the bytes, so the
+    /// dimensions cost nothing extra). GIF/WebP are not
+    /// sniffed, so they are not counted here — the
+    /// action-sequence frames are PNG/JPEG.
+    private var oversizeImagePaths: Set<String> = []
+    private var oversizeTotalPx = 0
+    var oversizeImageCount: Int { oversizeImagePaths.count }
+    var oversizeImageTotalPx: Int { oversizeTotalPx }
+
+    /// The directory part of a relative path
+    /// ("img/Special__actionSeq/frame.png" ->
+    /// "img/Special__actionSeq"; a bare filename -> "").
+    private static func folder(of relativePath: String) -> String {
+        if let idx = relativePath.lastIndex(of: "/") {
+            return String(relativePath[..<idx])
+        }
+        return ""
+    }
+
+    /// Mark the post-burst baseline (called once, from the
+    /// health poll, when uptime first reaches 30 s).
+    func markPostBurstBaseline() {
+        if postBurstBaseline == nil { postBurstBaseline = folderCounts }
+    }
+
+    /// Folder serves since the post-burst baseline was
+    /// marked, top 3, sorted by count. Empty when the
+    /// baseline has not been marked yet.
+    var postBurstFolderCounts: [(String, Int)] {
+        guard let baseline = postBurstBaseline else { return [] }
+        var delta: [(String, Int)] = []
+        for (folder, count) in folderCounts {
+            let d = count - (baseline[folder] ?? 0)
+            if d > 0 { delta.append((folder, d)) }
+        }
+        return delta.sorted { $0.1 > $1.1 }.prefix(3).map { $0 }
+    }
+
+    /// Cumulative folder serves this session, top 5,
+    /// sorted by count. Read by the termination report.
+    var cumulativeFolderCounts: [(String, Int)] {
+        folderCounts.sorted { $0.value > $1.value }.prefix(5).map { ($0.key, $0.value) }
+    }
 
     /// Build 36: database files already logged once with their
     /// 200 status (see below). The boot log never showed whether
@@ -514,6 +594,10 @@ final class LocalGameServer {
             // first occurrence (the log line below stays
             // first-occurrence only).
             imageServeCount += 1
+            // Build 71: count the serve by folder, for the
+            // post-burst window (health line / termination
+            // report).
+            folderCounts[Self.folder(of: relative), default: 0] += 1
             if !servedImagePaths.contains(relative) {
                 servedImagePaths.insert(relative)
                 DebugLog.log("http 200 \"\(relative)\"")
@@ -563,8 +647,19 @@ final class LocalGameServer {
                 imageSniffResults[relative] = verdict
                 if case .invalid(let reason) = verdict {
                     DebugLog.log("serving placeholder PNG for undecodable image \"\(relative)\" (\(reason))")
-                } else if case .valid(.jpeg) = verdict, ext == "png" {
+                } else if case .valid(.jpeg, _, _) = verdict, ext == "png" {
                     jpegAsPngPaths.insert(relative)
+                }
+                // Build 71 — oversize logging (diagnostic
+                // only): a served image >= 1M nominal px (a
+                // full-screen frame is 1.45M). Counted once
+                // per unique path, here, when the sniff first
+                // runs — the sniff already read the bytes, so
+                // the dimensions cost nothing extra.
+                if case .valid(_, let w, let h) = verdict,
+                   let w, let h, w * h >= 1_000_000,
+                   oversizeImagePaths.insert(relative).inserted {
+                    oversizeTotalPx += w * h
                 }
             }
             if case .invalid = verdict {
@@ -751,7 +846,7 @@ final class LocalGameServer {
     /// else -> invalid. A JPEG under a .png name is valid and
     /// is served as-is; browsers decode by magic number.
     private func sniffImage(at fileURL: URL) -> ImageSniff {
-        guard let data = try? Data(contentsOf: fileURL) else { return .valid(.unknown) }
+        guard let data = try? Data(contentsOf: fileURL) else { return .valid(.unknown, width: nil, height: nil) }
         // JPEG first: SOI (FF D8) at the head, EOI (FF D9) at
         // the tail. A .png name is irrelevant — the game ships
         // JPEG bytes under .png names.
@@ -760,7 +855,8 @@ final class LocalGameServer {
             if !(data[data.count - 2] == 0xFF && data[data.count - 1] == 0xD9) {
                 return .invalid("truncated — no EOI marker (\(data.count) bytes)")
             }
-            return .valid(.jpeg)
+            let dims = Self.imageDimensions(from: data, format: .jpeg)
+            return .valid(.jpeg, width: dims?.width, height: dims?.height)
         }
         // PNG: 8-byte signature at the head, 12-byte IEND
         // chunk at the tail.
@@ -771,7 +867,8 @@ final class LocalGameServer {
                 if data.count < 12 || !data.suffix(12).elementsEqual(iend) {
                     return .invalid("truncated — no IEND chunk (\(data.count) bytes)")
                 }
-                return .valid(.png)
+                let dims = Self.imageDimensions(from: data, format: .png)
+                return .valid(.png, width: dims?.width, height: dims?.height)
             }
         }
         // Still encrypted: the decrypter missed this file.
@@ -780,6 +877,54 @@ final class LocalGameServer {
         }
         if data.count < 8 { return .invalid("only \(data.count) bytes") }
         return .invalid("bad image signature (head \(data.prefix(8).map { String(format: "%02x", $0) }.joined()))")
+    }
+
+    /// Build 71 — image dimensions from the bytes the sniff
+    /// already loads (diagnostic only, for the oversize
+    /// count). PNG: the IHDR chunk holds width (bytes 16-19)
+    /// and height (bytes 20-23), big-endian UInt32. JPEG:
+    /// scan the segments for a Start-Of-Frame marker
+    /// (0xC0-0xCF except 0xC4 DHT, 0xC8 JPG, 0xCC DAC); the
+    /// SOF segment holds precision (1 byte), height (2
+    /// bytes), width (2 bytes), big-endian. Returns nil when
+    /// the dimensions cannot be read — the file is still
+    /// valid; dimensions are a diagnostic, never a verdict.
+    private static func imageDimensions(from data: Data, format: DetectedFormat) -> (width: Int, height: Int)? {
+        switch format {
+        case .png:
+            guard data.count >= 24 else { return nil }
+            let w = data[16...19].reduce(0) { ($0 << 8) | Int($1) }
+            let h = data[20...23].reduce(0) { ($0 << 8) | Int($1) }
+            return (w, h)
+        case .jpeg:
+            // Scan segments: SOI (FF D8) at 0-1, then marker
+            // (FF + type) + length (2 bytes) per segment.
+            // Standalone markers (RSTn, SOI, EOI, TEM) have
+            // no length field and are 2 bytes.
+            var i = 2
+            while i + 1 < data.count {
+                guard data[i] == 0xFF else { return nil }
+                let marker = data[i + 1]
+                if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+                    i += 2
+                    continue
+                }
+                guard i + 3 < data.count else { return nil }
+                let length = (Int(data[i + 2]) << 8) | Int(data[i + 3])
+                guard length >= 2 else { return nil }
+                // SOF0-15 except DHT (C4), JPG (C8), DAC (CC).
+                if marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC {
+                    guard i + 8 < data.count else { return nil }
+                    let h = (Int(data[i + 5]) << 8) | Int(data[i + 6])
+                    let w = (Int(data[i + 7]) << 8) | Int(data[i + 8])
+                    return (w, h)
+                }
+                i += 2 + length
+            }
+            return nil
+        case .unknown:
+            return nil
+        }
     }
 
     /// serveFile. The body is sent in one sendBytes — HTML

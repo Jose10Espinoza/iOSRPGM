@@ -176,6 +176,68 @@ final class GamePlayer: ObservableObject {
     /// deduped and may be stale, so these live in memory).
     private var lastScene: String?
     private var lastBootStates: [String] = []
+    /// Build 71 — crash marker (RPGPlayer §13): the previous
+    /// session's marker, when it survived — "game=... started=..."
+    /// — meaning the previous session did NOT exit cleanly
+    /// (kill or crash). Nil when the previous session exited
+    /// cleanly. Read by the termination report.
+    private(set) var previousSessionUnclosed: String? = nil
+    /// Build 71 — whether the post-burst folder baseline has
+    /// been marked yet (once, when the health poll first runs
+    /// with uptime >= 30 s).
+    private var postBurstBaselineMarked = false
+    /// Build 71 — app-process memory watch (RPGPlayer §13):
+    /// the peak resident footprint and the lowest available
+    /// memory seen this session, updated on every sample
+    /// (see currentMemorySample). The health poll samples
+    /// every 30 s; init samples once (so the termination
+    /// report has a sample even if the process dies before
+    /// the first health poll).
+    private var peakFootprintMB: Double = 0
+    private var lowestAvailableMB: Double?
+
+    /// Build 71 — crash marker (RPGPlayer §13,
+    /// `MVRuntimeOpenSession.txt`): an open-session file
+    /// written when a game session starts and deleted on a
+    /// clean exit. If the app is killed (jetsam) or crashes,
+    /// the marker survives, and the NEXT session logs
+    /// "previous session ended without closing" and carries
+    /// it in the termination report — so a kill is
+    /// distinguishable from a clean exit even when the
+    /// termination report itself was never written. The
+    /// terminate handler does NOT delete it (a kill is not
+    /// a clean exit); stopServer() does.
+    static let openSessionFileName = "iOSRPGMOpenSession.txt"
+    private static var openSessionURL: URL {
+        GameLibrary.documentsDirectory.appendingPathComponent(openSessionFileName)
+    }
+
+    /// Build 71 — one app-process memory sample (RPGPlayer
+    /// §13 memory watch): the available memory (headroom
+    /// before iOS closes the app), the peak resident
+    /// footprint, and the lowest available memory seen this
+    /// session. Updates the running peak/lowest on every
+    /// call. The available memory is the same number build
+    /// 70's Settings row reads (os_proc_available_memory);
+    /// the footprint is the app's own resident size via mach
+    /// task_info (0 when the call fails — a real footprint
+    /// is never 0, so 0 means "not measured").
+    private func currentMemorySample() -> GameMemoryDiagnostics.AppMemorySample {
+        let available = Double(os_proc_available_memory()) / 1_048_576
+        let footprint = GameMemoryDiagnostics.currentFootprintMB() ?? 0
+        if footprint > 0 && footprint > peakFootprintMB { peakFootprintMB = footprint }
+        if let lowest = lowestAvailableMB {
+            if available < lowest { lowestAvailableMB = available }
+        } else {
+            lowestAvailableMB = available
+        }
+        return GameMemoryDiagnostics.AppMemorySample(
+            availableMB: available,
+            peakFootprintMB: peakFootprintMB,
+            lowestAvailableMB: lowestAvailableMB ?? available
+        )
+    }
+
     /// Build 39/40: when the title-screen save check
     /// (GameSaveDiagnostics) last ran. Nil until the first
     /// title entry; the check runs on every title entry but
@@ -621,6 +683,24 @@ final class GamePlayer: ObservableObject {
         logAudioInventory(root: gameRoot)
         logMoviesInventory(root: gameRoot)
         DebugLog.log("player created game=\"\(game.title)\" engine=\(game.engine.displayName) folder=\"\(game.folderName)\" index=\"\(game.indexURL.path)\"")
+        // Build 71: crash marker — a stale marker means the
+        // previous session did NOT exit cleanly (kill or
+        // crash). Log it and keep it for the termination
+        // report, then write this session's marker. The
+        // marker is written at session start so even a
+        // session that dies before the game loads leaves
+        // one; stopServer() deletes it on a clean exit.
+        if let stale = try? String(contentsOf: Self.openSessionURL, encoding: .utf8), !stale.isEmpty {
+            let desc = stale.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
+            previousSessionUnclosed = desc
+            DebugLog.log("previous session ended without closing (\(desc))")
+        }
+        let marker = "game=\(game.title)\nstarted=\(ISO8601DateFormatter().string(from: Date()))"
+        try? marker.write(to: Self.openSessionURL, atomically: true, encoding: .utf8)
+        // Build 71: baseline app-process memory sample, so
+        // the termination report has a peak/lowest even if
+        // the process dies before the first health poll.
+        _ = currentMemorySample()
         // Build 27: plugin load errors reach the crash recorder —
         // but only inside the load window (the closure checks it),
         // so a plugin that throws mid-game is never auto-offed.
@@ -731,6 +811,12 @@ final class GamePlayer: ObservableObject {
         stopHeapPolling()
         stopHealthPolling()
         consoleHandler.flushRepeatSummary()
+        // Build 71: clean exit — delete the crash marker, so
+        // the next session knows this one closed properly.
+        // (The terminate handler does NOT delete it: a kill
+        // is not a clean exit, and the marker must survive
+        // for the next launch to see it.)
+        try? FileManager.default.removeItem(at: Self.openSessionURL)
         DebugLog.log("http server stopping game=\"\(game.title)\"")
         server.stop()
     }
@@ -1044,6 +1130,15 @@ final class GamePlayer: ObservableObject {
 
     private func pollFreeingHealth() {
         guard didLoadGame else { return }
+        // Build 71: mark the post-burst folder baseline the
+        // first time the health poll runs with uptime >= 30 s
+        // (the burst is the first ~30 s; the folders served
+        // after that are the post-burst window the health
+        // line reports).
+        if !postBurstBaselineMarked, Date().timeIntervalSince(playerOpenedAt) >= 30 {
+            postBurstBaselineMarked = true
+            server.markPostBurstBaseline()
+        }
         webView.evaluateJavaScript(GameMemoryDiagnostics.heapScript) { [weak self] result, _ in
             guard let self, let text = result as? String,
                   let reading = GameMemoryDiagnostics.parse(text, at: Date()) else { return }
@@ -1051,8 +1146,14 @@ final class GamePlayer: ObservableObject {
             // last-heap reading fresh (at most 30 s old) even
             // when the gated heap poll has gone silent.
             self.lastHeapReading = reading
-            DebugLog.log(GameMemoryDiagnostics.healthLine(for: reading))
-            DebugLog.logError(GameMemoryDiagnostics.healthLine(for: reading))
+            // Build 71: the health line now carries the
+            // post-burst served folders and the app-process
+            // memory sample (available / peak / lowest).
+            // Sampled once per poll, so the two lines match.
+            let sample = self.currentMemorySample()
+            let folders = self.server.postBurstFolderCounts
+            DebugLog.log(GameMemoryDiagnostics.healthLine(for: reading, postBurstFolders: folders, memory: sample))
+            DebugLog.logError(GameMemoryDiagnostics.healthLine(for: reading, postBurstFolders: folders, memory: sample))
         }
     }
 
@@ -1096,7 +1197,18 @@ final class GamePlayer: ObservableObject {
             scene: lastScene,
             lastBootStates: lastBootStates,
             imageServeCount: server.imageServeCount,
-            uniqueImageCount: server.uniqueImageCount
+            uniqueImageCount: server.uniqueImageCount,
+            // Build 71: the previous-session marker, the
+            // app-process memory sample (kill-time available
+            // + session peak/lowest), the cumulative top
+            // served folders, and the oversize-image count +
+            // px. The server is still alive here (a kill is
+            // not a clean exit), so its counters are intact.
+            previousSessionUnclosed: previousSessionUnclosed,
+            memory: currentMemorySample(),
+            folderCounts: server.cumulativeFolderCounts,
+            oversizeCount: server.oversizeImageCount,
+            oversizePx: server.oversizeImageTotalPx
         )
         for line in lines { DebugLog.log(line) }
         // Build 63: the termination block ALSO rides the errors
