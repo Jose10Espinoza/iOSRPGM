@@ -141,7 +141,10 @@ enum GameRotationFit {
     /// The canvas measurement didFinish uses (PlayerView
     /// Coordinator.measureFillScale) and the rotation re-fit
     /// reuses: canvas rect vs window, as a JSON string. Shared
-    /// so the two call sites cannot drift apart.
+    /// so the two call sites cannot drift apart. Build 100 adds
+    /// cx/cy (the canvas rect's left/top in CSS px) so the
+    /// on-screen pad can place controls in the letterbox bars
+    /// instead of over the game art.
     static let fillMeasureScript = """
     (function () {
       var c = document.querySelector('canvas');
@@ -149,7 +152,8 @@ enum GameRotationFit {
       var r = c.getBoundingClientRect();
       if (!r.width || !r.height) return null;
       return JSON.stringify({ cw: r.width, ch: r.height,
-        ww: window.innerWidth, wh: window.innerHeight });
+        ww: window.innerWidth, wh: window.innerHeight,
+        cx: r.left, cy: r.top });
     })();
     """
 

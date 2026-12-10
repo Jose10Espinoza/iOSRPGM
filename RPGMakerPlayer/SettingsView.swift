@@ -148,6 +148,36 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
             if let currentGame {
                 SettingsCardDivider()
+                // Build 100: the movement control for THIS game —
+                // the classic cross D-pad or an analog joystick.
+                // Per game, stored on the game's pad layout; the
+                // pad picks it up when the layout is next read.
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Movement control")
+                        .font(.subheadline)
+                    Picker("Movement control", selection: Binding(
+                        get: {
+                            PadLayoutStore.controlStyle(
+                                for: currentGame.folderName,
+                                bindings: KeyBindingsStore.bindings(for: currentGame.folderName)
+                            )
+                        },
+                        set: { style in
+                            PadLayoutStore.setControlStyle(
+                                style, for: currentGame.folderName,
+                                bindings: KeyBindingsStore.bindings(for: currentGame.folderName)
+                            )
+                        }
+                    )) {
+                        Text("D-pad").tag(PadControlStyle.dPad)
+                        Text("Joystick").tag(PadControlStyle.joystick)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("The joystick is an analog stick that springs back to centre. It moves the same way as the D-pad — tilt to walk, release to stop.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                SettingsCardDivider()
                 NavigationLink {
                     KeybindsView(game: currentGame)
                 } label: {

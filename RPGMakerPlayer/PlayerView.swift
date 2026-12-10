@@ -110,6 +110,14 @@ final class GamePlayer: ObservableObject {
     /// hasn't been measured yet). Measured from the game's own
     /// canvas rect vs the window — see GameWebView.Coordinator.
     @Published var fillScale: CGFloat = 1
+    /// Build 100: the game canvas rect in player-view points,
+    /// nil until the first measurement. The on-screen pad uses
+    /// it (Fit only) to move controls into the letterbox black
+    /// bars instead of over the game art. The web view fills
+    /// the player view, so in Fit the canvas rect in web-view
+    /// points IS the rect in player-view points; in Fill the
+    /// scaleEffect zooms it, so the caller passes nil instead.
+    @Published var gameCanvasRect: CGRect? = nil
     /// True once the save-sync preload page has run. The preload is
     /// a blank document from the game origin whose only job is to
     /// give the sync a localStorage to read/write before the game
@@ -1025,13 +1033,31 @@ final class GamePlayer: ObservableObject {
     /// (the scaleEffect only applies fillScale when scaling == .fill —
     /// the factor is measured and published either way, so the probe
     /// can report it).
-    func applyMeasuredFillFactor(cw: Double, ch: Double, ww: Double, wh: Double) {
+    /// - `cx`/`cy` (build 100): the canvas rect's left/top in
+    ///   CSS px, so the canvas rect can be published in
+    ///   player-view points for the on-screen pad's letterbox
+    ///   placement. Points per CSS px = webView.bounds.width /
+    ///   ww; the web view fills the player view, so in Fit the
+    ///   web-view-point rect is the player-view rect.
+    func applyMeasuredFillFactor(cw: Double, ch: Double, ww: Double, wh: Double, cx: Double = 0, cy: Double = 0) {
         let cover = max(ww / cw, wh / ch)
         let capped = GameRotationFit.cappedFillFactor(cw: cw, ch: ch, ww: ww, wh: wh)
         if AppSettings.shared.scaling == .fill, abs(capped - fillScale) > 0.01 {
             DebugLog.log("fill scale: cover=\(String(format: "%.3f", cover)) applied=\(String(format: "%.3f", capped)) (capped at 5% crop) scaling=fill")
         }
         fillScale = capped
+        // Build 100: publish the canvas rect in view points.
+        // Guarded on a real web-view size — before the first
+        // layout the bounds are zero and the rect would be
+        // meaningless.
+        let viewWidth = webView.bounds.width
+        if viewWidth > 0, ww > 0 {
+            let pointsPerCSSPx = viewWidth / ww
+            gameCanvasRect = CGRect(
+                x: cx * pointsPerCSSPx, y: cy * pointsPerCSSPx,
+                width: cw * pointsPerCSSPx, height: ch * pointsPerCSSPx
+            )
+        }
         publishFillState()
     }
 
@@ -1100,8 +1126,10 @@ final class GamePlayer: ObservableObject {
                 // Build 40: the capped factor (see
                 // applyMeasuredFillFactor), not the raw cover
                 // factor — the raw 1.521 in landscape cropped
-                // ~34% of the game height.
-                Task { @MainActor in self.applyMeasuredFillFactor(cw: cw, ch: ch, ww: ww, wh: wh) }
+                // ~34% of the game height. Build 100: cx/cy
+                // (canvas left/top) travel with the size so the
+                // pad can place controls in the letterbox bars.
+                Task { @MainActor in self.applyMeasuredFillFactor(cw: cw, ch: ch, ww: ww, wh: wh, cx: json["cx"] ?? 0, cy: json["cy"] ?? 0) }
             }
         }
         refitWorkItem = work
@@ -1528,8 +1556,10 @@ struct GameWebView: UIViewRepresentable {
                     // Build 40: the capped factor, via
                     // GamePlayer.applyMeasuredFillFactor — the
                     // raw cover factor (1.521 in landscape)
-                    // cropped ~34% of the game height.
-                    Task { @MainActor in self.player.applyMeasuredFillFactor(cw: cw, ch: ch, ww: ww, wh: wh) }
+                    // cropped ~34% of the game height. Build
+                    // 100: cx/cy travel with the size so the
+                    // pad can place controls in the bars.
+                    Task { @MainActor in self.player.applyMeasuredFillFactor(cw: cw, ch: ch, ww: ww, wh: wh, cx: json["cx"] ?? 0, cy: json["cy"] ?? 0) }
                 }
             }
             measure()
@@ -1745,7 +1775,11 @@ struct PlayerView: View {
                     bindings: player.keyBindings,
                     scale: settings.padSize,
                     opacity: settings.padOpacity,
-                    hapticsEnabled: settings.hapticsEnabled
+                    hapticsEnabled: settings.hapticsEnabled,
+                    // Build 100: the canvas rect (Fit only — Fill
+                    // has no bars) so controls move into the
+                    // letterbox bars instead of over the game.
+                    gameCanvasRect: settings.scaling == .fit ? player.gameCanvasRect : nil
                 )
             }
             if editingPad {
@@ -1757,7 +1791,8 @@ struct PlayerView: View {
                     onAdd: { addPadButton() },
                     onReset: { resetPadLayout() },
                     onDone: { editingPad = false; savePadLayout() },
-                    onChanged: { savePadLayout() }
+                    onChanged: { savePadLayout() },
+                    gameCanvasRect: settings.scaling == .fit ? player.gameCanvasRect : nil
                 )
             }
 
@@ -1822,7 +1857,16 @@ struct PlayerView: View {
             Text("Your saves are kept — leaving exports them to your save profile.")
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView(settings: settings)
+            SettingsView(settings: settings, currentGame: game)
+                .onDisappear {
+                    // Build 100: the Movement control picker in
+                    // Settings writes the game's pad layout
+                    // directly (PadLayoutStore), so the live pad
+                    // must re-read it when the sheet closes —
+                    // otherwise the D-pad/joystick switch would
+                    // not apply until the next game open.
+                    padLayout = PadLayoutStore.layout(for: game.folderName, bindings: player.keyBindings, scale: settings.padSize)
+                }
         }
         .sheet(isPresented: $showTrainer) {
             TrainerView(game: game) { script in

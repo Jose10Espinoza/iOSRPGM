@@ -26,6 +26,11 @@ struct PadEditOverlay: View {
     var onReset: () -> Void
     var onDone: () -> Void
     var onChanged: () -> Void
+    /// Build 100: the game canvas rect in player-view points,
+    /// so edit mode shows the controls where the live pad puts
+    /// them (letterbox bars included), not where the stored
+    /// fractions would put them.
+    var gameCanvasRect: CGRect? = nil
 
     @State private var draggingId: UUID?
     @State private var dragTranslation = CGSize.zero
@@ -33,15 +38,34 @@ struct PadEditOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
+            // Build 100: the same resolution the live pad uses —
+            // edit mode shows exactly where the controls will be
+            // in the game, bars included. Drags are based on the
+            // resolved centres.
+            let display = PadLayoutStore.resolved(layout, scale: scale, viewSize: geo.size, gameCanvasRect: gameCanvasRect)
             ZStack {
                 // Dim the game so edit mode reads as a mode, not
                 // as the game itself.
                 Color.black.opacity(0.25).ignoresSafeArea()
-                ForEach(layout.buttons) { entry in
+                ForEach(display.buttons) { entry in
                     editItem(entry, in: geo.size)
                 }
                 VStack {
                     toolbar
+                    // Build 100: pick the movement control — the
+                    // classic cross D-pad or an analog joystick —
+                    // for this game. The choice is per game and
+                    // applies as soon as edit mode closes.
+                    Picker("Movement control", selection: Binding(
+                        get: { layout.controlStyle },
+                        set: { style in layout.controlStyle = style; onChanged() }
+                    )) {
+                        Text("D-pad").tag(PadControlStyle.dPad)
+                        Text("Joystick").tag(PadControlStyle.joystick)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
                     Text("Drag buttons to move them — tap one to edit it.")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.85))
@@ -163,30 +187,22 @@ struct PadEditOverlay: View {
             .stroke(.white, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
     }
 
-    /// The D-pad plate in edit mode: the same frosted disc and
-    /// chevrons as the live pad, but static (the plate drags as a
-    /// unit instead of pressing) with a dashed circle outline.
+    /// The movement control in edit mode: the shared cross or
+    /// joystick visual from GamepadOverlay (build 100), so edit
+    /// mode shows exactly what the game will show, but static
+    /// (the control drags as a unit instead of pressing) with a
+    /// dashed outline of its footprint.
     private func dPadEditVisual(entry: PadButtonLayout, diameter: CGFloat) -> some View {
-        let unit = diameter / 190
-        return ZStack {
-            Circle()
-                .fill(.ultraThinMaterial)
-                .overlay(Circle().fill(entry.style.color.tint.opacity(entry.style.color == .default ? 0 : 0.3)))
-                .overlay(Circle().stroke(entry.style.color.border, lineWidth: 1))
-                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-            VStack(spacing: 6 * unit) {
-                Image(systemName: "chevron.up")
-                    .padding(.leading, 60 * unit)
-                HStack(spacing: 6 * unit) {
-                    Image(systemName: "chevron.left")
-                    Image(systemName: "chevron.down")
-                    Image(systemName: "chevron.right")
-                }
+        ZStack {
+            if layout.controlStyle == .joystick {
+                JoystickVisual(size: diameter, style: entry.style)
+                Circle()
+                    .stroke(.white, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+            } else {
+                CrossDPadVisual(size: diameter, style: entry.style)
+                PlusShape()
+                    .stroke(.white, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
             }
-            .font(.system(size: 54 * unit * 0.38, weight: .semibold))
-            .foregroundStyle(.white)
-            Circle()
-                .stroke(.white, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
         }
         .frame(width: diameter, height: diameter)
     }
@@ -299,23 +315,14 @@ struct PadButtonEditorView: View {
         Section {
             HStack(spacing: 16) {
                 if isDPad {
-                    ZStack {
-                        Circle()
-                            .fill(.ultraThinMaterial)
-                            .overlay(Circle().fill(entry.style.color.tint.opacity(entry.style.color == .default ? 0 : 0.3)))
-                            .overlay(Circle().stroke(entry.style.color.border, lineWidth: 1))
-                        VStack(spacing: 2) {
-                            Image(systemName: "chevron.up")
-                            HStack(spacing: 8) {
-                                Image(systemName: "chevron.left")
-                                Image(systemName: "chevron.down")
-                                Image(systemName: "chevron.right")
-                            }
-                        }
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                    // Build 100: the shared movement-control
+                    // visual, so the preview shows the cross or
+                    // the joystick exactly as the game will.
+                    if layout.controlStyle == .joystick {
+                        JoystickVisual(size: 72, style: entry.style)
+                    } else {
+                        CrossDPadVisual(size: 72, style: entry.style)
                     }
-                    .frame(width: 72, height: 72)
                 } else if let action = KeyBindingsStore.bindings(for: game.folderName).action(id: entry.actionId) {
                     PadButtonVisual(size: 72, style: entry.style, label: PadLayout.padLabel(for: action))
                 }
@@ -388,7 +395,7 @@ struct PadButtonEditorView: View {
         } header: {
             Text("Button Appearance")
         } footer: {
-            Text(isDPad ? "Colour and size apply to the whole D-pad plate." : "Colour tints the frosted glass; 3D adds a raised look. Size is the button's diameter in points.")
+            Text(isDPad ? "Colour and size apply to the whole movement control (D-pad or joystick, whichever is picked for this game)." : "Colour tints the frosted glass; 3D adds a raised look. Size is the button's diameter in points.")
         }
     }
 

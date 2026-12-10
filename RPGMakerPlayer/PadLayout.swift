@@ -99,8 +99,44 @@ struct PadButtonLayout: Codable, Equatable, Identifiable {
     var isDPad: Bool { actionId == "dpad" }
 }
 
+/// Which movement control the D-pad slot shows (build 100).
+/// Per game, stored on the PadLayout — the D-pad is a classic
+/// cross, the joystick is an analog stick you tilt. Both send
+/// the same arrow-key directions; the joystick also sends
+/// diagonals (two directions at once) where the game reads them.
+enum PadControlStyle: String, CaseIterable, Codable {
+    case dPad, joystick
+
+    var name: String {
+        switch self {
+        case .dPad: return "D-pad"
+        case .joystick: return "Joystick"
+        }
+    }
+}
+
 struct PadLayout: Codable, Equatable {
     var buttons: [PadButtonLayout]
+    /// Build 100: which movement control the D-pad slot shows.
+    /// Default .dPad. Decoded with decodeIfPresent so layouts
+    /// saved before build 100 (no key) still load — a missing
+    /// key must never wipe the user's saved positions.
+    var controlStyle: PadControlStyle = .dPad
+
+    init(buttons: [PadButtonLayout], controlStyle: PadControlStyle = .dPad) {
+        self.buttons = buttons
+        self.controlStyle = controlStyle
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        buttons = try container.decode([PadButtonLayout].self, forKey: .buttons)
+        controlStyle = try container.decodeIfPresent(PadControlStyle.self, forKey: .controlStyle) ?? .dPad
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case buttons, controlStyle
+    }
 
     func entry(id: UUID) -> PadButtonLayout? {
         buttons.first { $0.id == id }
@@ -177,8 +213,10 @@ enum PadLayoutStore {
     /// and still fully on-screen with gaps.
     static func defaults(for bindings: KeyBindings, scale: CGFloat = 1.0, viewSize: CGSize = referenceViewSize) -> PadLayout {
         var buttons: [PadButtonLayout] = [
+            // Build 100: the cross D-pad is 160pt, not the old
+            // 190pt disc — compact, so it covers less of the game.
             PadButtonLayout(id: UUID(), actionId: "dpad", x: 0.13, y: 0.74,
-                            style: PadButtonStyle(size: 190)),
+                            style: PadButtonStyle(size: 160)),
             PadButtonLayout(id: UUID(), actionId: "menu", x: 0.93, y: 0.60,
                             style: PadButtonStyle(size: 44)),
             PadButtonLayout(id: UUID(), actionId: "cancel", x: 0.845, y: 0.85,
@@ -194,7 +232,7 @@ enum PadLayoutStore {
         }
         // The x/y above are placeholders — repositioned derives
         // the real positions from the diameters.
-        return repositioned(buttons, scale: scale, viewSize: viewSize)
+        return repositioned(PadLayout(buttons: buttons), scale: scale, viewSize: viewSize)
     }
 
     /// Load the layout, synced to the current bindings: standard
@@ -232,7 +270,7 @@ enum PadLayoutStore {
     /// the positions (styles and actions are kept).
     static func repaired(_ layout: PadLayout, scale: CGFloat, viewSize: CGSize = referenceViewSize) -> PadLayout {
         hasOverlapOrOffScreen(layout, scale: scale, viewSize: viewSize)
-            ? repositioned(layout.buttons, scale: scale, viewSize: viewSize)
+            ? repositioned(layout, scale: scale, viewSize: viewSize)
             : layout
     }
 
@@ -269,7 +307,8 @@ enum PadLayoutStore {
     /// given view size. Every button ends up fully on-screen with
     /// at least an 8pt gap to its neighbours. Styles, actionIds
     /// and ids are kept — only positions change. Used by
-    /// `defaults` and by the load-time repair.
+    /// `defaults` and by the load-time repair. The layout's
+    /// controlStyle is carried through unchanged.
     ///
     /// - D-pad: bottom-left, centre at least (radius + 8pt) from
     ///   the left and bottom edges.
@@ -282,7 +321,8 @@ enum PadLayoutStore {
     ///   spacing = the two diameters / 2 + 8pt, ending left of
     ///   the menu; it wraps to a row above when it would reach
     ///   the D-pad.
-    static func repositioned(_ buttons: [PadButtonLayout], scale: CGFloat, viewSize: CGSize) -> PadLayout {
+    static func repositioned(_ layout: PadLayout, scale: CGFloat, viewSize: CGSize) -> PadLayout {
+        let buttons = layout.buttons
         let w = viewSize.width, h = viewSize.height
         let gap: CGFloat = 8
         func radius(_ entry: PadButtonLayout) -> CGFloat { entry.style.size * scale / 2 }
@@ -386,7 +426,7 @@ enum PadLayoutStore {
                 cursorX = centreX - r - gap
             }
         }
-        return PadLayout(buttons: placed)
+        return PadLayout(buttons: placed, controlStyle: layout.controlStyle)
     }
 
     /// Bring a layout in line with the current bindings — called
@@ -422,7 +462,7 @@ enum PadLayoutStore {
             guard let custom = bindings.customKeys.first(where: { $0.keyCode == code }) else { return true }
             return !custom.showOnPad
         }
-        return PadLayout(buttons: buttons)
+        return PadLayout(buttons: buttons, controlStyle: layout.controlStyle)
     }
 
     /// A free spot for a new button, near `preferred` (fractions
@@ -470,5 +510,121 @@ enum PadLayoutStore {
         let mx = min((radius + 8) / viewSize.width, 0.5)
         let my = min((radius + 8) / viewSize.height, 0.5)
         return CGPoint(x: min(max(point.x, mx), 1 - mx), y: min(max(point.y, my), 1 - my))
+    }
+
+    // MARK: - Build 100: render-time resolution
+
+    /// The movement control a game currently uses. Read from
+    /// the stored layout; a game with no saved blob is D-pad.
+    static func controlStyle(for folderName: String, bindings: KeyBindings, scale: CGFloat = 1.0) -> PadControlStyle {
+        layout(for: folderName, bindings: bindings, scale: scale).controlStyle
+    }
+
+    /// Set the movement control for a game, keeping its saved
+    /// button positions. Used by Settings (which does not hold
+    /// the live layout).
+    static func setControlStyle(_ style: PadControlStyle, for folderName: String, bindings: KeyBindings, scale: CGFloat = 1.0) {
+        var current = layout(for: folderName, bindings: bindings, scale: scale)
+        current.controlStyle = style
+        save(current, for: folderName)
+    }
+
+    /// Resolve a stored layout for RENDERING at the current
+    /// view size. The stored fractions were derived for the
+    /// landscape reference size (800x400); in portrait the
+    /// same fractions put the D-pad off the left edge and X on
+    /// top of Enter (Jose's 2026-12-10 screenshots). The stored
+    /// layout is never rewritten here — this returns a copy for
+    /// display only, so a rotation can never corrupt the user's
+    /// saved positions. Three passes, all pure:
+    ///  1. Clamp every centre so the whole control is on screen
+    ///     (radius + 8pt from every edge).
+    ///  2. Letterbox bars: when the game canvas (in view points,
+    ///     nil = unknown) leaves a top or bottom bar tall enough
+    ///     to hold a control (diameter + 16pt), a control whose
+    ///     disc overlaps the canvas moves into the NEAREST such
+    ///     bar (x kept, y set to the bar's centre). In portrait
+    ///     the canvas is a middle band with big top/bottom bars,
+    ///     so the controls sit in the bars instead of over the
+    ///     map; in landscape the canvas fills the height and the
+    ///     side bars are too thin, so nothing moves.
+    ///  3. Separate any pair that still overlaps (centre
+    ///     distance < the two radii), pushing each half the
+    ///     overlap along the line between them, re-clamping
+    ///     after each push. Up to 8 passes; a pair that cannot
+    ///     be separated (view too crowded) is left as-is rather
+    ///     than pushed off-screen.
+    /// A de-overlap push can nudge a control a few points back
+    /// over a canvas edge — the bar pass does not re-run after
+    /// it. That is accepted: the controls are translucent, and
+    /// the primary guarantees (fully on-screen, non-overlapping,
+    /// mostly in the bars) hold.
+    static func resolved(_ layout: PadLayout, scale: CGFloat, viewSize: CGSize, gameCanvasRect: CGRect?) -> PadLayout {
+        let w = viewSize.width, h = viewSize.height
+        guard w > 0, h > 0 else { return layout }
+        func radius(_ entry: PadButtonLayout) -> CGFloat { entry.style.size * scale / 2 }
+        var centres: [UUID: CGPoint] = [:]
+        for entry in layout.buttons {
+            let r = radius(entry)
+            centres[entry.id] = clamped(CGPoint(x: entry.x, y: entry.y), radius: r, viewSize: viewSize)
+        }
+        // Pass 2: letterbox bars.
+        if let canvas = gameCanvasRect, canvas.width > 0, canvas.height > 0 {
+            let topBar = CGRect(x: 0, y: 0, width: w, height: canvas.minY)
+            let bottomBar = CGRect(x: 0, y: canvas.maxY, width: w, height: h - canvas.maxY)
+            for entry in layout.buttons {
+                guard let c = centres[entry.id] else { continue }
+                let r = radius(entry)
+                let disc = CGRect(x: c.x * w - r, y: c.y * h - r, width: r * 2, height: r * 2)
+                guard disc.intersects(canvas) else { continue }
+                let fitsTop = topBar.height >= r * 2 + 16
+                let fitsBottom = bottomBar.height >= r * 2 + 16
+                guard fitsTop || fitsBottom else { continue }
+                let topCentreY = topBar.midY
+                let bottomCentreY = bottomBar.midY
+                let targetY: CGFloat
+                if fitsTop && fitsBottom {
+                    targetY = abs(c.y * h - topCentreY) <= abs(c.y * h - bottomCentreY) ? topCentreY : bottomCentreY
+                } else if fitsBottom {
+                    targetY = bottomCentreY
+                } else {
+                    targetY = topCentreY
+                }
+                centres[entry.id] = clamped(CGPoint(x: c.x, y: targetY / h), radius: r, viewSize: viewSize)
+            }
+        }
+        // Pass 3: separate overlaps.
+        for _ in 0..<8 {
+            var moved = false
+            let ids = layout.buttons.map(\.id)
+            for i in ids.indices {
+                for j in (i + 1)..<ids.count {
+                    guard let a = centres[ids[i]], let b = centres[ids[j]],
+                          let ea = layout.buttons.first(where: { $0.id == ids[i] }),
+                          let eb = layout.buttons.first(where: { $0.id == ids[j] }) else { continue }
+                    let ra = radius(ea), rb = radius(eb)
+                    let ax = a.x * w, ay = a.y * h, bx = b.x * w, by = b.y * h
+                    var dx = bx - ax, dy = by - ay
+                    var dist = (dx * dx + dy * dy).squareRoot()
+                    let need = ra + rb
+                    guard dist < need else { continue }
+                    if dist < 0.001 { dx = 1; dy = 0; dist = 1 }
+                    let push = (need - dist) / 2
+                    let ux = dx / dist, uy = dy / dist
+                    centres[ids[i]] = clamped(CGPoint(x: (ax - ux * push) / w, y: (ay - uy * push) / h), radius: ra, viewSize: viewSize)
+                    centres[ids[j]] = clamped(CGPoint(x: (bx + ux * push) / w, y: (by + uy * push) / h), radius: rb, viewSize: viewSize)
+                    moved = true
+                }
+            }
+            if !moved { break }
+        }
+        var out = layout
+        for i in out.buttons.indices {
+            if let c = centres[out.buttons[i].id] {
+                out.buttons[i].x = c.x
+                out.buttons[i].y = c.y
+            }
+        }
+        return out
     }
 }
