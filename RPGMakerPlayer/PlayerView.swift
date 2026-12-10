@@ -1776,10 +1776,22 @@ struct PlayerView: View {
                     scale: settings.padSize,
                     opacity: settings.padOpacity,
                     hapticsEnabled: settings.hapticsEnabled,
-                    // Build 100: the canvas rect (Fit only — Fill
-                    // has no bars) so controls move into the
-                    // letterbox bars instead of over the game.
-                    gameCanvasRect: settings.scaling == .fit ? player.gameCanvasRect : nil
+                    // Build 101: the canvas rect in BOTH scalings,
+                    // so controls move into the letterbox bars
+                    // instead of over the game. Build 100 passed
+                    // it only in Fit ("Fill has no bars") — but
+                    // Fill DOES letterbox in portrait (it caps at
+                    // 5% crop, so there is still a black band
+                    // above and below the game), and Jose's
+                    // scaling IS Fill, so pass 2 never ran for
+                    // him and his Escape stayed on the canvas.
+                    // The measured rect IS the game content in
+                    // both modes (the canvas element is
+                    // game-content-sized and centred), and the
+                    // bar pass itself decides whether a bar is
+                    // tall enough — in landscape Fill the bars
+                    // are ~0 pt, so nothing moves, correctly.
+                    gameCanvasRect: player.gameCanvasRect
                 )
             }
             if editingPad {
@@ -1792,7 +1804,12 @@ struct PlayerView: View {
                     onReset: { resetPadLayout() },
                     onDone: { editingPad = false; savePadLayout() },
                     onChanged: { savePadLayout() },
-                    gameCanvasRect: settings.scaling == .fit ? player.gameCanvasRect : nil
+                    // Build 101: the canvas rect in BOTH scalings
+                    // (see the GamepadOverlay call site above —
+                    // Fill letterboxes too, and Jose's scaling
+                    // is Fill), so the editor previews the same
+                    // bar placement the live pad will show.
+                    gameCanvasRect: player.gameCanvasRect
                 )
             }
 

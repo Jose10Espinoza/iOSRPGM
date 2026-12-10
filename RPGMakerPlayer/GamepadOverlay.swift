@@ -168,13 +168,34 @@ enum DirectionalInput {
 }
 
 /// A press must be visible to the game for at least this long.
-/// Build 100: ONE FRAME (1/60 s), not the old 100 ms. The
-/// engine polls Input._currentState once per frame, so a press
-/// shorter than one frame can fall between two polls and never
-/// be seen — one frame of visibility is all it needs. The old
-/// 100 ms kept the key down for ~6 frames after the finger
-/// lifted, which made the control feel tied to the release.
-private let minimumPressInterval: TimeInterval = 1.0 / 60.0
+/// Build 101 restores this to 100 ms (from build 100's one
+/// frame), because a tap must reliably move the character ONE
+/// step, and one frame is too short for that through the async
+/// bridge. The derivation:
+///  - The game's move speed defaults to 4, so a step takes
+///    `256 / 2^4 = 16` frames (~267 ms). A hold shorter than
+///    one step moves exactly one tile and stops: the key is up
+///    before the step completes, so no second step can start.
+///  - The send path is asynchronous (`evaluateJavaScript`
+///    with a nil completion handler) and the game polls
+///    `Input._currentState` once per frame, so a down-window
+///    of one frame (~16 ms) is marginal — the down and the up
+///    can land between polls, or be reordered by bridge
+///    latency, and the game sees nothing. 100 ms (~6 frames)
+///    guarantees several polls see the key down, so the tap
+///    reliably starts one step.
+///  - The hold only extends presses SHORTER than 100 ms. A
+///    hold longer than 100 ms releases immediately on lift
+///    (elapsed > interval, so the remaining delay is <= 0),
+///    so a held key never feels delayed on release.
+///  - The "tied to the release" feeling in build 100 was
+///    caused by the missing touch-down (a stationary tap never
+///    fired onChanged, so nothing happened until the finger
+///    moved or lifted), not by the hold duration. Now that
+///    touch-down is guaranteed (TouchDownView), the character
+///    starts moving on press, and the 100 ms tail is invisible:
+///    the character is mid-step while the key is still down.
+private let minimumPressInterval: TimeInterval = 0.1
 
 // MARK: - Cross D-pad visuals (build 100)
 
@@ -310,21 +331,30 @@ struct JoystickVisual: View {
 // MARK: - Cross D-pad control (build 100)
 
 /// ONE classic plus/cross D-pad: a single control with a single
-/// continuous gesture over the whole cross. Touch-down inside
-/// the cross sends the direction's key-down immediately; sliding
+/// continuous touch over the whole cross. Touch-down inside the
+/// cross sends the direction's key-down immediately; sliding
 /// across the cross changes the held direction without lifting
-/// (the gesture tracks the finger and re-computes the direction
-/// from its position); lifting sends key-up. The whole cross is
-/// live — there are no dead gaps between buttons any more — and
-/// the contentShape is the plus itself, so a touch in the
+/// (the touch handler tracks the finger and re-computes the
+/// direction from its position); lifting sends key-up. The whole
+/// cross is live — there are no dead gaps between buttons any
+/// more — and the hit area is the plus itself, so a touch in the
 /// square's corners (outside the cross) never registers.
 ///
-/// Direction changes during a drag release the dropped
+/// The touch handling is TouchDownView (build 101), not a
+/// DragGesture: a DragGesture's onChanged only fires when the
+/// finger MOVES, so a pure tap never started the gesture at all
+/// and Jose had to slide before anything registered. UIKit
+/// touchesBegan fires on every touch-down, movement or not,
+/// so a stationary tap now sends key-down the moment the finger
+/// lands.
+///
+/// Direction changes during a press release the dropped
 /// direction(s) and press the new one(s) immediately. The
-/// one-frame minimum applies only to the final lift: a press
-/// shorter than one frame holds its release until one frame
-/// after touch-down, so the engine (which polls once per frame)
-/// always sees it.
+/// 100 ms minimum applies only to the final lift: a press
+/// shorter than 100 ms holds its release until 100 ms after
+/// touch-down, so the engine (which polls once per frame over
+/// an asynchronous bridge) always sees it — and because a step
+/// takes ~267 ms, that tap still moves exactly one tile.
 private struct CrossDPad: View {
     let entry: PadButtonLayout
     let scale: CGFloat
@@ -341,15 +371,22 @@ private struct CrossDPad: View {
     var body: some View {
         let size = entry.style.size * scale
         CrossDPadVisual(size: size, style: entry.style, active: held)
-            .contentShape(PlusShape())
             .sensoryFeedback(.impact(weight: .light), trigger: hapticTrigger)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        let offset = CGPoint(x: value.location.x - size / 2, y: value.location.y - size / 2)
+            .overlay(
+                TouchDownView(
+                    shape: .plus,
+                    label: "dpad",
+                    onDown: { location in
+                        let offset = CGPoint(x: location.x - size / 2, y: location.y - size / 2)
                         updateHeld(to: DirectionalInput.directions(for: offset, radius: size / 2), now: Date())
-                    }
-                    .onEnded { _ in endPress(now: Date()) }
+                    },
+                    onMove: { location in
+                        let offset = CGPoint(x: location.x - size / 2, y: location.y - size / 2)
+                        updateHeld(to: DirectionalInput.directions(for: offset, radius: size / 2), now: Date())
+                    },
+                    onUp: { _ in endPress(now: Date()) },
+                    onCancel: { releaseNow() }
+                )
             )
     }
 
@@ -420,33 +457,54 @@ private struct JoystickPad: View {
         // the ring.
         let maxTravel = size / 2 - size * 0.21
         JoystickVisual(size: size, style: entry.style, nubOffset: nubOffset)
-            .contentShape(Circle())
             .sensoryFeedback(.impact(weight: .light), trigger: hapticTrigger)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        var offset = CGSize(
-                            width: value.location.x - size / 2,
-                            height: value.location.y - size / 2
-                        )
-                        let m = (offset.width * offset.width + offset.height * offset.height).squareRoot()
-                        if m > maxTravel {
-                            offset.width *= maxTravel / m
-                            offset.height *= maxTravel / m
-                        }
+            .overlay(
+                TouchDownView(
+                    shape: .circle,
+                    label: "joystick",
+                    onDown: { location in
+                        let offset = clampedOffset(for: location, size: size, maxTravel: maxTravel)
                         nubOffset = offset
                         updateHeld(to: DirectionalInput.directions(
                             for: CGPoint(x: offset.width, y: offset.height),
                             radius: maxTravel, deadZone: 0.22
                         ), now: Date())
-                    }
-                    .onEnded { _ in
+                    },
+                    onMove: { location in
+                        let offset = clampedOffset(for: location, size: size, maxTravel: maxTravel)
+                        nubOffset = offset
+                        updateHeld(to: DirectionalInput.directions(
+                            for: CGPoint(x: offset.width, y: offset.height),
+                            radius: maxTravel, deadZone: 0.22
+                        ), now: Date())
+                    },
+                    onUp: { _ in
                         withAnimation(.spring(response: 0.18, dampingFraction: 0.7)) {
                             nubOffset = .zero
                         }
                         endPress(now: Date())
+                    },
+                    onCancel: {
+                        nubOffset = .zero
+                        releaseNow()
                     }
+                )
             )
+    }
+
+    /// The nub's offset for a touch at the given location,
+    /// clamped so the nub stays inside the ring.
+    private func clampedOffset(for location: CGPoint, size: CGFloat, maxTravel: CGFloat) -> CGSize {
+        var offset = CGSize(
+            width: location.x - size / 2,
+            height: location.y - size / 2
+        )
+        let m = (offset.width * offset.width + offset.height * offset.height).squareRoot()
+        if m > maxTravel {
+            offset.width *= maxTravel / m
+            offset.height *= maxTravel / m
+        }
+        return offset
     }
 
     private func updateHeld(to newHeld: Set<GameInputButton>, now: Date) {
@@ -536,20 +594,22 @@ struct PadButtonVisual: View {
 }
 
 /// A single round button that reports touch-down and lift-off.
-/// The DragGesture with minimumDistance 0 is what makes this a
-/// hold-button instead of a tap: onChanged fires the moment the
-/// finger lands, onEnded fires when it lifts (or the touch is
-/// cancelled, e.g. by an incoming call).
+/// The touch handling is TouchDownView (build 101), not a
+/// DragGesture: a DragGesture's onChanged only fires when the
+/// finger MOVES, so a pure tap never started the gesture and
+/// the button only fired when the finger slid off it. UIKit
+/// touchesBegan fires on every touch-down, movement or not, so
+/// a tap fires the button the moment the finger lands.
 ///
-/// Minimum press (build 100): one frame (1/60 s), not the old
-/// 100 ms. RPG Maker polls Input._currentState once per frame
-/// (~60 fps), so a quick tap that lasts less than one frame is
-/// never seen by the game — the press must be visible for at
-/// least one frame. The old 100 ms kept the key down for ~6
-/// frames after the finger lifted, which made the button feel
-/// tied to the release. A hold past one frame releases
-/// immediately on lift, as before. A fresh press cancels any
-/// pending delayed release.
+/// Minimum press (build 101): 100 ms, restored from build
+/// 100's one frame. The game polls Input._currentState once
+/// per frame over an asynchronous bridge, so a one-frame
+/// down-window is marginal — the down and the up can land
+/// between polls and the game sees nothing. 100 ms (~6 frames)
+/// guarantees several polls see the key down, and because a
+/// step takes ~267 ms it still moves exactly one tile. A hold
+/// past 100 ms releases immediately on lift, as before. A
+/// fresh press cancels any pending delayed release.
 private struct PadButton: View {
     let size: CGFloat
     let style: PadButtonStyle
@@ -578,15 +638,25 @@ private struct PadButton: View {
         self.onPressChanged = onPressChanged
     }
 
+    /// The button's name in the debug log ("ok", "cancel",
+    /// "menu", ...).
+    private var logLabel: String {
+        if let label { return label }
+        if let systemImage { return systemImage }
+        return "button"
+    }
+
     var body: some View {
         PadButtonVisual(
             size: size, style: style, systemImage: systemImage,
             label: label, isPressed: isPressed
         )
         .sensoryFeedback(.impact(weight: .light), trigger: hapticTrigger)
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
+        .overlay(
+            TouchDownView(
+                shape: .frame,
+                label: logLabel,
+                onDown: { _ in
                     if !isPressed {
                         // A re-press before a delayed release fired:
                         // cancel the release, the button stays down.
@@ -597,8 +667,9 @@ private struct PadButton: View {
                         if hapticsEnabled { hapticTrigger += 1 }
                         onPressChanged(true)
                     }
-                }
-                .onEnded { _ in
+                },
+                onMove: { _ in },
+                onUp: { _ in
                     guard isPressed else { return }
                     let elapsed = pressStartedAt.map { Date().timeIntervalSince($0) } ?? .infinity
                     let remaining = minimumPressInterval - elapsed
@@ -609,7 +680,9 @@ private struct PadButton: View {
                         pendingRelease = work
                         DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
                     }
-                }
+                },
+                onCancel: { releaseNow() }
+            )
         )
     }
 

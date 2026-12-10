@@ -173,6 +173,11 @@ struct PadEditOverlay: View {
                         if let index = layout.buttons.firstIndex(where: { $0.id == entry.id }) {
                             layout.buttons[index].x = next.x
                             layout.buttons[index].y = next.y
+                            // Build 101: the user deliberately put
+                            // this button here — mark it so the
+                            // letterbox pass never auto-moves it
+                            // back, even onto the canvas.
+                            layout.buttons[index].userPlaced = true
                             onChanged()
                         }
                     } else {

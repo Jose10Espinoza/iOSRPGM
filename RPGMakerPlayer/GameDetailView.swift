@@ -1,12 +1,26 @@
 import SwiftUI
 
 /// Game detail page: tapping a library card opens this instead of
-/// launching straight into the game — big cover art, title, engine
-/// badge, the active Save Profile card (name, save count,
+/// launching straight into the game — cover art, title, engine
+/// badge, the active Save Profile (name, save count,
 /// last-modified), a New Profile button, a big Play button, and
 /// Manage Saves + Plugins + Game Settings buttons, plus Gallery and
 /// Mods (builds 77/79) and Favorite + Report Issue (build 81).
 /// Top bar: close (X) and a settings gear.
+///
+/// Build 101: the page is STATIC — it fits on one screen with NO
+/// scrolling, in portrait AND landscape on the smallest iPhone
+/// (SE, 375x667 / 667x375). The cover is a compact thumbnail in
+/// a horizontal header row (not full-width 4:3), the Save Profile
+/// is one compact row, Health is a 3x2 chip grid whose detail
+/// opens in a sheet (never inline expansion, so the page height
+/// stays fixed), the actions are a 3-column grid (2 rows of 6)
+/// plus Report Issue full-width, and the spacing is 10pt with
+/// 12pt padding. Nothing is dropped or hidden — every button,
+/// card and row from before is still here, just compacted. The
+/// library GRID itself may still scroll; this page does not.
+/// The height is verified in the build 101 harness against the
+/// SE screen in both orientations, not eyeballed.
 ///
 /// Play presents the player from THIS page (a fullScreenCover
 /// owned by the detail view). Build 23 did it the other way —
@@ -76,7 +90,13 @@ struct GameDetailView: View {
     /// content, so it survives rotation like the rest.
     @State private var health: GameHealthReport?
     @State private var healthChecking = false
-    @State private var expandedHealthRow: String?
+    /// Build 101: the health detail sheet. Tapping a health chip
+    /// sets this (id + title + detail for that check); the sheet
+    /// shows it. The detail is NEVER expanded inline any more —
+    /// inline expansion changed the page height and pushed
+    /// content off-screen, which is what made the page scroll.
+    /// The old expandedHealthRow state is gone.
+    @State private var healthDetailSheet: HealthDetailSheet?
 
     private var dateFormatter: DateFormatter {
         let f = DateFormatter()
@@ -171,99 +191,116 @@ struct GameDetailView: View {
         }
     }
 
-    /// Build 89: the page content. The portrait branch is the
-    /// same VStack as build 88 — same order, same 16pt padding,
-    /// same containerRelativeFrame. The landscape branch puts the
-    /// same pieces side by side: cover + title + meta on the left
-    /// (~40% of the width), Save Profile + Play + buttons on the
-    /// right. The whole page still scrolls when the right column
-    /// is taller than the screen.
+    /// Build 101: the page content, STATIC — no ScrollView. The
+    /// whole page fits on one screen in both orientations on
+    /// the smallest iPhone (SE), so there is nothing to scroll.
+    /// Portrait stacks header, info (Save Profile + Health)
+    /// and actions (Play + grid + Report Issue). Landscape
+    /// keeps the header full-width on top and puts info and
+    /// actions side by side below it, so neither column is
+    /// taller than the short landscape screen. The content is
+    /// still keyed by orientation with .id() (build 90), so
+    /// SwiftUI destroys and recreates it on every flip and the
+    /// cover re-computes its frame for the new width.
     private func detailContent(isLandscape: Bool, width: CGFloat) -> some View {
-        ScrollView {
+        Group {
             if isLandscape {
-                HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 10) {
                     detailHeader
-                        .frame(width: (width - 32) * 0.4)
-                    detailActions
-                        .frame(maxWidth: .infinity, alignment: .top)
+                    HStack(alignment: .top, spacing: 12) {
+                        detailInfo
+                            .frame(maxWidth: .infinity, alignment: .top)
+                        detailActions
+                            .frame(maxWidth: .infinity, alignment: .top)
+                    }
                 }
-                .padding(16)
+                .padding(12)
             } else {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 10) {
                     detailHeader
+                    detailInfo
                     detailActions
                 }
-                .padding(16)
-                // Build 86: pin the page to the ScrollView's width.
-                // Without this the VStack sized to its widest child
-                // (a long title / folder name / the cover at its
-                // intrinsic size), so the whole page was wider than
-                // the screen and cut off on both sides. The explicit
-                // width makes every row wrap or truncate inside the
-                // screen with the 16pt padding visible.
-                .containerRelativeFrame(.horizontal)
+                .padding(12)
+            }
+        }
+        .sheet(item: $healthDetailSheet) { sheet in
+            NavigationStack {
+                ScrollView {
+                    Text(sheet.detail)
+                        .font(.body)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                }
+                .navigationTitle(sheet.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { healthDetailSheet = nil }
+                    }
+                }
             }
         }
     }
 
-    /// Build 89: cover + title + engine badge / folder name /
-    /// play time. The top of the portrait VStack; the left column
-    /// in landscape, where the cover is capped at the column
-    /// width (about 40% of the width, ~360pt on this phone) and
-    /// is never ~900pt wide. Portrait keeps its current
-    /// full-width behaviour. The 4:3 shape and the build 82
-    /// cover source order are unchanged.
+    /// Build 101: compact header row — a 96x72 cover thumbnail
+    /// (4:3, the same CoverImage, just pinned small) beside the
+    /// title and meta, instead of the old full-width 4:3 cover
+    /// that ate a third of the screen. The title is two lines
+    /// max; the meta (engine badge, folder, play time) is one
+    /// line. The row is ~72pt tall (the cover dominates).
     private var detailHeader: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        HStack(alignment: .top, spacing: 10) {
             CoverImage(game: game)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .frame(width: 96, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
 
-            HStack(spacing: 8) {
-                Text(game.title)
-                    .font(.title2.weight(.bold))
-                    .lineLimit(3)
-                // Build 80: a locked game shows a lock
-                // next to its title.
-                if isLocked {
-                    Image(systemName: "lock.fill")
-                        .font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(game.title)
+                        .font(.title3.weight(.bold))
+                        .lineLimit(2)
+                    // Build 80: a locked game shows a lock
+                    // next to its title.
+                    if isLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.headline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text(game.engine.displayName)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.quaternary, in: Capsule())
+                    Text(game.folderName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Text(AppSettings.formattedPlayTime(for: game.folderName))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-
-            HStack(spacing: 8) {
-                Text(game.engine.displayName)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.quaternary, in: Capsule())
-                Text(game.folderName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer()
-                Text(AppSettings.formattedPlayTime(for: game.folderName))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
-    /// Build 89: Save Profile card + Play + the three 2-button
-    /// rows + Report Issue (+ the message line). The rest of the
-    /// portrait VStack, in the same order; the right column in
-    /// landscape. No button, card or row is removed, reordered
-    /// or relabelled — the row-level sheets travel with their
-    /// rows, as before (build 78's type-checker lesson).
-    private var detailActions: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Save Profile card
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Save Profile")
-                        .font(.headline)
-                    Spacer()
+    /// Build 101: Save Profile + Health — the info column.
+    /// In portrait this stacks under the header; in landscape
+    /// it is the left column beside the actions. The Save
+    /// Profile is ONE compact row now (not a tall card): the
+    /// profile menu and "N saves · last saved" on the left,
+    /// New Profile on the right. A message (e.g. after creating
+    /// a profile) replaces the caption line, one line, so it
+    /// never grows the row or the page.
+    private var detailInfo: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
                     Menu {
                         ForEach(profiles, id: \.self) { name in
                             Button {
@@ -280,37 +317,34 @@ struct GameDetailView: View {
                                 .font(.caption)
                         }
                     }
+                    Text(message ?? "\(saveCount) \(saveCount == 1 ? "save" : "saves") · last saved \(lastModified.map { dateFormatter.string(from: $0) } ?? "—")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(saveCount)")
-                            .font(.title3.weight(.bold))
-                        Text(saveCount == 1 ? "save" : "saves")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(lastModified.map { dateFormatter.string(from: $0) } ?? "—")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Text("last save")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
+                Spacer()
                 Button("New Profile") { showNewProfile = true }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
-            .padding(14)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
 
             // Build 93: the import health check, between the
-            // Save Profile card and Play so it's visible without
+            // Save Profile row and Play so it's visible without
             // scrolling.
             healthSection
+        }
+    }
 
+    /// Build 101: Play + the action grid + Report Issue — the
+    /// actions column. In portrait this stacks under the info;
+    /// in landscape it is the right column beside the info.
+    /// No button, card or row is removed, reordered or
+    /// relabelled — the row-level sheets travel with their
+    /// rows, as before (build 78's type-checker lesson). The
+    /// six actions are a 3-column grid (2 rows) now, not three
+    /// rows of two, so they take two rows instead of three.
+    private var detailActions: some View {
+        VStack(alignment: .leading, spacing: 10) {
             // Build 80: a locked game asks for its
             // passcode first; a correct passcode opens the
             // game for this session only (the game stays
@@ -325,82 +359,37 @@ struct GameDetailView: View {
                 Label("Play", systemImage: "play.fill")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 12)
                     .background(Color(red: 0.227, green: 0.227, blue: 0.235), in: RoundedRectangle(cornerRadius: 12))
                     .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
 
+            // Build 101: the six actions in a 3-column grid
+            // (2 rows), not three rows of two — two rows
+            // instead of three, same six buttons, same order.
             // Build 82: Plugins and Game Settings are two
             // separate buttons now (the old combined sheet
-            // is split). The Plugins sheet is attached to
-            // this row, not the NavigationStack, so the big
-            // body expression does not grow (build 78's
+            // is split). The sheets are attached to the grid,
+            // not the NavigationStack, so the big body
+            // expression does not grow (build 78's
             // type-checker lesson).
-            HStack(spacing: 12) {
-                Button { showSaves = true } label: {
-                    Label("Manage Saves", systemImage: "square.and.arrow.down")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
-                Button { showPlugins = true } label: {
-                    Label("Plugins", systemImage: "puzzlepiece")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                gridButton(title: "Manage Saves", systemImage: "square.and.arrow.down") { showSaves = true }
+                gridButton(title: "Plugins", systemImage: "puzzlepiece") { showPlugins = true }
+                gridButton(title: "Game Settings", systemImage: "slider.horizontal.3") { showGameSettings = true }
+                gridButton(title: "Gallery", systemImage: "photo.on.rectangle") { showGallery = true }
+                gridButton(title: "Mods", systemImage: "puzzlepiece.extension") { showMods = true }
+                gridButton(
+                    title: settings.isFavorite(game.folderName) ? "Favorited" : "Favorite",
+                    systemImage: settings.isFavorite(game.folderName) ? "star.fill" : "star"
+                ) { settings.toggleFavorite(game.folderName) }
             }
             .sheet(isPresented: $showPlugins) {
                 PluginsSheet(game: game)
             }
-
-            HStack(spacing: 12) {
-                Button { showGameSettings = true } label: {
-                    Label("Game Settings", systemImage: "slider.horizontal.3")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
-                Button { showGallery = true } label: {
-                    Label("Gallery", systemImage: "photo.on.rectangle")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
-            }
             .sheet(isPresented: $showGameSettings) {
                 GameSettingsSheet(game: game)
-            }
-
-            HStack(spacing: 12) {
-                Button { showMods = true } label: {
-                    Label("Mods", systemImage: "puzzlepiece.extension")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
-                Button { settings.toggleFavorite(game.folderName) } label: {
-                    Label(
-                        settings.isFavorite(game.folderName) ? "Favorited" : "Favorite",
-                        systemImage: settings.isFavorite(game.folderName) ? "star.fill" : "star"
-                    )
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                }
-                .buttonStyle(.plain)
             }
 
             // Build 81: Report Issue opens the report sheet.
@@ -411,20 +400,30 @@ struct GameDetailView: View {
                 Label("Report Issue", systemImage: "exclamationmark.bubble")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 10)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
             .sheet(isPresented: $showReportIssue) {
                 ReportIssueView(game: game)
             }
-
-            if let message {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
+    }
+
+    /// One button in the 3-column action grid. Caption text so
+    /// the longest labels ("Manage Saves", "Game Settings") fit
+    /// in a ~100pt column in landscape without truncating, and
+    /// one line so a long label never wraps the button taller.
+    private func gridButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
     }
 
     private func refresh() {
@@ -452,15 +451,21 @@ struct GameDetailView: View {
     // MARK: - Health (build 93)
 
     /// The Health section: the import health check's result for
-    /// this game, as a status pill plus one row per check.
-    /// Tapping a row expands its detail. It never blocks
-    /// anything and never auto-disables anything — it only
-    /// warns. "Re-check" re-runs the scan on demand (off the
-    /// main thread); a game imported before build 93 has no
-    /// stored report and shows "Not checked yet" with a
-    /// Check now button instead.
+    /// this game, as a status pill plus a 3x2 grid of chips —
+    /// one per check, title + short value. Tapping a chip opens
+    /// its detail in a sheet. It never blocks anything and
+    /// never auto-disables anything — it only warns. "Re-check"
+    /// re-runs the scan on demand (off the main thread); a game
+    /// imported before build 93 has no stored report and shows
+    /// "Not checked yet" with a Check now button instead.
+    ///
+    /// Build 101: the detail is in a sheet, never expanded
+    /// inline — inline expansion changed the page height and
+    /// pushed content off-screen, which is what made the page
+    /// scroll. The grid is a fixed height, so the page height
+    /// stays fixed whether a report is present or not.
     private var healthSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Health")
                     .font(.headline)
@@ -481,19 +486,21 @@ struct GameDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else if let health {
-                healthRow(id: "boot", title: "Start-up", value: bootValue(health), detail: bootDetail(health))
-                healthRow(id: "pictures", title: "Pictures", value: picturesValue(health), detail: picturesDetail(health))
-                healthRow(id: "audio", title: "Audio", value: audioValue(health), detail: audioDetail(health))
-                healthRow(id: "movies", title: "Movies", value: moviesValue(health), detail: moviesDetail(health))
-                healthRow(id: "memory", title: "Memory", value: memoryValue(health), detail: memoryDetail(health))
-                healthRow(id: "plugins", title: "Plugins", value: pluginsValue(health), detail: pluginsDetail(health))
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    healthChip(id: "boot", title: "Start-up", value: bootValue(health), detail: bootDetail(health))
+                    healthChip(id: "pictures", title: "Pictures", value: picturesValue(health), detail: picturesDetail(health))
+                    healthChip(id: "audio", title: "Audio", value: audioValue(health), detail: audioDetail(health))
+                    healthChip(id: "movies", title: "Movies", value: moviesValue(health), detail: moviesDetail(health))
+                    healthChip(id: "memory", title: "Memory", value: memoryValue(health), detail: memoryDetail(health))
+                    healthChip(id: "plugins", title: "Plugins", value: pluginsValue(health), detail: pluginsDetail(health))
+                }
             } else {
                 Text("Not checked yet — run a check to see whether this game is missing files, has unplayable movies, or may hit the memory limit in long sessions.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
+        .padding(8)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
     }
 
@@ -517,38 +524,41 @@ struct GameDetailView: View {
         }
     }
 
-    /// One health row: title + short value, tap to expand its
-    /// detail. Counts only, never a wall of filenames.
-    private func healthRow(id: String, title: String, value: String, detail: String?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button {
-                expandedHealthRow = expandedHealthRow == id ? nil : id
-            } label: {
-                HStack {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text(value)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
-                    Image(systemName: expandedHealthRow == id ? "chevron.up" : "chevron.down")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .buttonStyle(.plain)
-            if expandedHealthRow == id, let detail {
-                Text(detail)
-                    .font(.caption)
+    /// One health chip: title + short value, tap to open its
+    /// detail in a sheet. Counts only, never a wall of
+    /// filenames. The chip is two lines (title, value) so the
+    /// value never truncates in a ~100pt column. Caption text
+    /// and 6pt padding keep the chip short — the page must fit
+    /// on one screen in landscape too, where every point
+    /// counts.
+    private func healthChip(id: String, title: String, value: String, detail: String?) -> some View {
+        Button {
+            healthDetailSheet = HealthDetailSheet(id: id, title: title, detail: detail ?? "")
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(6)
+            .background(.tertiary, in: RoundedRectangle(cornerRadius: 8))
         }
+        .buttonStyle(.plain)
     }
 
+    /// Build 101: the chip values are CONCISE — one short
+    /// headline per check, so they fit in a ~100pt chip without
+    /// truncating. The full text (counts, samples, explanations)
+    /// lives in the detail functions below and is shown in the
+    /// sheet when the chip is tapped. Nothing is lost; the chip
+    /// is the headline, the sheet is the detail.
     private func bootValue(_ h: GameHealthReport) -> String {
         if !h.indexFound { return "Can't start" }
-        if h.bootMissing.isEmpty { return "Ready to start" }
+        if h.bootMissing.isEmpty { return "Ready" }
         return "\(h.bootMissing.count) missing"
     }
 
@@ -564,7 +574,7 @@ struct GameDetailView: View {
 
     private func picturesValue(_ h: GameHealthReport) -> String {
         if h.missingPictures == 0 { return "All present" }
-        return "\(h.missingPictures) of \(h.referencedPictures) missing"
+        return "\(h.missingPictures) missing"
     }
 
     private func picturesDetail(_ h: GameHealthReport) -> String {
@@ -580,14 +590,12 @@ struct GameDetailView: View {
     }
 
     private func audioValue(_ h: GameHealthReport) -> String {
-        var parts: [String] = []
-        if h.missingAudio > 0 {
-            parts.append("\(h.missingAudio) of \(h.referencedAudio) missing")
-        }
-        if h.audioEncryptionMismatch {
-            parts.append("encryption mismatch")
-        }
-        return parts.isEmpty ? "All present" : parts.joined(separator: " · ")
+        // One headline only — the first problem. The full
+        // counts (and the mismatch explanation) are in the
+        // detail sheet.
+        if h.missingAudio > 0 { return "\(h.missingAudio) missing" }
+        if h.audioEncryptionMismatch { return "mismatch" }
+        return "All present"
     }
 
     private func audioDetail(_ h: GameHealthReport) -> String {
@@ -614,13 +622,11 @@ struct GameDetailView: View {
 
     private func moviesValue(_ h: GameHealthReport) -> String {
         if h.movies.isEmpty { return "None" }
-        var parts: [String] = []
-        if h.unplayableMovies > 0 { parts.append("\(h.unplayableMovies) unplayable") }
-        if h.unknownMovies > 0 { parts.append("\(h.unknownMovies) unknown codec") }
-        let playable = h.movies.count - h.unplayableMovies - h.unknownMovies
-        if parts.isEmpty { return "\(h.movies.count) playable" }
-        if playable > 0 { parts.append("\(playable) playable") }
-        return parts.joined(separator: " · ")
+        // One headline only — the first problem. The full
+        // per-movie list is in the detail sheet.
+        if h.unplayableMovies > 0 { return "\(h.unplayableMovies) unplayable" }
+        if h.unknownMovies > 0 { return "\(h.unknownMovies) unknown" }
+        return "\(h.movies.count) playable"
     }
 
     private func moviesDetail(_ h: GameHealthReport) -> String {
@@ -636,8 +642,11 @@ struct GameDetailView: View {
     }
 
     private func memoryValue(_ h: GameHealthReport) -> String {
-        if h.actionSeqFrames == 0 { return "No action frames" }
-        return h.oomRisk ? "\(h.actionSeqFrames) frames — at risk" : "\(h.actionSeqFrames) frames"
+        // The frame count alone — the chip title is "Memory",
+        // so the number is the headline. The risk warning and
+        // the totals are in the detail sheet.
+        if h.actionSeqFrames == 0 { return "None" }
+        return "\(h.actionSeqFrames)"
     }
 
     private func memoryDetail(_ h: GameHealthReport) -> String {
@@ -650,8 +659,11 @@ struct GameDetailView: View {
 
     private func pluginsValue(_ h: GameHealthReport) -> String {
         if h.pluginsTotal == 0 { return "None" }
-        if h.pluginsFlagged == 0 { return "\(h.pluginsOn) on" }
-        return "\(h.pluginsOn) on, \(h.pluginsFlagged) flagged"
+        // The flagged count is the headline when there are
+        // flags; otherwise the on-count. The full counts are
+        // in the detail sheet.
+        if h.pluginsFlagged > 0 { return "\(h.pluginsFlagged) flagged" }
+        return "\(h.pluginsOn) on"
     }
 
     private func pluginsDetail(_ h: GameHealthReport) -> String {
@@ -679,4 +691,13 @@ struct GameDetailView: View {
             }
         }
     }
+}
+
+/// Build 101: one health check's detail, shown in a sheet when
+/// its chip is tapped. Identifiable so the sheet can be driven
+/// by a single optional binding.
+private struct HealthDetailSheet: Identifiable {
+    let id: String
+    let title: String
+    let detail: String
 }

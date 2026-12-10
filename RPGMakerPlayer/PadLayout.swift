@@ -95,8 +95,39 @@ struct PadButtonLayout: Codable, Equatable, Identifiable {
     var x: CGFloat
     var y: CGFloat
     var style: PadButtonStyle
+    /// Build 101: true when the user deliberately dragged this
+    /// button to its position in the editor. A user-placed
+    /// button is never auto-moved by resolved()'s letterbox
+    /// pass — it stays exactly where the user put it, even on
+    /// the canvas. Defaults to false for buttons the user never
+    /// moved, including every button in a layout saved before
+    /// build 101 (which has no key — decodeIfPresent below).
+    var userPlaced: Bool = false
 
     var isDPad: Bool { actionId == "dpad" }
+
+    init(id: UUID, actionId: String, x: CGFloat, y: CGFloat, style: PadButtonStyle, userPlaced: Bool = false) {
+        self.id = id
+        self.actionId = actionId
+        self.x = x
+        self.y = y
+        self.style = style
+        self.userPlaced = userPlaced
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        actionId = try container.decode(String.self, forKey: .actionId)
+        x = try container.decode(CGFloat.self, forKey: .x)
+        y = try container.decode(CGFloat.self, forKey: .y)
+        style = try container.decode(PadButtonStyle.self, forKey: .style)
+        userPlaced = try container.decodeIfPresent(Bool.self, forKey: .userPlaced) ?? false
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, actionId, x, y, style, userPlaced
+    }
 }
 
 /// Which movement control the D-pad slot shows (build 100).
@@ -235,6 +266,35 @@ enum PadLayoutStore {
         return repositioned(PadLayout(buttons: buttons), scale: scale, viewSize: viewSize)
     }
 
+    /// Build 101 migration: a saved layout has no userPlaced
+    /// flags (the key did not exist before this build), so infer
+    /// them from the stored positions. An entry whose stored
+    /// position differs from the default for that actionId by
+    /// more than 0.02 in x or y was deliberately moved by the
+    /// user — mark it userPlaced so resolved() never auto-moves
+    /// it back. An entry at (or near) its default keeps
+    /// userPlaced=false, so the letterbox pass can move it off
+    /// the canvas. Jose's Escape sits at its default (0.93,
+    /// 0.60), so it is NOT userPlaced and pass 2 moves it into
+    /// a bar. Runs on every load; it is idempotent (the stored
+    /// position never changes, so the comparison gives the same
+    /// answer), and a flag the editor already set to true is
+    /// never cleared here — the stored flag wins over the
+    /// inference.
+    static func migratedUserPlaced(_ layout: PadLayout, bindings: KeyBindings, scale: CGFloat, viewSize: CGSize) -> PadLayout {
+        let defaults = defaults(for: bindings, scale: scale, viewSize: viewSize)
+        var out = layout
+        for i in out.buttons.indices {
+            guard !out.buttons[i].userPlaced else { continue }
+            let entry = out.buttons[i]
+            guard let def = defaults.buttons.first(where: { $0.actionId == entry.actionId }) else { continue }
+            if abs(entry.x - def.x) > 0.02 || abs(entry.y - def.y) > 0.02 {
+                out.buttons[i].userPlaced = true
+            }
+        }
+        return out
+    }
+
     /// Load the layout, synced to the current bindings: standard
     /// buttons that are missing are restored, buttons for custom
     /// keys that are gone or hidden are dropped. A layout that was
@@ -252,7 +312,8 @@ enum PadLayoutStore {
               let decoded = try? JSONDecoder().decode(PadLayout.self, from: data) else {
             return defaults(for: bindings, scale: scale, viewSize: viewSize)
         }
-        return repaired(synced(decoded, with: bindings, scale: scale, viewSize: viewSize), scale: scale, viewSize: viewSize)
+        let migrated = migratedUserPlaced(decoded, bindings: bindings, scale: scale, viewSize: viewSize)
+        return repaired(synced(migrated, with: bindings, scale: scale, viewSize: viewSize), scale: scale, viewSize: viewSize)
     }
 
     static func save(_ layout: PadLayout, for folderName: String) {
@@ -547,7 +608,16 @@ enum PadLayoutStore {
     ///     the canvas is a middle band with big top/bottom bars,
     ///     so the controls sit in the bars instead of over the
     ///     map; in landscape the canvas fills the height and the
-    ///     side bars are too thin, so nothing moves.
+    ///     side bars are too thin, so nothing moves. The canvas
+    ///     rect is passed in BOTH scalings (build 101): in Fill
+    ///     the game fills the width and the canvas IS the
+    ///     measured game content, so the bars are the black
+    ///     bands above and below it (Fill caps at 5% crop, so
+    ///     in portrait there is still a letterbox); in landscape
+    ///     Fill the bars are ~0 pt tall, so nothing moves, which
+    ///     is correct. A control the user deliberately placed
+    ///     (userPlaced) is NEVER moved by this pass — it stays
+    ///     exactly where the user put it, even on the canvas.
     ///  3. Separate any pair that still overlaps (centre
     ///     distance < the two radii), pushing each half the
     ///     overlap along the line between them, re-clamping
@@ -573,7 +643,11 @@ enum PadLayoutStore {
             let topBar = CGRect(x: 0, y: 0, width: w, height: canvas.minY)
             let bottomBar = CGRect(x: 0, y: canvas.maxY, width: w, height: h - canvas.maxY)
             for entry in layout.buttons {
-                guard let c = centres[entry.id] else { continue }
+                // A control the user deliberately placed stays
+                // exactly where they put it — never auto-moved
+                // into a bar (build 101). Only the defaults
+                // move off the canvas.
+                guard !entry.userPlaced, let c = centres[entry.id] else { continue }
                 let r = radius(entry)
                 let disc = CGRect(x: c.x * w - r, y: c.y * h - r, width: r * 2, height: r * 2)
                 guard disc.intersects(canvas) else { continue }
