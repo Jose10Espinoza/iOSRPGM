@@ -198,6 +198,9 @@ final class GameLibrary: ObservableObject {
         GameCover.removeCustomCover(for: game)
         PluginCompatibilityStore.clear(game: game)
         AppSettings.shared.removeFavorite(game.folderName)
+        // Build 80: a deleted game leaves no stale lock behind —
+        // a later re-import of the same folder starts unlocked.
+        GameLockStore.removeLock(for: game)
         refresh()
     }
 

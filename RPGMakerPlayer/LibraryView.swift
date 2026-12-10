@@ -47,6 +47,9 @@ struct LibraryView: View {
     /// The game whose Update Game sheet is open (long-press menu,
     /// build 78).
     @State private var updateGame: GameInfo?
+    /// The game whose Lock Game sheet is open (long-press menu,
+    /// build 80).
+    @State private var lockGame: GameInfo?
     /// Update failure message (its own alert — not the import
     /// alert, which says "Couldn't import that game").
     @State private var updateError: String?
@@ -302,6 +305,13 @@ struct LibraryView: View {
         } message: {
             Text(importSummary ?? "")
         }
+        // Build 80: the Lock Game sheet lives here, not on `body`
+        // — build 78 proved `body` is already at the type-checker's
+        // limit (7 sheets + 2 dialogs). Refresh on dismiss so the
+        // lock icon appears/disappears on the card right away.
+        .sheet(item: $lockGame, onDismiss: { library.refresh() }) { game in
+            LockGameView(game: game)
+        }
     }
 
 
@@ -462,6 +472,13 @@ struct LibraryView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 HStack(spacing: 6) {
+                    // Build 80: a locked game shows a lock next
+                    // to its engine badge.
+                    if GameLockStore.isLocked(game) {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Text(game.engine.displayName)
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 8)
@@ -484,8 +501,8 @@ struct LibraryView: View {
 
     /// Build 77: the long-press menu on a library game card —
     /// Game Settings, Favorite, Gallery, Screenshots, Manage
-    /// Saves, Update Game (build 78), Delete Game. No dead items:
-    /// Lock Game joins in build 80; View Logs is deliberately
+    /// Saves, Update Game (build 78), Lock Game (build 80),
+    /// Delete Game. No dead items: View Logs is deliberately
     /// absent (logs are Files-only per build 75); Ask Siri is a
     /// system item, not an app feature. Shared by the grid card
     /// and the list row.
@@ -524,6 +541,15 @@ struct LibraryView: View {
             updateGame = game
         } label: {
             Label("Update Game", systemImage: "arrow.down.circle")
+        }
+        Button {
+            lockGame = game
+        } label: {
+            if GameLockStore.isLocked(game) {
+                Label("Lock Game", systemImage: "lock.fill")
+            } else {
+                Label("Lock Game", systemImage: "lock")
+            }
         }
         Button(role: .destructive) {
             gamePendingFullDelete = game
@@ -583,6 +609,11 @@ struct LibraryView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            if GameLockStore.isLocked(game) {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                             if settings.isFavorite(game.folderName) {
                                 Image(systemName: "star.fill")
                                     .font(.caption)

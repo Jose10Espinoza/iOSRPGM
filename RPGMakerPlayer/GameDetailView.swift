@@ -40,6 +40,16 @@ struct GameDetailView: View {
     /// The player is presented from this page (see above) — never
     /// via the library after dismissing this sheet.
     @State private var showPlayer = false
+    /// Build 80: a locked game asks for its passcode before Play
+    /// opens it. unlockSucceeded is set by the prompt's onUnlock
+    /// and read in the sheet's onDismiss, so the player is only
+    /// presented after the prompt sheet is fully gone (presenting
+    /// from a sheet being dismissed is the build 23 trap).
+    @State private var showPasscodePrompt = false
+    @State private var unlockSucceeded = false
+    /// Build 80: whether this game is locked, refreshed with the
+    /// rest of the page state.
+    @State private var isLocked = false
 
     private var dateFormatter: DateFormatter {
         let f = DateFormatter()
@@ -55,9 +65,18 @@ struct GameDetailView: View {
                     CoverImage(game: game)
                         .clipShape(RoundedRectangle(cornerRadius: 16))
 
-                    Text(game.title)
-                        .font(.title2.weight(.bold))
-                        .lineLimit(3)
+                    HStack(spacing: 8) {
+                        Text(game.title)
+                            .font(.title2.weight(.bold))
+                            .lineLimit(3)
+                        // Build 80: a locked game shows a lock
+                        // next to its title.
+                        if isLocked {
+                            Image(systemName: "lock.fill")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
 
                     HStack(spacing: 8) {
                         Text(game.engine.displayName)
@@ -124,7 +143,17 @@ struct GameDetailView: View {
                     .padding(14)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
 
-                    Button { showPlayer = true } label: {
+                    // Build 80: a locked game asks for its
+                    // passcode first; a correct passcode opens the
+                    // game for this session only (the game stays
+                    // locked and asks again next time).
+                    Button {
+                        if isLocked {
+                            showPasscodePrompt = true
+                        } else {
+                            showPlayer = true
+                        }
+                    } label: {
                         Label("Play", systemImage: "play.fill")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
@@ -212,6 +241,24 @@ struct GameDetailView: View {
             .fullScreenCover(isPresented: $showPlayer) {
                 PlayerView(game: game) { showPlayer = false }
             }
+            // Build 80: the passcode prompt. On a correct
+            // passcode, unlockSucceeded is set and the sheet
+            // dismisses; onDismiss then presents the player, so
+            // the player never launches while the prompt sheet
+            // is still going away.
+            .sheet(isPresented: $showPasscodePrompt, onDismiss: {
+                if unlockSucceeded {
+                    unlockSucceeded = false
+                    showPlayer = true
+                }
+            }) {
+                PasscodeUnlockView(game: game) {
+                    unlockSucceeded = true
+                    showPasscodePrompt = false
+                } onCancel: {
+                    showPasscodePrompt = false
+                }
+            }
             .alert("New Profile", isPresented: $showNewProfile) {
                 TextField("Profile name", text: $newProfileName)
                     .autocorrectionDisabled()
@@ -239,6 +286,9 @@ struct GameDetailView: View {
         let summary = SaveStore.profileSummary(for: game, profile: profile)
         saveCount = summary.count
         lastModified = summary.modified
+        // Build 80: the lock can change while this page is open
+        // (lock set from the library menu, then the page reopens).
+        isLocked = GameLockStore.isLocked(game)
     }
 
     private func switchProfile(to name: String) {
