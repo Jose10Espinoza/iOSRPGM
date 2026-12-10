@@ -696,9 +696,11 @@ struct LibraryView: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
-                                Spacer()
-                                Image(systemName: "play.circle.fill")
-                                    .foregroundStyle(accentGrey)
+                                // Build 86: the small play button is
+                                // gone here too (same as the grid
+                                // layout's Continue Playing card) —
+                                // the whole row is already a button
+                                // that opens the game.
                             }
                         }
                     }
