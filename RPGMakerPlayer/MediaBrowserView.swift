@@ -816,14 +816,6 @@ private struct SequencePlayerView: View {
     }
 }
 
-// MARK: - Share sheet
-
-private struct ShareSheet: UIViewControllerRepresentable {
-    let urls: [URL]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: urls, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
+// ShareSheet lives in ManageSavesView.swift (same signature:
+// urls: [URL]) — the Media Browser reuses it rather than
+// declaring a second one.
