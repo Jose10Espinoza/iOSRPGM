@@ -173,11 +173,26 @@ enum MediaConverter {
                     var index = lane
                     while index < oggFiles.count {
                         let oggURL = oggFiles[index]
+                        // Build 97 — per-file log: the conversion
+                        // used to log only one summary line at the
+                        // end, so a crash mid-phase left the log
+                        // silent about which file it died on (the
+                        // 2026-12-10 01:25:37 crash, build 95).
+                        // Every file logs started/finished with
+                        // its index/total, so the last "started"
+                        // without a "finished" names the file.
+                        // Lanes run concurrently, so lines from
+                        // the 4 lanes interleave — each line
+                        // carries its own index.
+                        let fileIndex = index + 1
+                        let fileName = oggURL.lastPathComponent
                         index += laneCount
+                        DebugLog.log("media convert audio \(fileIndex)/\(total) \(fileName) started")
                         let m4aURL = oggURL.deletingPathExtension().appendingPathExtension("m4a")
                         if FileManager.default.fileExists(atPath: m4aURL.path) {
                             result.skipped += 1
-                            await reporter.fileDone(name: oggURL.lastPathComponent, skipped: true)
+                            await reporter.fileDone(name: fileName, skipped: true)
+                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(fileName) finished — skipped (.m4a already exists)")
                             continue
                         }
                         let size = (try? FileManager.default.attributesOfItem(atPath: oggURL.path)[.size] as? NSNumber)?.intValue ?? -1
@@ -197,7 +212,8 @@ enum MediaConverter {
                             if timing.strategy == .alacConverter { result.recoveredViaAlac += 1 }
                             else if timing.strategy == .assetWriter { result.recoveredViaAssetWriter += 1 }
                             result.converted += 1
-                            await reporter.fileDone(name: oggURL.lastPathComponent, skipped: false)
+                            await reporter.fileDone(name: fileName, skipped: false)
+                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(fileName) finished")
                         } catch {
                             // Which step failed: Data(contentsOf:)
                             // throws a plain NSError (read); anything
@@ -226,8 +242,9 @@ enum MediaConverter {
                             // conversion.
                             try? FileManager.default.removeItem(at: m4aURL)
                             await reporter.fileFailed(
-                                name: oggURL.lastPathComponent, size: size,
+                                name: fileName, size: size,
                                 step: step, error: error, info: info.description)
+                            DebugLog.log("media convert audio \(fileIndex)/\(total) \(fileName) finished — failed")
                         }
                     }
                     return result
@@ -394,8 +411,23 @@ enum MediaConverter {
                 return { buffer, maxFrames in
                     let n = min(maxFrames, totalFrames - offset)
                     if n > 0 {
+                        // Build 97 — no force unwrap: an empty
+                        // sample array (0 channels, or a file
+                        // whose frame count disagrees with its
+                        // samples) has a nil baseAddress, and the
+                        // old `src.baseAddress!` trapped here with
+                        // EXC_BREAKPOINT instead of failing the
+                        // file. Throw so the file is logged and
+                        // skipped and the import continues.
+                        var copied = false
                         samples.withUnsafeBufferPointer { src in
-                            buffer.update(from: src.baseAddress! + offset * pcm.channels, count: n * pcm.channels)
+                            if let base = src.baseAddress {
+                                buffer.update(from: base + offset * pcm.channels, count: n * pcm.channels)
+                                copied = true
+                            }
+                        }
+                        guard copied else {
+                            throw ConverterError.decodeFailed("empty PCM buffer for \(name) (\(totalFrames) frames, \(pcm.channels)ch)")
                         }
                         offset += n
                     }
@@ -602,9 +634,26 @@ enum MediaConverter {
                             throw ConverterError.encodeFailed("\(path): could not allocate input buffer")
                         }
                         inBuffer.frameLength = AVAudioFrameCount(framesRead)
-                        let channelData = inBuffer.int16ChannelData!
+                        // Build 97 — no force unwrap: a buffer
+                        // whose int16 channel data is nil, or an
+                        // empty scratch array (nil baseAddress),
+                        // trapped here with EXC_BREAKPOINT
+                        // (crash report 2026-12-10 01:25:37, build
+                        // 95) instead of failing the file. Throw
+                        // so the file is logged and skipped and
+                        // the import continues.
+                        guard let channelData = inBuffer.int16ChannelData else {
+                            throw ConverterError.encodeFailed("\(path): input buffer has no int16 channel data (\(name))")
+                        }
+                        var copied = false
                         lane.pcmScratch.withUnsafeBufferPointer { src in
-                            channelData[0].update(from: src.baseAddress!, count: framesRead * channels)
+                            if let base = src.baseAddress {
+                                channelData[0].update(from: base, count: framesRead * channels)
+                                copied = true
+                            }
+                        }
+                        guard copied else {
+                            throw ConverterError.encodeFailed("\(path): empty PCM scratch buffer (\(name))")
                         }
                         try encodeChunk(inBuffer, isLast: false, converter: converter, output: output, path: path)
                         outFramesFed += framesRead
@@ -776,8 +825,26 @@ enum MediaConverter {
             throw ConverterError.encodeFailed("\(path): could not allocate input buffer")
         }
         buffer.frameLength = AVAudioFrameCount(count)
+        // Build 97 — no force unwrap: a buffer whose int16
+        // channel data is nil, or an empty staged slice (nil
+        // baseAddress), trapped here with EXC_BREAKPOINT
+        // (this helper is inlined into convertPCM — the two
+        // convertPCM frames in the 2026-12-10 01:25:37 crash
+        // report, build 95) instead of failing the file. Throw
+        // so the file is logged and skipped and the import
+        // continues.
+        guard let channelData = buffer.int16ChannelData else {
+            throw ConverterError.encodeFailed("\(path): staged buffer has no int16 channel data")
+        }
+        var copied = false
         frames.withUnsafeBufferPointer { src in
-            buffer.int16ChannelData![0].update(from: src.baseAddress!, count: frames.count)
+            if let base = src.baseAddress {
+                channelData[0].update(from: base, count: frames.count)
+                copied = true
+            }
+        }
+        guard copied else {
+            throw ConverterError.encodeFailed("\(path): empty staged frames")
         }
         try encodeChunk(buffer, isLast: false, converter: converter, output: output, path: path)
     }
@@ -923,6 +990,12 @@ enum MediaConverter {
         writer: AVAssetWriter, input: AVAssetWriterInput, formatDesc: CMFormatDescription
     ) async throws {
         guard frames > 0 else { return }
+        // Build 97 — the sample count must cover the frames
+        // being copied; a short array would read past its end.
+        // Fail the file instead of reading out of bounds.
+        guard samples.count >= frames * 2 else {
+            throw ConverterError.encodeFailed("AVAssetWriter PCM sample count mismatch (\(samples.count) samples for \(frames) frames)")
+        }
         var blockBuffer: CMBlockBuffer?
         let byteCount = frames * 2 * 2  // frames * channels * bytesPerSample
         // Build 29 — ownership fix: the PCM is malloc'd and handed
@@ -937,8 +1010,23 @@ enum MediaConverter {
         guard let raw = malloc(byteCount) else {
             throw ConverterError.encodeFailed("AVAssetWriter could not allocate sample data buffer")
         }
+        // Build 97 — no force unwrap: an empty sample array has
+        // a nil baseAddress, and the old `ptr.baseAddress!`
+        // trapped with EXC_BREAKPOINT instead of failing the
+        // file. Throw (freeing the malloc'd buffer) so the file
+        // is logged and skipped and the import continues. This
+        // path serves both the audio AVAssetWriter fallback and
+        // the video transcode's audio track.
+        var copied = false
         samples.withUnsafeBytes { ptr in
-            raw.copyMemory(from: ptr.baseAddress!, byteCount: byteCount)
+            if let base = ptr.baseAddress {
+                raw.copyMemory(from: base, byteCount: byteCount)
+                copied = true
+            }
+        }
+        guard copied else {
+            free(raw)
+            throw ConverterError.encodeFailed("AVAssetWriter could not read PCM samples")
         }
         let blockStatus = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
@@ -1313,7 +1401,7 @@ private struct DecodedInfo {
         result.audioSkipped = audioOutcome.skipped
         result.audioFailed = audioOutcome.failed
 
-        let videoOutcome = await convertGameVideos(videoFiles: videoFiles) { _, file, done, _, detail in
+        let videoOutcome = await convertGameVideos(videoFiles: videoFiles, audioDone: oggFiles.count) { _, file, done, _, detail in
             progress("Converting media", file, oggFiles.count + done, combinedTotal, detail)
         }
         result.videoConverted = videoOutcome.converted
@@ -1348,13 +1436,18 @@ private struct DecodedInfo {
     /// ETA). Returns the outcome; never throws. Each failure is
     /// logged by convertGameMedia with the file, its probed
     /// container/codec, and the actual error.
-    private static func convertGameVideos(videoFiles: [URL], progress: @escaping ImportProgress) async -> VideoOutcome {
+    private static func convertGameVideos(videoFiles: [URL], audioDone: Int = 0, progress: @escaping ImportProgress) async -> VideoOutcome {
         let total = videoFiles.count
         let startedAt = ContinuousClock.now
         var converted = 0
         var skipped = 0
         var failed: [(name: String, reason: String)] = []
         var done = 0
+        // Build 97 — heartbeat state (same reason as the audio
+        // phase): every 10 files or every 5 s, whichever comes
+        // first, so a crash mid-conversion leaves a trail.
+        var lastHeartbeatAt = startedAt
+        var lastHeartbeatDone = 0
 
         func detail() -> String {
             let elapsed = startedAt.duration(to: ContinuousClock.now) / .seconds(1)
@@ -1369,10 +1462,22 @@ private struct DecodedInfo {
             let name = url.lastPathComponent
             let ext = url.pathExtension.lowercased()
             let probeInfo = probe(url: url).description
+            // Build 97 — per-file log (same reason as the audio
+            // phase): the last "started" without a "finished"
+            // names the file a crash died on. The probe info
+            // (container + codecs) rides on the started line;
+            // the dimensions are logged by transcodeWebmToMp4
+            // once the track opens, before any frame is decoded.
+            // This loop is serial, so a started line without a
+            // matching finished line IS the file it died on.
+            let fileIndex = done + 1
+            DebugLog.log("media convert video \(fileIndex)/\(total) \(name) started — \(probeInfo)")
+            var outcome = "finished"
             if ext == "webm" {
                 let mp4URL = url.deletingPathExtension().appendingPathExtension("mp4")
                 if FileManager.default.fileExists(atPath: mp4URL.path) {
                     skipped += 1
+                    outcome = "finished — skipped (.mp4 already exists)"
                     // Skips are logged, not silent: a run that
                     // converts 0 files because every sibling
                     // already exists must not look in the log like
@@ -1394,6 +1499,7 @@ private struct DecodedInfo {
                         // in convertGameMedia prints this reason,
                         // so the next log names the stage instead
                         // of just saying "see the debug log".
+                        outcome = "finished — failed"
                         failed.append((name, "stage=\(videoFailureStage(error)) \(probeInfo) — \(error.localizedDescription)"))
                         try? FileManager.default.removeItem(at: mp4URL)
                     }
@@ -1403,13 +1509,24 @@ private struct DecodedInfo {
                 // AVFoundation reads it — nothing to convert.
                 if await avFoundationCanRead(url) {
                     skipped += 1
+                    outcome = "finished — skipped (already playable)"
                     DebugLog.log("media convert video \(name): skipped — already playable")
                 } else {
+                    outcome = "finished — failed"
                     failed.append((name, "stage=probe \(probeInfo) — AVFoundation cannot read this file (codec not supported on iOS); convert it on a PC with ffmpeg and place the .mp4 next to it"))
                 }
             }
+            DebugLog.log("media convert video \(fileIndex)/\(total) \(name) \(outcome)")
             done += 1
             progress("Converting media", name, done, total, detail())
+            let now = ContinuousClock.now
+            let sinceLast = lastHeartbeatAt.duration(to: now) / .seconds(1)
+            if done - lastHeartbeatDone >= 10 || sinceLast >= 5 {
+                let elapsed = startedAt.duration(to: now) / .seconds(1)
+                DebugLog.log("media convert: \(done)/\(total) audio=\(audioDone) video=\(done) elapsed=\(formatDuration(elapsed))")
+                lastHeartbeatDone = done
+                lastHeartbeatAt = now
+            }
         }
 
         let wallSeconds = startedAt.duration(to: ContinuousClock.now) / .seconds(1)
@@ -1479,6 +1596,11 @@ private struct DecodedInfo {
                 name: name, probeInfo: probeInfo,
                 detail: "video track has no dimensions"))
         }
+        // Build 97 — dimensions in the log before any frame is
+        // decoded, so a crash mid-transcode names the file and
+        // its size (the probe line in convertGameVideos has the
+        // container/codecs but no dimensions).
+        DebugLog.log("media convert video \(name): opened \(width)x\(height) — \(probeInfo)")
 
         // --- Optional Vorbis audio track. nil with an empty error
         // means the file is video-only (normal); a non-empty error
@@ -2052,11 +2174,22 @@ private actor ConversionReporter {
     private var encodeFailures = 0
     private var readFailures = 0
     private var failuresLogged = 0
+    // Build 97 — heartbeat state: a crash mid-conversion
+    // used to leave the log silent about how far it got
+    // (the 2026-12-10 01:25:37 crash, build 95).
+    private var lastHeartbeatAt: ContinuousClock.Instant
+    private var lastHeartbeatDone = 0
 
     init(total: Int, progress: @escaping MediaConverter.ImportProgress) {
         self.total = total
-        self.startedAt = ContinuousClock.now
+        // `lastHeartbeatAt` reads the same instant as
+        // `startedAt` — via a local, not `self.startedAt`,
+        // which the compiler rejects here (not all stored
+        // properties are initialized yet at that point).
+        let now = ContinuousClock.now
+        self.startedAt = now
         self.progress = progress
+        self.lastHeartbeatAt = now
     }
 
     /// A file finished (converted or skipped — both count toward
@@ -2065,6 +2198,7 @@ private actor ConversionReporter {
     func fileDone(name: String, skipped: Bool) {
         done += 1
         progress("Converting media", name, done, total, detail())
+        maybeHeartbeat()
     }
 
     func fileFailed(name: String, size: Int, step: String, error: Error, info: String) {
@@ -2087,6 +2221,23 @@ private actor ConversionReporter {
             DebugLog.log("media convert: \(totalFailures) audio failures so far — decode: \(decodeFailures), encode: \(encodeFailures), read: \(readFailures)")
         }
         progress("Converting media", name, done, total, detail())
+        maybeHeartbeat()
+    }
+
+    /// Heartbeat so a crash mid-conversion leaves a trail of
+    /// how far it got: every 10 files completed, or every 5 s,
+    /// whichever comes first. The video phase has not started
+    /// yet during the audio phase, so video=0 here; the video
+    /// loop logs its own heartbeat with the audio count filled
+    /// in (build 97).
+    private func maybeHeartbeat() {
+        let now = ContinuousClock.now
+        let sinceLast = lastHeartbeatAt.duration(to: now) / .seconds(1)
+        guard done - lastHeartbeatDone >= 10 || sinceLast >= 5 else { return }
+        let elapsed = startedAt.duration(to: now) / .seconds(1)
+        DebugLog.log("media convert: \(done)/\(total) audio=\(done) video=0 elapsed=\(MediaConverter.formatDuration(elapsed))")
+        lastHeartbeatDone = done
+        lastHeartbeatAt = now
     }
 
     /// "12.3 files/s · ~4 min left". Empty until 5 files are done
