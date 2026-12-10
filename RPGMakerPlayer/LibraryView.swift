@@ -530,10 +530,11 @@ struct LibraryView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Image(systemName: "play.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(accentGrey)
+                    // Build 86: the small play button is gone — the
+                    // whole card is already a button that opens the
+                    // game, so the icon was redundant. The Spacer
+                    // that pushed it to the edge goes with it; the
+                    // title and play time stay left-aligned.
                 }
             }
             .padding(10)
@@ -546,8 +547,14 @@ struct LibraryView: View {
         Button { detailGame = game } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .topTrailing) {
+                    // Build 86: no .frame(maxWidth: .infinity) here —
+                    // it proposed an unbounded width to CoverImage,
+                    // which let a wide title image size the cover
+                    // wider than its grid cell so cards overlapped.
+                    // CoverImage now sizes itself from the cell
+                    // width (GeometryReader), so it fills the cell
+                    // exactly with no extra frame.
                     CoverImage(game: game)
-                        .frame(maxWidth: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     if settings.isFavorite(game.folderName) {
                         Image(systemName: "star.fill")
@@ -1076,32 +1083,45 @@ struct CoverImage: View {
     }
 
     var body: some View {
-        ZStack {
-            // Dark backdrop behind the image (visible only while
-            // it loads) and behind the initials placeholder.
-            Color(red: 0.11, green: 0.11, blue: 0.118)
-            if let image {
-                // Build 83: aspect-FILL into the fixed 4:3 frame,
-                // clipped — every card is the same size. The old
-                // scaledToFit letterboxed each image at its own
-                // aspect ratio, so a wide banner was short and a
-                // tall portrait was tall, and the cards were
-                // different heights.
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                LinearGradient(
-                    colors: [Color(red: 0.35, green: 0.35, blue: 0.36), Color(red: 0.15, green: 0.15, blue: 0.16)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
-                Text(initials)
-                    .font(.title.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.9))
+        // Build 86: the cover's size is driven by its CONTAINER's
+        // width, never by the image's intrinsic size. The old
+        // ZStack + .aspectRatio let a wide title image size the
+        // cover wider than its grid cell / the screen — the image
+        // drew at its own aspect ratio instead of 4:3 — so library
+        // cards overlapped each other and the detail page was cut
+        // off on both sides. A GeometryReader reads the width the
+        // parent actually offers and the frame is set explicitly
+        // from it; the outer .aspectRatio bounds the
+        // GeometryReader's height to width x 3/4.
+        GeometryReader { geo in
+            ZStack {
+                // Dark backdrop behind the image (visible only while
+                // it loads) and behind the initials placeholder.
+                Color(red: 0.11, green: 0.11, blue: 0.118)
+                if let image {
+                    // Build 83: aspect-FILL into the fixed 4:3 frame,
+                    // clipped — every card is the same size. The old
+                    // scaledToFit letterboxed each image at its own
+                    // aspect ratio, so a wide banner was short and a
+                    // tall portrait was tall, and the cards were
+                    // different heights.
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    LinearGradient(
+                        colors: [Color(red: 0.35, green: 0.35, blue: 0.36), Color(red: 0.15, green: 0.15, blue: 0.16)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                    Text(initials)
+                        .font(.title.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.width * 3 / 4)
+            .clipped()
         }
         .aspectRatio(4 / 3, contentMode: .fit)
-        .clipped()
         .onAppear { load() }
         .onReceive(NotificationCenter.default.publisher(for: GameCover.didChangeNotification)) { note in
             guard let folder = note.object as? String, folder == game.folderName else { return }

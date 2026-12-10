@@ -268,6 +268,14 @@ struct GameDetailView: View {
                     }
                 }
                 .padding(16)
+                // Build 86: pin the page to the ScrollView's width.
+                // Without this the VStack sized to its widest child
+                // (a long title / folder name / the cover at its
+                // intrinsic size), so the whole page was wider than
+                // the screen and cut off on both sides. The explicit
+                // width makes every row wrap or truncate inside the
+                // screen with the 16pt padding visible.
+                .containerRelativeFrame(.horizontal)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

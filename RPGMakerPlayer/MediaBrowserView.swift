@@ -868,6 +868,15 @@ private struct ImageViewerView: View {
     @State private var index: Int
     @State private var image: UIImage?
     @State private var loadFailed = false
+    /// Build 86: true while the current image is loading. The
+    /// previous image stays visible under a spinner overlay until
+    /// the new one is ready — a swipe must never blank the screen.
+    @State private var isLoading = false
+    /// Build 86: bumped on every load(). A completion only applies
+    /// when its generation is still current, so a slow load from
+    /// an image the user already swiped past can never overwrite
+    /// the image on screen or fail the wrong image.
+    @State private var loadGeneration = 0
     @State private var zoomScale: CGFloat = 1
     @State private var shareURLs: [URL]?
 
@@ -887,12 +896,27 @@ private struct ImageViewerView: View {
                 if let image {
                     ZoomableImageView(image: image, zoomScale: $zoomScale)
                         .ignoresSafeArea()
+                    // Build 86: while the next image loads, the
+                    // previous one stays visible under a spinner —
+                    // never a black frame mid-swipe.
+                    if isLoading {
+                        ProgressView()
+                            .tint(.white)
+                            .padding(10)
+                            .background(.black.opacity(0.45), in: Circle())
+                    }
                 } else if loadFailed {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.largeTitle)
                         Text("Couldn't load this image")
                             .font(.headline)
+                        // Build 86: retry in place — the user no
+                        // longer has to close and reopen the viewer
+                        // to get past a failed image.
+                        Button("Try again") { load() }
+                            .buttonStyle(.bordered)
+                            .tint(.white)
                     }
                     .foregroundStyle(.white)
                 } else {
@@ -976,18 +1000,36 @@ private struct ImageViewerView: View {
 
     /// Load the current image at full resolution (bounded to
     /// 2048px on the long side), decrypted when needed.
+    /// Build 86: the previous image stays on screen while the new
+    /// one loads (no `image = nil` up front), and every completion
+    /// is tagged with the load's generation — a stale load from an
+    /// image the user already swiped past is ignored entirely, so
+    /// it can neither overwrite the image on screen nor fail the
+    /// wrong image.
     private func load() {
-        image = nil
-        loadFailed = false
+        loadGeneration += 1
+        let generation = loadGeneration
+        let index = self.index
         let url = item.url
+        isLoading = true
+        loadFailed = false
         DispatchQueue.global(qos: .userInitiated).async {
             guard let data = AssetDecrypter.decryptedData(for: url, gameRoot: gameRoot),
                   let loaded = UIImage(data: data) else {
-                DispatchQueue.main.async { loadFailed = true }
+                DispatchQueue.main.async {
+                    guard generation == self.loadGeneration, index == self.index else { return }
+                    self.isLoading = false
+                    self.loadFailed = true
+                    self.image = nil
+                }
                 return
             }
             let full = downsampled(loaded, maxDimension: 2048)
-            DispatchQueue.main.async { image = full }
+            DispatchQueue.main.async {
+                guard generation == self.loadGeneration, index == self.index else { return }
+                self.image = full
+                self.isLoading = false
+            }
         }
     }
 
@@ -1041,22 +1083,32 @@ private struct ZoomableImageView: UIViewRepresentable {
         let imageChanged = context.coordinator.currentImage !== image
         let boundsChanged = context.coordinator.layoutSize != scroll.bounds.size
         guard imageChanged || boundsChanged else { return }
-        context.coordinator.currentImage = image
-        context.coordinator.layoutSize = scroll.bounds.size
         let imageView = context.coordinator.imageView
-        imageView?.image = image
         guard let image else {
+            imageView?.image = nil
             imageView?.frame = .zero
             scroll.contentSize = .zero
+            context.coordinator.currentImage = nil
+            context.coordinator.layoutSize = scroll.bounds.size
             return
         }
         let bounds = scroll.bounds.size
+        // Build 86: do NOT record the image as laid out before
+        // this guard. A layout pass with zero bounds used to mark
+        // the image "current" while leaving the imageView with a
+        // zero frame, and later passes early-returned on
+        // imageChanged == false — the image never drew and the
+        // viewer stayed black. Now a zero-bounds pass records
+        // nothing, so the next pass retries the layout.
         guard bounds.width > 0, bounds.height > 0 else { return }
+        imageView?.image = image
         let fit = AVMakeRect(aspectRatio: image.size, insideRect: CGRect(origin: .zero, size: bounds))
         imageView?.frame = fit
         scroll.contentSize = fit.size
         scroll.zoomScale = 1
         centreImage(in: scroll)
+        context.coordinator.currentImage = image
+        context.coordinator.layoutSize = bounds
     }
 
     func makeCoordinator() -> Coordinator {
