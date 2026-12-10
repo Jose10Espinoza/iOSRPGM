@@ -48,7 +48,7 @@ struct FloatingBallMenu: View {
     private func ball(geometry geo: GeometryProxy) -> some View {
         ZStack {
             Circle()
-                .fill(Color(red: 0.55, green: 0.36, blue: 1.0))
+                .fill(Color(red: 0.227, green: 0.227, blue: 0.235))
                 .shadow(radius: 6)
             Image(systemName: "gamecontroller.fill")
                 .font(.title3)
@@ -95,7 +95,7 @@ struct FloatingBallMenu: View {
     /// is on the left edge, and vice versa). The pill is vertically centred on the ball and clamped
     /// inside the screen so it never runs off an edge when the ball
     /// is dragged low or near a side. The buttons use this
-    /// icon language and order: red X to close, keyboard, purple
+    /// icon language and order: red X to close, keyboard, grey
     /// gamepad, brown terminal for the Trainer, gear, reload arrow;
     /// the iOSRPGM-only actions (Keybinds, Edit Controls, View
     /// Logs, Exit) follow in the same row. Tapping a button runs
@@ -129,7 +129,7 @@ struct FloatingBallMenu: View {
             menuButton("Keyboard", systemImage: keyboardOn ? "keyboard.fill" : "keyboard", tint: .gray) {
                 keyboardOn.toggle()
             }
-            menuButton("Gamepad", systemImage: showPad ? "gamecontroller.fill" : "gamecontroller", tint: Color(red: 0.55, green: 0.36, blue: 1.0)) {
+            menuButton("Gamepad", systemImage: showPad ? "gamecontroller.fill" : "gamecontroller", tint: Color(red: 0.227, green: 0.227, blue: 0.235)) {
                 showPad.toggle()
             }
             menuButton("Trainer", systemImage: "terminal", tint: Color(red: 0.5, green: 0.35, blue: 0.15)) {

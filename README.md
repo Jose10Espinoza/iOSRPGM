@@ -379,7 +379,7 @@ Tap the **⋯ menu at the top-right of the library → Settings**.
 Every setting is wired to something real — there are no dead
 toggles.
 
-- **Appearance:** Dark mode (the purple dark theme; off follows
+- **Appearance:** Dark mode (the dark grey theme; off follows
   the system appearance), library layout Grid / List.
 - **Controls:** virtual gamepad size (0.8x–1.4x) and opacity
   (30–100%), auto-activate gamepad, haptics on pad press, touch
@@ -399,7 +399,7 @@ toggles.
 The library is a grid of game cards with cover art (see "Cover
 images" below), a search bar, a **Continue Playing** row at the
 top for the most recently played game with its accumulated play
-time, and a prominent purple **Add Game** button. The ⋯ menu holds Settings, **Storage Manager**
+time, and a prominent dark grey **Add Game** button. The ⋯ menu holds Settings, **Storage Manager**
 (each game with its on-disk size and a Delete option), and
 **Backup All Saves** (writes one zip of every game's save
 files to Files → iOSRPGM). Long-press a game still opens

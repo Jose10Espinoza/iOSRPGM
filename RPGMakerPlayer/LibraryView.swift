@@ -14,7 +14,7 @@ private extension UTType {
 /// The library: every imported game, tap a card for its detail
 /// page (cover, save profile, Play), swipe to delete.
 ///
-/// Build 16: dark purple theme, grid of cover-art cards (or the old
+/// Build 16: dark theme, grid of cover-art cards (or the old
 /// list, from Settings), library search, a "Continue Playing" row
 /// with accumulated play time, a prominent Add Game button, and a
 /// ⋯ menu (Settings, Storage Manager, Backup All Saves). The
@@ -50,13 +50,15 @@ struct LibraryView: View {
     @State private var importSummary: String?
     @State private var importSummaryGame: GameInfo?
 
-    /// Deep purple-black, the dark theme. In light
+    /// Deep grey-black, the dark theme. In light
     /// mode (dark mode off in Settings) the system background is
     /// used instead.
     private var themeBackground: Color {
-        colorScheme == .dark ? Color(red: 0.07, green: 0.05, blue: 0.14) : Color(.systemGroupedBackground)
+        colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.118) : Color(.systemGroupedBackground)
     }
-    private var accentPurple: Color { Color(red: 0.55, green: 0.36, blue: 1.0) }
+    /// Build 74: the main accent is dark grey (#3A3A3C), replacing
+    /// the old accent, which belonged to the reference app.
+    private var accentGrey: Color { Color(red: 0.227, green: 0.227, blue: 0.235) }
 
     private var filteredGames: [GameInfo] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -321,7 +323,7 @@ struct LibraryView: View {
                 .font(.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(accentPurple, in: RoundedRectangle(cornerRadius: 12))
+                .background(accentGrey, in: RoundedRectangle(cornerRadius: 12))
                 .foregroundStyle(.white)
         }
         .disabled(library.isImporting)
@@ -348,7 +350,7 @@ struct LibraryView: View {
                     Spacer()
                     Image(systemName: "play.circle.fill")
                         .font(.title2)
-                        .foregroundStyle(accentPurple)
+                        .foregroundStyle(accentGrey)
                 }
                 .padding(10)
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
@@ -433,7 +435,7 @@ struct LibraryView: View {
                             }
                             Spacer()
                             Image(systemName: "play.circle.fill")
-                                .foregroundStyle(accentPurple)
+                                .foregroundStyle(accentGrey)
                         }
                     }
                     .buttonStyle(.plain)
@@ -733,7 +735,7 @@ struct LibraryView: View {
 /// A game's cover thumbnail, resolved by GameCover: a custom pick
 /// first, then the game's own auto-detected icon, then the title
 /// image (img/titles1, then img/titles2, then img/pictures), else a
-/// plain purple placeholder with the game's initials. Never crashes
+/// plain grey placeholder with the game's initials. Never crashes
 /// on a missing image; loads off the main thread and caches, so
 /// scrolling the grid stays smooth. Reloads when the game's cover
 /// changes (GameCover.didChangeNotification).
@@ -764,14 +766,14 @@ struct CoverImage: View {
     var body: some View {
         ZStack {
             // Dark backdrop behind the letterboxed image.
-            Color(red: 0.12, green: 0.09, blue: 0.22)
+            Color(red: 0.11, green: 0.11, blue: 0.118)
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
             } else {
                 LinearGradient(
-                    colors: [Color(red: 0.45, green: 0.28, blue: 0.9), Color(red: 0.2, green: 0.12, blue: 0.45)],
+                    colors: [Color(red: 0.35, green: 0.35, blue: 0.36), Color(red: 0.15, green: 0.15, blue: 0.16)],
                     startPoint: .topLeading, endPoint: .bottomTrailing
                 )
                 Text(initials)

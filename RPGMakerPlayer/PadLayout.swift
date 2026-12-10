@@ -21,7 +21,7 @@ import SwiftUI
 /// can be restyled but never deleted (it always sends the arrow
 /// keys).
 enum PadButtonColor: String, CaseIterable, Codable {
-    case `default`, red, orange, yellow, green, blue, purple, pink
+    case `default`, red, orange, yellow, green, blue, grey, pink
 
     var name: String {
         switch self {
@@ -31,7 +31,7 @@ enum PadButtonColor: String, CaseIterable, Codable {
         case .yellow: return "Yellow"
         case .green: return "Green"
         case .blue: return "Blue"
-        case .purple: return "Purple"
+        case .grey: return "Grey"
         case .pink: return "Pink"
         }
     }
@@ -46,7 +46,7 @@ enum PadButtonColor: String, CaseIterable, Codable {
         case .yellow: return .yellow
         case .green: return .green
         case .blue: return .blue
-        case .purple: return .purple
+        case .grey: return Color(red: 0.227, green: 0.227, blue: 0.235)
         case .pink: return .pink
         }
     }

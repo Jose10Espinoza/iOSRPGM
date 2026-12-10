@@ -416,7 +416,7 @@ private struct CoverPreviewView: View {
         NavigationStack {
             VStack(spacing: 16) {
                 ZStack {
-                    Color(red: 0.12, green: 0.09, blue: 0.22)
+                    Color(red: 0.11, green: 0.11, blue: 0.118)
                     if let image {
                         Image(uiImage: image)
                             .resizable()
@@ -444,7 +444,7 @@ private struct CoverPreviewView: View {
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(Color(red: 0.55, green: 0.36, blue: 1.0), in: RoundedRectangle(cornerRadius: 12))
+                        .background(Color(red: 0.227, green: 0.227, blue: 0.235), in: RoundedRectangle(cornerRadius: 12))
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)

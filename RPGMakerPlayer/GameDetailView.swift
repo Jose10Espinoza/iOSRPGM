@@ -127,7 +127,7 @@ struct GameDetailView: View {
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(Color(red: 0.55, green: 0.36, blue: 1.0), in: RoundedRectangle(cornerRadius: 12))
+                            .background(Color(red: 0.227, green: 0.227, blue: 0.235), in: RoundedRectangle(cornerRadius: 12))
                             .foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)

@@ -143,7 +143,7 @@ import Foundation
 ///   only as a safety net.
 /// - Screenshot 1 (volume selection) shows BOTH the Drill image
 ///   buttons (dark bars, top-center) AND the clamped standard
-///   window (purple hex box below). Screenshots 2 (Yes/No) and 3
+///   window (hex box below). Screenshots 2 (Yes/No) and 3
 ///   (Asuna question) show ONLY the standard window — correct.
 ///   So the shim must tell Drill choices from standard choices
 ///   per choice, and it could not: every "choice opened" line

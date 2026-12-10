@@ -71,7 +71,7 @@ struct SettingsView: View {
         } header: {
             Text("Appearance")
         } footer: {
-            Text("Dark mode is the purple dark theme. Turn it off to follow the system appearance.")
+            Text("Dark mode is the dark grey theme. Turn it off to follow the system appearance.")
         }
     }
 
