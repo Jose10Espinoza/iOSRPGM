@@ -184,6 +184,23 @@ final class GameLibrary: ObservableObject {
         refresh()
     }
 
+    /// Build 77: delete the game AND its saves and backups
+    /// (Documents/Saves/<folder>/, which holds profiles and
+    /// backups). The plain delete() keeps saves so a re-import
+    /// brings them back; this one is the destructive "Delete Game"
+    /// from the long-press menu. Also clears the favorite flag
+    /// (a deleted game can't stay favorited). The global
+    /// Saves-All-*.zip backups are NOT per-game and are left
+    /// alone.
+    func deleteCompletely(_ game: GameInfo) {
+        try? FileManager.default.removeItem(at: game.folderURL)
+        try? FileManager.default.removeItem(at: SaveStore.gameSavesDir(for: game))
+        GameCover.removeCustomCover(for: game)
+        PluginCompatibilityStore.clear(game: game)
+        AppSettings.shared.removeFavorite(game.folderName)
+        refresh()
+    }
+
     /// Total on-disk size of a game folder, in bytes (recursive).
     /// Used by Storage Manager; runs on the caller's thread, so call
     /// it off the main thread for big games.

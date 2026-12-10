@@ -28,6 +28,7 @@ final class AppSettings: ObservableObject {
         static let convertWebm = "settings.convertWebmAtImport"
         static let autoBackup = "settings.autoBackupSaves"
         static let lastPlayed = "playtime.lastPlayedFolder"
+        static let favorites = "favorites.folders"
         static func playTime(_ folder: String) -> String { "playtime.seconds.\(folder)" }
         static func fillScreen(_ folder: String) -> String { "settings.fillScreen.\(folder)" }
     }
@@ -127,6 +128,7 @@ final class AppSettings: ObservableObject {
         }()
         self.convertMediaAtImport = mediaDefault
         self.autoBackupSaves = d.object(forKey: Key.autoBackup) as? Bool ?? true
+        self.favoriteFolders = Set(d.object(forKey: Key.favorites) as? [String] ?? [])
     }
 
     func resetToDefaults() {
@@ -141,6 +143,32 @@ final class AppSettings: ObservableObject {
         scaling = .fit
         convertMediaAtImport = true
         autoBackupSaves = true
+    }
+
+    // MARK: - Favorites (build 77)
+
+    /// Folder names the user starred in the long-press menu.
+    /// Favorites sort to the top of the library and show a star
+    /// on their card. Stored as a plain string array in
+    /// UserDefaults (a game folder is the stable identity).
+    @Published var favoriteFolders: Set<String> {
+        didSet { UserDefaults.standard.set(Array(favoriteFolders), forKey: Key.favorites) }
+    }
+
+    func isFavorite(_ folderName: String) -> Bool {
+        favoriteFolders.contains(folderName)
+    }
+
+    func toggleFavorite(_ folderName: String) {
+        if favoriteFolders.contains(folderName) {
+            favoriteFolders.remove(folderName)
+        } else {
+            favoriteFolders.insert(folderName)
+        }
+    }
+
+    func removeFavorite(_ folderName: String) {
+        favoriteFolders.remove(folderName)
     }
 
     // MARK: - Play time

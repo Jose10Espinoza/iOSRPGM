@@ -43,6 +43,15 @@ struct LibraryView: View {
     /// or the detail page).
     @State private var savesGame: GameInfo?
     @State private var gamePendingDelete: GameInfo?
+    /// The game pending a FULL delete from the long-press menu
+    /// (folder + saves + backups) — distinct from
+    /// gamePendingDelete, which is the folder-only delete from
+    /// swipe / Storage Manager.
+    @State private var gamePendingFullDelete: GameInfo?
+    /// The game whose Media Browser is open, and which tab it
+    /// starts on (Gallery starts on Videos, Screenshots starts
+    /// on Pictures).
+    @State private var mediaBrowserTarget: MediaBrowserTarget?
     @State private var optionsGame: GameInfo?
     @State private var searchText = ""
     @State private var showSettings = false
@@ -66,11 +75,23 @@ struct LibraryView: View {
 
     private var filteredGames: [GameInfo] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return library.games }
-        let needle = query.lowercased()
-        return library.games.filter {
-            $0.title.lowercased().contains(needle)
-                || $0.folderName.lowercased().contains(needle)
+        let base: [GameInfo]
+        if query.isEmpty {
+            base = library.games
+        } else {
+            let needle = query.lowercased()
+            base = library.games.filter {
+                $0.title.lowercased().contains(needle)
+                    || $0.folderName.lowercased().contains(needle)
+            }
+        }
+        // Build 77: favorites sort to the top of the library,
+        // then title order within each group.
+        return base.sorted { a, b in
+            let aFav = settings.isFavorite(a.folderName)
+            let bFav = settings.isFavorite(b.folderName)
+            if aFav != bFav { return aFav }
+            return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
         }
     }
 
@@ -206,8 +227,30 @@ struct LibraryView: View {
                 // game would pick those old saves back up.
                 Text("“\(game.title)” will be removed from this iPhone. Its save files are kept in Files → iOSRPGM → Saves, so re-importing the game later brings them back.")
             }
+            .confirmationDialog(
+                "Delete this game?",
+                isPresented: Binding(
+                    get: { gamePendingFullDelete != nil },
+                    set: { if !$0 { gamePendingFullDelete = nil } }
+                ),
+                presenting: gamePendingFullDelete
+            ) { game in
+                Button("Delete Game", role: .destructive) {
+                    library.deleteCompletely(game)
+                    gamePendingFullDelete = nil
+                }
+                Button("Keep It", role: .cancel) { gamePendingFullDelete = nil }
+            } message: { game in
+                // Unlike the folder-only delete above, this one
+                // takes the saves and backups with it — the
+                // warning has to say so.
+                Text("“\(game.title)” will be removed from this iPhone, along with its save files and backups. This cannot be undone.")
+            }
             .sheet(item: $detailGame) { game in
                 GameDetailView(game: game)
+            }
+            .sheet(item: $mediaBrowserTarget) { target in
+                MediaBrowserView(game: target.game, initialTab: target.initialTab)
             }
             .sheet(item: $savesGame) { game in
                 ManageSavesView(game: game)
@@ -363,9 +406,19 @@ struct LibraryView: View {
     private func gameCard(_ game: GameInfo) -> some View {
         Button { detailGame = game } label: {
             VStack(alignment: .leading, spacing: 8) {
-                CoverImage(game: game)
-                    .frame(maxWidth: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                ZStack(alignment: .topTrailing) {
+                    CoverImage(game: game)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    if settings.isFavorite(game.folderName) {
+                        Image(systemName: "star.fill")
+                            .font(.caption)
+                            .foregroundStyle(.yellow)
+                            .padding(6)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .padding(6)
+                    }
+                }
                 Text(game.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -389,22 +442,51 @@ struct LibraryView: View {
         // blue. With .plain the label renders its own colors
         // (white title, secondary play time).
         .buttonStyle(.plain)
-        .contextMenu {
-            Button {
-                savesGame = game
-            } label: {
-                Label("Manage Saves", systemImage: "square.and.arrow.down")
+        .contextMenu { gameContextMenu(game) }
+    }
+
+    /// Build 77: the long-press menu on a library game card —
+    /// Game Settings, Favorite, Gallery, Screenshots, Manage
+    /// Saves, Delete Game. No dead items: Update Game and Lock
+    /// Game join in builds 78 and 80; View Logs is deliberately
+    /// absent (logs are Files-only per build 75); Ask Siri is a
+    /// system item, not an app feature. Shared by the grid card
+    /// and the list row.
+    @ViewBuilder
+    private func gameContextMenu(_ game: GameInfo) -> some View {
+        Button {
+            optionsGame = game
+        } label: {
+            Label("Game Settings", systemImage: "slider.horizontal.3")
+        }
+        Button {
+            settings.toggleFavorite(game.folderName)
+        } label: {
+            if settings.isFavorite(game.folderName) {
+                Label("Remove Favorite", systemImage: "star.slash")
+            } else {
+                Label("Favorite", systemImage: "star")
             }
-            Button {
-                optionsGame = game
-            } label: {
-                Label("Plugins & Settings", systemImage: "slider.horizontal.3")
-            }
-            Button(role: .destructive) {
-                gamePendingDelete = game
-            } label: {
-                Label("Delete", systemImage: "trash")
-            }
+        }
+        Button {
+            mediaBrowserTarget = MediaBrowserTarget(game: game, initialTab: .videos)
+        } label: {
+            Label("Gallery", systemImage: "photo.on.rectangle")
+        }
+        Button {
+            mediaBrowserTarget = MediaBrowserTarget(game: game, initialTab: .pictures)
+        } label: {
+            Label("Screenshots", systemImage: "camera")
+        }
+        Button {
+            savesGame = game
+        } label: {
+            Label("Manage Saves", systemImage: "square.and.arrow.down")
+        }
+        Button(role: .destructive) {
+            gamePendingFullDelete = game
+        } label: {
+            Label("Delete Game", systemImage: "trash")
         }
     }
 
@@ -459,6 +541,11 @@ struct LibraryView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            if settings.isFavorite(game.folderName) {
+                                Image(systemName: "star.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.yellow)
+                            }
                             Text(game.engine.displayName)
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 8)
@@ -477,18 +564,7 @@ struct LibraryView: View {
                             Label("Delete", systemImage: "trash")
                         }
                     }
-                    .contextMenu {
-                        Button {
-                            savesGame = game
-                        } label: {
-                            Label("Manage Saves", systemImage: "square.and.arrow.down")
-                        }
-                        Button {
-                            optionsGame = game
-                        } label: {
-                            Label("Plugins & Settings", systemImage: "slider.horizontal.3")
-                        }
-                    }
+                    .contextMenu { gameContextMenu(game) }
                 }
                 if filteredGames.isEmpty {
                     Text("No games match \"\(searchText)\".")

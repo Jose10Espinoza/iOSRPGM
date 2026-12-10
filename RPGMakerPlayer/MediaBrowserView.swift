@@ -1,0 +1,829 @@
+import SwiftUI
+import AVKit
+import AVFoundation
+import UIKit
+
+/// The Gallery / Media Browser (build 77): the game's own media,
+/// grouped into tabs — Videos, Pictures, Portraits, Battlers,
+/// Backgrounds, Animations (action-sequence frames), Music, Sound
+/// FX — each with a real count from the game folder. Images load
+/// lazily, with decryption for hand-dropped (never imported) games;
+/// audio and video prefer the converted .m4a/.mp4 sibling the
+/// importer writes, and a track with no converted file is listed
+/// but not playable (the game itself plays it through the WASM
+/// Vorbis decoder in the web view).
+enum MediaCategory: String, CaseIterable, Identifiable {
+    case videos, pictures, portraits, battlers, backgrounds, animations, music, soundFX
+
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .videos: return "Videos"
+        case .pictures: return "Pictures"
+        case .portraits: return "Portraits"
+        case .battlers: return "Battlers"
+        case .backgrounds: return "Backgrounds"
+        case .animations: return "Animations"
+        case .music: return "Music"
+        case .soundFX: return "Sound FX"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .videos: return "film"
+        case .pictures: return "photo"
+        case .portraits: return "person.crop.square"
+        case .battlers: return "figure.stand"
+        case .backgrounds: return "photo.on.rectangle"
+        case .animations: return "film.stack"
+        case .music: return "music.note"
+        case .soundFX: return "waveform"
+        }
+    }
+}
+
+/// One media file in the browser. `url` is the file on disk (it
+/// may be an encrypted .rpgmvp/.rpgmvo/.rpgmvm); `playURL` is the
+/// file to actually play — the converted .m4a/.mp4 sibling when
+/// one exists, else `url` itself when it is natively playable.
+/// `playable` is false when there is nothing native to play (an
+/// .ogg with no .m4a sibling, a .webm with no .mp4 sibling).
+struct MediaItem: Identifiable, Hashable {
+    let url: URL
+    let playURL: URL?
+    let name: String
+
+    var id: URL { url }
+    var playable: Bool { playURL != nil }
+}
+
+/// One action sequence: the frames of img/Special__actionSeq/
+/// sharing a name prefix ("Name (01).png", "Name (02).png", …).
+/// The files sit flat in the folder — there are no per-sequence
+/// subfolders — so the grouping is by filename prefix.
+struct MediaSequence: Identifiable, Hashable {
+    let name: String
+    let frames: [URL]
+
+    var id: String { name }
+    var frameCount: Int { frames.count }
+}
+
+/// Which game the Media Browser opens for, and which tab it
+/// starts on. Passed as the sheet item from the library.
+struct MediaBrowserTarget: Identifiable {
+    let game: GameInfo
+    let initialTab: MediaCategory
+
+    var id: String { game.folderName }
+}
+
+/// The scanned media of one game, grouped by tab. Built off the
+/// main thread — a game can hold ~56,000 action-sequence frames.
+struct MediaScan {
+    var videos: [MediaItem] = []
+    var pictures: [MediaItem] = []
+    var portraits: [MediaItem] = []
+    var battlers: [MediaItem] = []
+    var backgrounds: [MediaItem] = []
+    var animations: [MediaSequence] = []
+    var music: [MediaItem] = []
+    var soundFX: [MediaItem] = []
+
+    func items(for category: MediaCategory) -> [MediaItem] {
+        switch category {
+        case .videos: return videos
+        case .pictures: return pictures
+        case .portraits: return portraits
+        case .battlers: return battlers
+        case .backgrounds: return backgrounds
+        case .music: return music
+        case .soundFX: return soundFX
+        case .animations: return []
+        }
+    }
+
+    func count(for category: MediaCategory) -> Int {
+        category == .animations ? animations.count : items(for: category).count
+    }
+
+    static func scan(game: GameInfo) -> MediaScan {
+        let root = game.rootURL
+        let img = root.appendingPathComponent("img")
+        var scan = MediaScan()
+        scan.videos = dedupedMediaItems(
+            files(in: [root.appendingPathComponent("movies")],
+                  extensions: ["webm", "mp4", "mov", "m4v", "rpgmvm"]),
+            playableExtensions: ["mp4", "mov", "m4v"])
+        scan.pictures = imageItems(in: [img.appendingPathComponent("pictures")])
+        scan.portraits = imageItems(in: [img.appendingPathComponent("faces")])
+        scan.battlers = imageItems(in: [
+            img.appendingPathComponent("sv_actors"),
+            img.appendingPathComponent("sv_enemies"),
+            img.appendingPathComponent("enemies"),
+        ])
+        scan.backgrounds = imageItems(in: [
+            img.appendingPathComponent("parallaxes"),
+            img.appendingPathComponent("battlebacks1"),
+            img.appendingPathComponent("battlebacks2"),
+            img.appendingPathComponent("titles1"),
+            img.appendingPathComponent("titles2"),
+        ])
+        scan.animations = sequences(in: img.appendingPathComponent("Special__actionSeq"))
+        scan.music = dedupedMediaItems(
+            files(in: [root.appendingPathComponent("audio/bgm")],
+                  extensions: ["ogg", "m4a", "mp3", "wav", "rpgmvo", "ogg_"]),
+            playableExtensions: ["m4a", "mp3", "wav"])
+        scan.soundFX = dedupedMediaItems(
+            files(in: [root.appendingPathComponent("audio/se")],
+                  extensions: ["ogg", "m4a", "mp3", "wav", "rpgmvo", "ogg_"]),
+            playableExtensions: ["m4a", "mp3", "wav"])
+        return scan
+    }
+
+    /// Files (non-recursive) in the given directories with one of
+    /// the extensions, sorted by name. A missing folder just
+    /// yields no files — never an error.
+    private static func files(in directories: [URL], extensions: Set<String>) -> [URL] {
+        let fm = FileManager.default
+        var found: [URL] = []
+        for dir in directories {
+            guard let urls = try? fm.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]) else { continue }
+            for url in urls {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+                if extensions.contains(url.pathExtension.lowercased()) { found.append(url) }
+            }
+        }
+        return found.sorted {
+            $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "rpgmvp", "png_"]
+
+    private static func imageItems(in directories: [URL]) -> [MediaItem] {
+        files(in: directories, extensions: imageExtensions).map {
+            MediaItem(url: $0, playURL: $0, name: $0.deletingPathExtension().lastPathComponent)
+        }
+    }
+
+    /// Group files by base name; prefer a natively playable file
+    /// (.m4a/.mp4/.mp3/.wav) as the play URL. A file with no
+    /// playable sibling is listed with playURL nil — shown with a
+    /// "needs conversion" note, never as a broken play button.
+    /// The import converter writes the .m4a/.mp4 sibling next to
+    /// the original, so a normally imported game plays everything.
+    private static func dedupedMediaItems(_ urls: [URL], playableExtensions: Set<String>) -> [MediaItem] {
+        var byBase: [String: [URL]] = [:]
+        for url in urls {
+            byBase[url.deletingPathExtension().lastPathComponent, default: []].append(url)
+        }
+        var items: [MediaItem] = []
+        for (base, group) in byBase {
+            let playable = group.first { playableExtensions.contains($0.pathExtension.lowercased()) }
+            let display = playable ?? group.sorted { $0.lastPathComponent < $1.lastPathComponent }.first!
+            items.append(MediaItem(url: display, playURL: playable, name: base))
+        }
+        return items.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    /// Group the flat action-sequence frames into sequences by
+    /// filename prefix: "Name (01).png", "Name (02).png", … form
+    /// one sequence named "Name", frames in numeric order. A file
+    /// with no " (NN)" suffix is its own one-frame sequence.
+    private static func sequences(in directory: URL) -> [MediaSequence] {
+        let urls = files(in: [directory], extensions: imageExtensions)
+        let regex = try? NSRegularExpression(pattern: #"^(.*) \((\d+)\)$"#)
+        var groups: [String: [(number: Int, url: URL)]] = [:]
+        for url in urls {
+            let base = url.deletingPathExtension().lastPathComponent
+            var name = base
+            var number = 0
+            if let regex,
+               let match = regex.firstMatch(in: base, range: NSRange(base.startIndex..., in: base)),
+               let nameRange = Range(match.range(at: 1), in: base),
+               let numRange = Range(match.range(at: 2), in: base),
+               let n = Int(base[numRange]) {
+                name = String(base[nameRange])
+                number = n
+            }
+            groups[name, default: []].append((number, url))
+        }
+        return groups.map { name, frames in
+            MediaSequence(name: name, frames: frames.sorted { $0.number < $1.number }.map { $0.url })
+        }.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+}
+
+// MARK: - Media Browser
+
+struct MediaBrowserView: View {
+    let game: GameInfo
+    let initialTab: MediaCategory
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var scan: MediaScan?
+    @State private var selectedTab: MediaCategory
+    @State private var searchText = ""
+    @State private var isSelecting = false
+    @State private var selection = Set<MediaItem>()
+    @State private var videoItem: MediaItem?
+    @State private var playingSequence: MediaSequence?
+    @State private var shareURLs: [URL]?
+    @StateObject private var audio = MediaAudioPlayer()
+
+    /// Build 74: the main accent is dark grey (#3A3A3C).
+    private var accentGrey: Color { Color(red: 0.227, green: 0.227, blue: 0.235) }
+
+    init(game: GameInfo, initialTab: MediaCategory = .videos) {
+        self.game = game
+        self.initialTab = initialTab
+        _selectedTab = State(initialValue: initialTab)
+    }
+
+    private var filteredItems: [MediaItem] {
+        guard let scan else { return [] }
+        let items = scan.items(for: selectedTab)
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return items }
+        let needle = query.lowercased()
+        return items.filter { $0.name.lowercased().contains(needle) }
+    }
+
+    private var filteredSequences: [MediaSequence] {
+        guard let scan else { return [] }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return scan.animations }
+        let needle = query.lowercased()
+        return scan.animations.filter { $0.name.lowercased().contains(needle) }
+    }
+
+    private var isImageTab: Bool {
+        switch selectedTab {
+        case .pictures, .portraits, .battlers, .backgrounds: return true
+        default: return false
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                searchField
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                categoryGrid
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                Divider()
+                if scan == nil {
+                    Spacer()
+                    ProgressView("Scanning media…")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                } else if selectedTab == .animations {
+                    sequenceList
+                } else if isImageTab {
+                    imageGrid
+                } else {
+                    mediaList
+                }
+            }
+            .navigationTitle("Media Browser")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if isSelecting {
+                        if selection.isEmpty {
+                            Button("Cancel") { isSelecting = false }
+                        } else {
+                            Button("Share") { shareURLs = shareableURLs(for: Array(selection)) }
+                        }
+                    } else {
+                        Button("Select") { isSelecting = true }
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let name = audio.playingName {
+                    nowPlayingBar(name: name)
+                }
+            }
+            .fullScreenCover(item: $videoItem) { item in
+                VideoPlayerSheet(url: item.playURL ?? item.url, title: item.name)
+            }
+            .sheet(item: $playingSequence) { sequence in
+                SequencePlayerView(sequence: sequence, gameRoot: game.rootURL)
+            }
+            .sheet(isPresented: Binding(
+                get: { shareURLs != nil },
+                set: { if !$0 { shareURLs = nil } }
+            )) {
+                if let shareURLs {
+                    ShareSheet(urls: shareURLs)
+                }
+            }
+            .onDisappear { audio.stop() }
+            .task {
+                let result = await Task.detached(priority: .userInitiated) {
+                    MediaScan.scan(game: game)
+                }.value
+                guard !Task.isCancelled else { return }
+                scan = result
+            }
+        }
+    }
+
+    // MARK: - Search + categories
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search \(selectedTab.name.lowercased())", text: $searchText)
+                .autocorrectionDisabled(true)
+                .textInputAutocapitalization(.never)
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// The compact 4-by-2 category grid from the mockup: equal
+    /// tiles, icon on top, name centered underneath, count below.
+    private var categoryGrid: some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
+            spacing: 8
+        ) {
+            ForEach(MediaCategory.allCases) { category in
+                let count = scan?.count(for: category) ?? 0
+                let selected = category == selectedTab
+                Button {
+                    selectedTab = category
+                    selection.removeAll()
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: category.systemImage)
+                            .font(.system(size: 17))
+                        Text(category.name)
+                            .font(.system(size: 10))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Text("\(count)")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 54)
+                    .background(
+                        selected ? accentGrey.opacity(0.25) : Color(.quaternarySystemFill),
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
+                    .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - Content
+
+    private var imageGrid: some View {
+        ScrollView {
+            if filteredItems.isEmpty {
+                emptyState("No \(selectedTab.name.lowercased()) in this game")
+            } else {
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
+                    spacing: 8
+                ) {
+                    ForEach(filteredItems) { item in
+                        imageCell(item)
+                    }
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    private func imageCell(_ item: MediaItem) -> some View {
+        ZStack(alignment: .topTrailing) {
+            MediaThumb(url: item.url, gameRoot: game.rootURL)
+                .aspectRatio(1, contentMode: .fill)
+                .frame(maxWidth: .infinity)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            if isSelecting {
+                Image(systemName: selection.contains(item) ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(selection.contains(item) ? accentGrey : .white)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .padding(6)
+            }
+        }
+        .onTapGesture {
+            if isSelecting {
+                if selection.contains(item) { selection.remove(item) } else { selection.insert(item) }
+            }
+        }
+    }
+
+    private var mediaList: some View {
+        List {
+            if filteredItems.isEmpty {
+                emptyState("No \(selectedTab.name.lowercased()) in this game")
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(filteredItems) { item in
+                    mediaRow(item)
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    private func mediaRow(_ item: MediaItem) -> some View {
+        HStack(spacing: 12) {
+            if isSelecting {
+                Image(systemName: selection.contains(item) ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selection.contains(item) ? accentGrey : .secondary)
+            }
+            Image(systemName: selectedTab.systemImage)
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .lineLimit(1)
+                if !item.playable {
+                    Text("Needs conversion — play it in the game")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if item.playable {
+                // Plain icon, not a Button: the row's own tap
+                // handler does the toggling, and a Button here
+                // would fire on top of it (toggling twice).
+                Image(systemName: selectedTab == .videos
+                      ? "play.circle.fill"
+                      : (audio.playingName == item.name && audio.isPlaying
+                         ? "pause.circle.fill" : "play.circle.fill"))
+                    .font(.title3)
+                    .foregroundStyle(accentGrey)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isSelecting {
+                if selection.contains(item) { selection.remove(item) } else { selection.insert(item) }
+            } else if selectedTab == .videos, item.playable {
+                videoItem = item
+            } else if item.playable {
+                audio.toggle(url: item.playURL!, name: item.name)
+            }
+        }
+    }
+
+    private var sequenceList: some View {
+        List {
+            if filteredSequences.isEmpty {
+                emptyState("No animations in this game")
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(filteredSequences) { sequence in
+                    Button {
+                        playingSequence = sequence
+                    } label: {
+                        HStack(spacing: 12) {
+                            MediaThumb(url: sequence.frames[0], gameRoot: game.rootURL)
+                                .frame(width: 72, height: 54)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sequence.name)
+                                    .lineLimit(2)
+                                Text("\(sequence.frameCount) frames · 12 fps")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "play.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(accentGrey)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    private func emptyState(_ text: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: selectedTab.systemImage)
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text(text)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 40)
+    }
+
+    // MARK: - Now playing + share
+
+    private func nowPlayingBar(name: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "music.note")
+                .foregroundStyle(.secondary)
+            Text(name)
+                .lineLimit(1)
+            Spacer()
+            Button {
+                audio.isPlaying ? audio.pause() : audio.resume()
+            } label: {
+                Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
+            }
+            Button {
+                audio.stop()
+            } label: {
+                Image(systemName: "xmark")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    /// File URLs to hand to the share sheet. An encrypted file is
+    /// shared as a decrypted temp copy (a raw .rpgmvp is useless
+    /// to the recipient); everything else is shared as-is.
+    private func shareableURLs(for items: [MediaItem]) -> [URL] {
+        items.compactMap { item in
+            let source = item.playURL ?? item.url
+            return AssetDecrypter.shareableURL(for: source, gameRoot: game.rootURL)
+        }
+    }
+}
+
+// MARK: - Thumbnail
+
+/// One media image, loaded off the main thread and cached, with
+/// decryption for hand-dropped games. A file that can't be read
+/// or decoded stays a plain placeholder — never a crash, never
+/// a broken-image icon in the grid.
+struct MediaThumb: View {
+    let url: URL
+    let gameRoot: URL
+
+    @State private var image: UIImage?
+
+    private static var cache = NSCache<NSString, UIImage>()
+
+    var body: some View {
+        ZStack {
+            Color(.quaternarySystemFill)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            }
+        }
+        .onAppear { load() }
+    }
+
+    private func load() {
+        let key = url.path as NSString
+        if let cached = Self.cache.object(forKey: key) {
+            image = cached
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let data = AssetDecrypter.decryptedData(for: url, gameRoot: gameRoot),
+                  let loaded = UIImage(data: data) else { return }
+            let thumb = downsampled(loaded, maxDimension: 400)
+            Self.cache.setObject(thumb, forKey: key)
+            DispatchQueue.main.async { image = thumb }
+        }
+    }
+
+    private func downsampled(_ image: UIImage, maxDimension: CGFloat) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxDimension else { return image }
+        let scale = maxDimension / longest
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+}
+
+// MARK: - Audio player
+
+/// One track at a time, via AVAudioPlayer (native .m4a/.mp3/.wav
+/// only — .ogg has no native decoder, which is why the browser
+/// only offers a play button when a converted sibling exists).
+final class MediaAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var playingName: String?
+    @Published private(set) var isPlaying = false
+
+    private var player: AVAudioPlayer?
+
+    func toggle(url: URL, name: String) {
+        if playingName == name {
+            isPlaying ? pause() : resume()
+            return
+        }
+        play(url: url, name: name)
+    }
+
+    private func play(url: URL, name: String) {
+        do {
+            let p = try AVAudioPlayer(contentsOf: url)
+            p.delegate = self
+            p.prepareToPlay()
+            p.play()
+            player = p
+            playingName = name
+            isPlaying = true
+        } catch {
+            playingName = nil
+            isPlaying = false
+        }
+    }
+
+    func pause() {
+        player?.pause()
+        isPlaying = false
+    }
+
+    func resume() {
+        player?.play()
+        isPlaying = true
+    }
+
+    func stop() {
+        player?.stop()
+        player = nil
+        playingName = nil
+        isPlaying = false
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        playingName = nil
+        isPlaying = false
+    }
+}
+
+// MARK: - Video player
+
+/// A video on its own full screen: AVKit's VideoPlayer carries
+/// play/pause, seek, and fullscreen, so nothing custom is needed.
+private struct VideoPlayerSheet: View {
+    let url: URL
+    let title: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let player {
+                    VideoPlayer(player: player)
+                        .ignoresSafeArea()
+                        .onAppear { player.play() }
+                        .onDisappear { player.pause() }
+                } else {
+                    ProgressView()
+                        .tint(.white)
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .onAppear {
+                player = AVPlayer(url: url)
+            }
+        }
+    }
+}
+
+// MARK: - Sequence player
+
+/// Plays one action sequence: its frames in order at 12 fps, with
+/// play/pause and a frame counter. Frames load on demand (one at a
+/// time, downsampled by MediaThumb's cache where the card already
+/// loaded the first frame) — the whole sequence is never held in
+/// memory at once.
+private struct SequencePlayerView: View {
+    let sequence: MediaSequence
+    let gameRoot: URL
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var index = 0
+    @State private var playing = true
+    @State private var image: UIImage?
+
+    private let timer = Timer.publish(every: 1.0 / 12.0, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                ZStack {
+                    Color(.quaternarySystemFill)
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                    }
+                }
+                .aspectRatio(4 / 3, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                Text(sequence.name)
+                    .font(.headline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                Text("Frame \(index + 1) of \(sequence.frameCount) · 12 fps")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 24) {
+                    Button {
+                        index = 0
+                        load()
+                    } label: {
+                        Image(systemName: "gobackward")
+                            .font(.title3)
+                    }
+                    Button {
+                        playing.toggle()
+                    } label: {
+                        Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.largeTitle)
+                    }
+                }
+                Spacer()
+            }
+            .padding(16)
+            .navigationTitle("Animation")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .onReceive(timer) { _ in
+                guard playing, sequence.frameCount > 1 else { return }
+                index = (index + 1) % sequence.frameCount
+                load()
+            }
+            .onAppear { load() }
+        }
+    }
+
+    private func load() {
+        let url = sequence.frames[index]
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let data = AssetDecrypter.decryptedData(for: url, gameRoot: gameRoot),
+                  let loaded = UIImage(data: data) else { return }
+            DispatchQueue.main.async { image = loaded }
+        }
+    }
+}
+
+// MARK: - Share sheet
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    let urls: [URL]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: urls, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}

@@ -72,6 +72,46 @@ enum AssetDecrypter {
         decryptAssetsReporting(in: gameRoot).decrypted
     }
 
+    /// Build 77: decrypted bytes of ONE file for display (Media
+    /// Browser), without touching disk. The import-time decrypter
+    /// writes plain files in place; a hand-dropped game was never
+    /// imported, so its media may still be encrypted. Returns the
+    /// file's data as-is when it is not encrypted (no RPGMV header,
+    /// or a plain extension — including MZ's renamed .png_/.ogg_/
+    /// .m4a_, which carry plain data). Nil when the file can't be
+    /// read, or when the key is missing for an encrypted file.
+    static func decryptedData(for url: URL, gameRoot: URL) -> Data? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard plainExtension(for: url) != nil else { return data }
+        guard data.count > 32, data.prefix(5) == Data("RPGMV".utf8) else { return data }
+        guard let key = encryptionKey(in: gameRoot) else { return nil }
+        var plain = Data(capacity: data.count - 16)
+        for i in 0..<16 {
+            plain.append(data[16 + i] ^ key[i])
+        }
+        plain.append(data[32...])
+        return plain
+    }
+
+    /// Build 77: a file URL safe to hand to a share sheet. A plain
+    /// file is shared as-is; an encrypted file is shared as a
+    /// decrypted temp copy (a raw .rpgmvp is useless to the
+    /// recipient). Nil when the file can't be read or decrypted.
+    static func shareableURL(for url: URL, gameRoot: URL) -> URL? {
+        guard plainExtension(for: url) != nil else { return url }
+        guard let data = decryptedData(for: url, gameRoot: gameRoot),
+              let plainExt = plainExtension(for: url) else { return nil }
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(plainExt)
+        do {
+            try data.write(to: tmp, options: [.atomic])
+        } catch {
+            return nil
+        }
+        return tmp
+    }
+
     /// Same work as `decryptAssets`, plus the report: whether a key
     /// existed, how many encrypted files were found, and how many
     /// were actually decrypted (split by kind). Never fails: no key,
