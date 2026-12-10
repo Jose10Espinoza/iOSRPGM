@@ -240,12 +240,25 @@ enum KeybindDetector {
     @discardableResult
     static func detectAndApply(game: GameInfo) -> KeybindDetectionReport {
         let report = detect(game: game)
+        // Build 87: detection has run for this game now, even when
+        // it found nothing — record that, so the one-time migration
+        // does not re-scan a game with no extra keys on every load.
+        // (The manual "Detect game keys" button calls this directly,
+        // so it still re-runs on demand; the import path calls it
+        // too, so a freshly imported game never re-runs the
+        // migration either.)
+        KeyBindingsStore.markDetectionDone(for: game.folderName)
         guard !report.detected.isEmpty else { return report }
         var bindings = KeyBindingsStore.bindings(for: game.folderName)
         var added: [DetectedKey] = []
         var already: [DetectedKey] = []
+        // Build 87: compare against the SAVED custom keys only —
+        // never against merged defaults. Under build 85 the merge
+        // made every detected key look already present, so keys
+        // were never saved for games like SAO.
+        let savedCodes = KeyBindingsStore.savedCustomKeyCodes(for: game.folderName)
         for key in report.detected {
-            if bindings.customKeys.contains(where: { $0.keyCode == key.keyCode }) {
+            if savedCodes.contains(key.keyCode) {
                 already.append(key)
             } else {
                 bindings.addAutoDetectedKey(key.keyCode, plugin: key.pluginName)

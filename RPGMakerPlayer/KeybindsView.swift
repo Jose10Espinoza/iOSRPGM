@@ -307,7 +307,7 @@ struct KeybindsView: View {
     /// only one scene still gets a button, and keys hidden inside
     /// obfuscated plugin code can't be found (add those by hand).
     private var customKeysFooter: String {
-        var text = "Custom keys send a letter key to the game — what each does depends on the game. In SAO, A is auto-dialogue, W skips dialogue, P toggles the UI, and T opens the phone. Turn “Pad” on to show a button for the key on the on-screen gamepad. Swipe a key to delete it."
+        var text = "Custom keys send a letter key to the game — what each does depends on the game. In SAO, A is auto-dialogue, P toggles the UI, and T opens the phone. Turn “Pad” on to show a button for the key on the on-screen gamepad. Swipe a key to delete it."
         if model.bindings.customKeys.contains(where: { $0.sourcePlugin != nil }) {
             text += "\n\nKeys found in this game's plugins — edit or remove them here. A key used in only one scene still gets a button, and keys hidden in obfuscated plugin code can't be found — add those by hand."
         }
