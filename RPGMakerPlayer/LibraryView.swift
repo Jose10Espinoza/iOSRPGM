@@ -568,7 +568,11 @@ struct LibraryView: View {
                 Text(game.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
+                    // Build 88: reserve 2 lines for every title,
+                    // so a 1-line title occupies the same height
+                    // as a 2-line title and the row below starts
+                    // at the same y in both cards.
+                    .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
                 HStack(spacing: 6) {
                     // Build 80: a locked game shows a lock next
@@ -588,7 +592,16 @@ struct LibraryView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                // Build 88: pin the card's content to the top of
+                // its row cell. A row is as tall as its tallest
+                // card; without this the shorter card is centred
+                // in the row, so its cover sits off level with the
+                // taller card's cover. Together with the title
+                // reserving 2 lines, every cover in a row now
+                // starts at the same y.
+                Spacer()
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
         // Plain style: the default button style tints the whole
         // label with the accent color, which turned the game title

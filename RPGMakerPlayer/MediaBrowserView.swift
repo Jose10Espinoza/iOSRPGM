@@ -894,8 +894,15 @@ private struct ImageViewerView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let image {
-                    ZoomableImageView(image: image, zoomScale: $zoomScale)
-                        .ignoresSafeArea()
+                    // Build 88: the container size is a real input
+                    // to the representable (see ZoomableImageView),
+                    // so the first layout pass already knows the
+                    // full size instead of reading a scroll view
+                    // whose bounds are still .zero.
+                    GeometryReader { geo in
+                        ZoomableImageView(image: image, zoomScale: $zoomScale, size: geo.size)
+                    }
+                    .ignoresSafeArea()
                     // Build 86: while the next image loads, the
                     // previous one stays visible under a spinner —
                     // never a black frame mid-swipe.
@@ -1054,6 +1061,12 @@ private struct ImageViewerView: View {
 /// image back to 1x mid-pinch.
 private struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage?
+    /// Build 88: the container size, from the GeometryReader
+    /// wrapping this view. It is a real input, so a size change
+    /// forces updateUIView to run — unlike scroll.bounds, which
+    /// is still .zero on the first updateUIView after the view is
+    /// created (the scroll view has not been laid out yet).
+    let size: CGSize
     @Binding var zoomScale: CGFloat
 
     func makeUIView(context: Context) -> UIScrollView {
@@ -1078,49 +1091,94 @@ private struct ZoomableImageView: UIViewRepresentable {
 
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         // Only re-layout when the image itself changed or the
-        // view rotated (bounds changed); a zoom change flows back
+        // view rotated (size changed); a zoom change flows back
         // through the binding and must NOT reset the scroll view.
+        // Build 88: lay out from the GeometryReader size, not
+        // scroll.bounds. On the first updateUIView after the view
+        // is created the scroll view has not been laid out yet,
+        // so its bounds are still .zero even though the SwiftUI
+        // size is already the full screen — and the size is a
+        // real input, so a size change forces updateUIView to
+        // run, which a bounds change alone does not guarantee.
+        // Fall back to the bounds only if the passed size is
+        // somehow zero.
+        let layoutSize = size.width > 0 && size.height > 0 ? size : scroll.bounds.size
         let imageChanged = context.coordinator.currentImage !== image
-        let boundsChanged = context.coordinator.layoutSize != scroll.bounds.size
+        let boundsChanged = context.coordinator.layoutSize != layoutSize
         guard imageChanged || boundsChanged else { return }
-        let imageView = context.coordinator.imageView
         guard let image else {
-            imageView?.image = nil
-            imageView?.frame = .zero
+            context.coordinator.imageView?.image = nil
+            context.coordinator.imageView?.frame = .zero
             scroll.contentSize = .zero
             context.coordinator.currentImage = nil
-            context.coordinator.layoutSize = scroll.bounds.size
+            context.coordinator.layoutSize = layoutSize
+            context.coordinator.layoutRetryAttempts = 0
             return
         }
-        let bounds = scroll.bounds.size
-        // Build 86: do NOT record the image as laid out before
-        // this guard. A layout pass with zero bounds used to mark
-        // the image "current" while leaving the imageView with a
-        // zero frame, and later passes early-returned on
-        // imageChanged == false — the image never drew and the
-        // viewer stayed black. Now a zero-bounds pass records
-        // nothing, so the next pass retries the layout.
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        // Build 88: if there is still no real size, do NOT
+        // record anything — and do NOT just wait for another
+        // updateUIView, because SwiftUI gives no guarantee one
+        // will come once the bounds settle. That is what left
+        // the first image black on build 86: the zero-bounds
+        // pass recorded nothing and no retry pass ever came.
+        // Schedule one main-queue retry that lays the image out
+        // directly from the scroll view's settled bounds.
+        guard layoutSize.width > 0, layoutSize.height > 0 else {
+            scheduleLayoutRetry(for: image, scroll: scroll, context: context)
+            return
+        }
+        layout(image: image, in: scroll, size: layoutSize)
+    }
+
+    /// Shared layout path: set the image, fit it to the given
+    /// size, and record it as laid out. Used by updateUIView and
+    /// by the build-88 zero-size retry.
+    private func layout(image: UIImage, in scroll: UIScrollView, size: CGSize) {
+        let coordinator = scroll.delegate as? Coordinator
+        let imageView = coordinator?.imageView
         imageView?.image = image
-        let fit = AVMakeRect(aspectRatio: image.size, insideRect: CGRect(origin: .zero, size: bounds))
+        let fit = AVMakeRect(aspectRatio: image.size, insideRect: CGRect(origin: .zero, size: size))
         imageView?.frame = fit
         scroll.contentSize = fit.size
         scroll.zoomScale = 1
-        centreImage(in: scroll)
-        context.coordinator.currentImage = image
-        context.coordinator.layoutSize = bounds
+        centreImage(in: scroll, size: size)
+        coordinator?.currentImage = image
+        coordinator?.layoutSize = size
+        coordinator?.layoutRetryAttempts = 0
+    }
+
+    /// Build 88: schedule a main-queue retry for an image that
+    /// could not be laid out yet because there was no real size.
+    /// The retry only lays out if nothing has been laid out
+    /// since — a swipe may already have put a newer image on
+    /// screen, and this stale retry must not overwrite it. At
+    /// most two attempts, so a view that never gets a real size
+    /// cannot spin forever.
+    private func scheduleLayoutRetry(for image: UIImage, scroll: UIScrollView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.layoutRetryAttempts < 2 else { return }
+        coordinator.layoutRetryAttempts += 1
+        DispatchQueue.main.async { [weak scroll] in
+            guard let scroll else { return }
+            guard coordinator.currentImage == nil else { return }
+            let bounds = scroll.bounds.size
+            guard bounds.width > 0, bounds.height > 0 else {
+                self.scheduleLayoutRetry(for: image, scroll: scroll, context: context)
+                return
+            }
+            self.layout(image: image, in: scroll, size: bounds)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(zoomScale: $zoomScale)
     }
 
-    private func centreImage(in scroll: UIScrollView) {
+    private func centreImage(in scroll: UIScrollView, size: CGSize) {
         guard let imageView = (scroll.delegate as? Coordinator)?.imageView else { return }
-        let bounds = scroll.bounds.size
         let frame = imageView.frame
-        let x = frame.width < bounds.width ? (bounds.width - frame.width) / 2 : 0
-        let y = frame.height < bounds.height ? (bounds.height - frame.height) / 2 : 0
+        let x = frame.width < size.width ? (size.width - frame.width) / 2 : 0
+        let y = frame.height < size.height ? (size.height - frame.height) / 2 : 0
         imageView.center = CGPoint(x: frame.width / 2 + x, y: frame.height / 2 + y)
     }
 
@@ -1128,6 +1186,9 @@ private struct ZoomableImageView: UIViewRepresentable {
         var imageView: UIImageView?
         var currentImage: UIImage?
         var layoutSize: CGSize = .zero
+        /// Build 88: how many zero-size layout retries have been
+        /// scheduled for the current image (capped at 2).
+        var layoutRetryAttempts = 0
         var zoomScale: Binding<CGFloat>
 
         init(zoomScale: Binding<CGFloat>) {
