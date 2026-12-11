@@ -79,6 +79,11 @@ struct SettingsView: View {
                 Text("This restores the library layout, gamepad, gameplay, import and backup settings to their defaults. It doesn't touch your games or saves.")
             }
         }
+        // Build 103: the Appearance picker must stick in this
+        // sheet too, not just the Library. A sheet does not
+        // reliably inherit the presenter's preferredColorScheme,
+        // so the modifier goes on this sheet's own root as well.
+        .preferredColorScheme(settings.appearance.colorScheme)
     }
 
     /// True when the search query is empty or matches this

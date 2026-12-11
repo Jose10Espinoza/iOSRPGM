@@ -455,6 +455,129 @@ enum GameImageCache {
       // rare, the guard stops the crash, and those recover
       // when the game next loads them. Counters are exposed
       // for the harness; each reload logs one line.
+      // Build 103 — draw stamp + pin (Claude's animation fix
+      // A/B). The drawImage guard (below) stamps every drawn
+      // Image/canvas element with __iosrpgmDrawnAt. The eviction
+      // refuses to clear a bitmap whose element was drawn within
+      // PIN_WINDOW_MS, so a displayed frame is never the victim.
+      // The pin is bounded: only the PIN_MAX most recently drawn
+      // elements count (~23M px max at 1.45M px per 1440x1008
+      // frame), enforced by a 16-entry queue — an element is
+      // pinned only while it is in the queue AND its stamp is
+      // fresh (or its __iosrpgmPinUntil, set on re-fetch, is in
+      // the future). The queue holds strong refs to at most 16
+      // elements (alive anyway while drawn); entries drop out
+      // as newer draws arrive. drawNow() is performance.now()
+      // on device and Date.now() where performance is absent
+      // (the harness vm has no performance global, so the mock
+      // clock drives it there — deterministic in tests).
+      var PIN_WINDOW_MS = 300;
+      var PIN_MAX = 16;
+      function drawNow() {
+        try {
+          if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') return performance.now();
+        } catch (e) {}
+        return Date.now();
+      }
+      var recentDrawnElements = [];
+      function noteDrawnElement(el) {
+        try {
+          if (!el || typeof el !== 'object') return;
+          var n = recentDrawnElements.length;
+          if (n > 0 && recentDrawnElements[n - 1] === el) return;
+          var at = -1;
+          for (var i = 0; i < n; i++) {
+            if (recentDrawnElements[i] === el) { at = i; break; }
+          }
+          if (at >= 0) recentDrawnElements.splice(at, 1);
+          recentDrawnElements.push(el);
+          while (recentDrawnElements.length > PIN_MAX) recentDrawnElements.shift();
+        } catch (e) {}
+      }
+      function isElementPinned(el, now) {
+        try {
+          if (!el || typeof el !== 'object') return false;
+          var t = (typeof now === 'number') ? now : drawNow();
+          var inQueue = false;
+          for (var i = 0; i < recentDrawnElements.length; i++) {
+            if (recentDrawnElements[i] === el) { inQueue = true; break; }
+          }
+          if (!inQueue) return false;
+          try {
+            var until = el.__iosrpgmPinUntil;
+            if (typeof until === 'number' && until > t) return true;
+          } catch (e) {}
+          var drawnAt = null;
+          try { drawnAt = el.__iosrpgmDrawnAt; } catch (e) { drawnAt = null; }
+          if (typeof drawnAt !== 'number') return false;
+          return (t - drawnAt) <= PIN_WINDOW_MS;
+        } catch (e) { return false; }
+      }
+      function isBitmapPinned(bm, now) {
+        try {
+          if (!bm || typeof bm !== 'object') return false;
+          var t = (typeof now === 'number') ? now : drawNow();
+          var im = null;
+          try { im = bm._image || null; } catch (e) { im = null; }
+          if (im && isElementPinned(im, t)) return true;
+          var cv = null;
+          try { cv = bm.__canvas || null; } catch (e) { cv = null; }
+          if (cv && isElementPinned(cv, t)) return true;
+          return false;
+        } catch (e) { return false; }
+      }
+      // Build 103 D — per-URL clear counter + cooldown. A URL
+      // cleared more than CLEAR_LOOP_MAX times in
+      // CLEAR_LOOP_WINDOW_MS logs once (with the registry
+      // state) and stops re-fetching for
+      // CLEAR_LOOP_COOLDOWN_MS, so a clear -> re-fetch ->
+      // clear loop is visible and finite instead of silent.
+      // The map is one small record per URL ever cleared
+      // (like the hot set's load counters, never pruned).
+      var CLEAR_LOOP_MAX = 10;
+      var CLEAR_LOOP_WINDOW_MS = 10000;
+      var CLEAR_LOOP_COOLDOWN_MS = 2000;
+      var clearCountByUrl = {};
+      var clearLoopCooldownUntil = {};
+      var clearLoopLogged = {};
+      var clearLoopTripsTotal = 0;
+      var pinnedSkippedTotal = 0;
+      function noteClearForUrl(url) {
+        try {
+          var now = Date.now();
+          var rec = clearCountByUrl[url] || null;
+          if (!rec || (now - rec.windowStart) > CLEAR_LOOP_WINDOW_MS) {
+            rec = { count: 0, windowStart: now };
+            clearCountByUrl[url] = rec;
+            try { delete clearLoopLogged[url]; } catch (e) {}
+            try { delete clearLoopCooldownUntil[url]; } catch (e) {}
+          }
+          rec.count++;
+          if (rec.count > CLEAR_LOOP_MAX) {
+            try { clearLoopCooldownUntil[url] = now + CLEAR_LOOP_COOLDOWN_MS; } catch (e) {}
+            if (!clearLoopLogged[url]) {
+              clearLoopLogged[url] = true;
+              clearLoopTripsTotal++;
+              var rs = null;
+              try { rs = registryStats(); } catch (e) { rs = null; }
+              var reuseLen = -1;
+              try {
+                var B = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
+                if (B && B._reuseImages && typeof B._reuseImages.length === 'number') reuseLen = B._reuseImages.length;
+              } catch (e) {}
+              send('memory', 'clear loop: ' + url + ' cleared ' + rec.count + ' times in 10 s — re-fetch paused 2 s (regPx=' + (rs ? rs.px : '?') + ' reg=' + (rs ? rs.count : '?') + ' live=' + sweepLiveCount + ' reuse=' + reuseLen + ')');
+            }
+          }
+        } catch (e) {}
+      }
+      // Build 103 E — diagnostic: log the first 10 clears of
+      // an element drawn in the last 2 s. If the pin is working
+      // these should be rare; a flood here means the 300 ms /
+      // 16-entry bound is too tight for the scene's draw
+      // cadence. Logged once per element (a flag on it).
+      var recentDrawClearLogs = 0;
+      var RECENT_DRAW_CLEAR_LOG_MAX = 10;
+      var RECENT_DRAW_CLEAR_WINDOW_MS = 2000;
       var drawImageGuardSkippedTotal = 0;
       var imageReloadTotal = 0;
       function maybeReloadClearedImage(image) {
@@ -462,6 +585,12 @@ enum GameImageCache {
           var url = null;
           try { url = image.__iosrpgmReloadUrl || null; } catch (e) { url = null; }
           if (!url || typeof url !== 'string') return;
+          // Build 103 D — per-URL cooldown: a URL that was
+          // cleared too often stops re-fetching for 2 s.
+          try {
+            var cd = clearLoopCooldownUntil[url];
+            if (typeof cd === 'number' && Date.now() < cd) return;
+          } catch (e) {}
           try { if (image.__iosrpgmReloading) return; } catch (e) { return; }
           var src = null;
           try { src = image.getAttribute('src'); } catch (e) { src = null; }
@@ -469,6 +598,27 @@ enum GameImageCache {
           try { image.__iosrpgmReloading = true; } catch (e) {}
           try { image.src = url; } catch (e) {}
           try { imageReloadTotal++; } catch (e) {}
+          // Build 103 C — pin the re-fetched element for 1.5 s
+          // and refresh the owning bitmap's touch, so the
+          // re-fetched frame is the newest entry, not the next
+          // victim. The pin is stamped on the element with a
+          // fresh drawnAt + queue entry, so it counts in the
+          // 16-entry bound.
+          try {
+            var t = drawNow();
+            image.__iosrpgmDrawnAt = t;
+            image.__iosrpgmPinUntil = t + 1500;
+            noteDrawnElement(image);
+          } catch (e) {}
+          try {
+            var ownerRef = null;
+            try { ownerRef = image.__iosrpgmOwnerRef || null; } catch (e) { ownerRef = null; }
+            if (ownerRef && typeof ownerRef.deref === 'function') {
+              var owner = null;
+              try { owner = ownerRef.deref(); } catch (e) { owner = null; }
+              if (owner) { try { touchRegistryBitmap(owner); } catch (e) {} }
+            }
+          } catch (e) {}
           send('memory', 'drawImage guard: re-fetching cleared image ' + url);
         } catch (e) {}
       }
@@ -483,6 +633,19 @@ enum GameImageCache {
           var origDrawImage = C.prototype.drawImage;
           var guarded = function (image) {
             try {
+              // Build 103 A — stamp the drawn element (Image or
+              // canvas) so the eviction can pin recently-drawn
+              // frames. Stamped on the ELEMENT (identity-correct
+              // even when elements are pooled), before the skip
+              // checks — a skipped draw still stamps, so a
+              // re-fetched element is pinned once it loads. One
+              // property write + one queue push per draw.
+              try {
+                if (image && typeof image === 'object') {
+                  image.__iosrpgmDrawnAt = drawNow();
+                  noteDrawnElement(image);
+                }
+              } catch (e) {}
               if (image) {
                 if (typeof image.naturalWidth === 'number') {
                   if (image.naturalWidth === 0) {
@@ -1310,6 +1473,46 @@ enum GameImageCache {
       // true when anything was freed. Never throws. Does NOT
       // read `__baseTexture` and never creates one.
       function clearImageAndCanvas(bm) {
+        // Build 103 B — pin: do not clear a bitmap drawn
+        // within the last 300 ms (or with a live PinUntil).
+        // Returns false (nothing freed) so the caller does
+        // not count it.
+        try { if (isBitmapPinned(bm, drawNow())) return false; } catch (e) {}
+        // Build 103 E — diagnostic: log the first 10 clears
+        // of an element drawn in the last 2 s (URL, age since
+        // last draw, owner touch age, reuse-pool length). The
+        // pin above already refused recently-drawn elements,
+        // so a line here means the element was drawn 300 ms–
+        // 2 s ago or fell out of the 16-entry queue — a flood
+        // here means the bound is too tight for the scene.
+        try {
+          if (recentDrawClearLogs < RECENT_DRAW_CLEAR_LOG_MAX) {
+            var el2 = null;
+            try { el2 = bm._image || null; } catch (e) { el2 = null; }
+            if (!el2) { try { el2 = bm.__canvas || null; } catch (e) { el2 = null; } }
+            if (el2 && !el2.__iosrpgmDrawClearLogged) {
+              var da = null;
+              try { da = el2.__iosrpgmDrawnAt; } catch (e) { da = null; }
+              if (typeof da === 'number') {
+                var age = drawNow() - da;
+                if (age >= 0 && age <= RECENT_DRAW_CLEAR_WINDOW_MS) {
+                  el2.__iosrpgmDrawClearLogged = true;
+                  recentDrawClearLogs++;
+                  var tAge = -1;
+                  try { tAge = Date.now() - registryTouchOf(bm); } catch (e) { tAge = -1; }
+                  var reuseLen2 = -1;
+                  try {
+                    var B2 = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
+                    if (B2 && B2._reuseImages && typeof B2._reuseImages.length === 'number') reuseLen2 = B2._reuseImages.length;
+                  } catch (e) {}
+                  var u2 = '';
+                  try { u2 = (typeof bm._url === 'string') ? bm._url : ''; } catch (e) { u2 = ''; }
+                  send('memory', 'pin diagnostic: clearing an element drawn ' + Math.round(age) + ' ms ago (url=' + u2 + ' ownerTouchAge=' + tAge + 'ms reuse=' + reuseLen2 + ')');
+                }
+              }
+            }
+          }
+        } catch (e) {}
         var freed = false;
         try {
           var cv = null;
@@ -1329,6 +1532,13 @@ enum GameImageCache {
               if (typeof bm._url === 'string' && bm._url) {
                 bm._image.__iosrpgmReloadUrl = bm._url;
                 bm._image.__iosrpgmReloading = false;
+                // Build 103 C — remember the owner, so a
+                // re-fetch can refresh its touch (the tag
+                // lives on the pooled element, the owner is
+                // the bitmap that was cleared).
+                try {
+                  if (typeof WeakRef !== 'undefined') bm._image.__iosrpgmOwnerRef = new WeakRef(bm);
+                } catch (e) {}
               }
             } catch (e) {}
             if (typeof bm._clearImgInstance === 'function') bm._clearImgInstance();
@@ -1336,12 +1546,25 @@ enum GameImageCache {
             freed = true;
           }
         } catch (e) {}
+        // Build 103 D — count the clear against its URL.
+        try {
+          if (freed && typeof bm._url === 'string' && bm._url) noteClearForUrl(bm._url);
+        } catch (e) {}
         return freed;
       }
 
       function destroyBitmap(bm, liveSet, canvasMode) {
         try {
           if (!bm) return false;
+          // Build 103 B — pin: a bitmap drawn within the last
+          // 300 ms (or with a live PinUntil) is never cleared,
+          // on any path (registry eviction, _truncateCache
+          // hook, cache eviction). Checked here, before the
+          // WebGL texture destroy below — a pinned bitmap's
+          // texture must not be destroyed either. Returning
+          // false means "not freed", so the caller does not
+          // count it.
+          try { if (isBitmapPinned(bm, drawNow())) return false; } catch (e) {}
           var bt = null;
           try { bt = bm.__baseTexture || null; } catch (e) { bt = null; }
           if (bt) {
@@ -1640,6 +1863,17 @@ enum GameImageCache {
           try { out.regFreed = regFreedTotal; } catch (e) {}
           try { out.regEvicted = regEvictedTotal; } catch (e) {}
           try { out.truncateFreed = truncateFreedTotal; } catch (e) {}
+          // Build 103 — drawImage guard stats + blt-hook
+          // counter + pinned-set size, so the heap line shows
+          // whether the guard is skipping/re-fetching, whether
+          // the blt hook is installed and ever fires, and how
+          // many elements are currently pinned (<= 16).
+          try { out.guardSkipped = drawImageGuardSkippedTotal; } catch (e) {}
+          try { out.guardReloaded = imageReloadTotal; } catch (e) {}
+          try { out.guardInstalled = drawImageGuardInstalled ? 'yes' : 'no'; } catch (e) {}
+          try { out.bltInstalled = bltTouchHookInstalled ? 'yes' : 'no'; } catch (e) {}
+          try { out.bltCalls = bltTouchHookCalls; } catch (e) {}
+          try { out.pinned = recentDrawnElements.length; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -1889,6 +2123,18 @@ enum GameImageCache {
           var p = rs.px;
           for (var j = 0; j < list.length && p > MAX_PX; j++) {
             var victim = list[j];
+            // Build 103 B — pin: a bitmap drawn within the last
+            // 300 ms (or with a live PinUntil) is skipped, not
+            // freed, and its cache keys are NOT deleted. If
+            // every candidate is pinned the loop ends with
+            // p > MAX_PX; the cap may be exceeded briefly
+            // rather than a displayed frame being freed.
+            var pinnedNow = false;
+            try { pinnedNow = isBitmapPinned(victim.bm, drawNow()); } catch (e) { pinnedNow = false; }
+            if (pinnedNow) {
+              try { pinnedSkippedTotal++; } catch (e) {}
+              continue;
+            }
             if (victim.keys && cache) {
               for (var k = 0; k < victim.keys.length; k++) {
                 try {
@@ -2117,6 +2363,7 @@ enum GameImageCache {
       // Never throws; a failed install leaves the engine
       // exactly as it was.
       var bltTouchHookInstalled = false;
+      var bltTouchHookCalls = 0;
       function tryInstallBltTouchHook() {
         try {
           if (bltTouchHookInstalled) return;
@@ -2131,6 +2378,9 @@ enum GameImageCache {
             if (orig.__iosrpgmBltTouchHook) { anyInstalled = true; continue; }
             var wrapped = (function (origFn) {
               var w = function (source) {
+                // Build 103 E — count wrapped blt calls, so the
+                // heap line can say whether the hook ever fires.
+                try { bltTouchHookCalls++; } catch (e) {}
                 try { touchRegistryBitmap(this); } catch (e) {}
                 try { if (source) touchRegistryBitmap(source); } catch (e) {}
                 return origFn.apply(this, arguments);

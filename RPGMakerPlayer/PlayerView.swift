@@ -1927,6 +1927,12 @@ struct PlayerView: View {
                 }
             }
         }
+        // Build 103: the Appearance picker must stick in the
+        // Player too, not just the Library. A full-screen cover
+        // does not reliably inherit the presenter's
+        // preferredColorScheme, so the modifier goes on this
+        // view's own root as well.
+        .preferredColorScheme(settings.appearance.colorScheme)
         .onChange(of: settings.padSize) { _, newScale in
             // Build 83: the pad-size slider grows every button but
             // not the spacing between them — a layout that was fine

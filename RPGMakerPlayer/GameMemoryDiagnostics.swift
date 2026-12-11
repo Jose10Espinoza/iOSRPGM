@@ -384,6 +384,15 @@ enum GameMemoryDiagnostics {
         let registryCount: Int?
         let registryPx: Int?
         let registrySupported: String?
+        // Build 103: drawImage guard stats + blt-hook counter +
+        // pinned-set size (nil when the sweeper is not installed
+        // yet, or the page predates build 103).
+        let guardSkipped: Int?
+        let guardReloaded: Int?
+        let guardInstalled: String?
+        let bltInstalled: String?
+        let bltCalls: Int?
+        let pinnedCount: Int?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -429,6 +438,10 @@ enum GameMemoryDiagnostics {
             evictCaught: count("evictCaught"), evictCaughtLast: str("evictCaughtLast"),
             registryCount: count("regCount"), registryPx: count("regPx"),
             registrySupported: str("regSupported"),
+            guardSkipped: count("guardSkipped"), guardReloaded: count("guardReloaded"),
+            guardInstalled: str("guardInstalled"),
+            bltInstalled: str("bltInstalled"), bltCalls: count("bltCalls"),
+            pinnedCount: count("pinned"),
             at: date
         )
     }
@@ -474,7 +487,11 @@ enum GameMemoryDiagnostics {
         let hotDelta = abs((reading.hotCount ?? 0) - (last.hotCount ?? 0))
         let hotPxDelta = abs((reading.hotPixels ?? 0) - (last.hotPixels ?? 0))
         let gcIdleChanged = reading.gcMaxIdle != last.gcMaxIdle
-        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || hotDelta >= 5 || hotPxDelta >= 5_000_000 || gcIdleChanged { return true }
+        // Build 103: the guard skipping 10+ more draws is the
+        // same signal — the guard is active, so the line is
+        // worth writing even when the heap barely moved.
+        let guardSkippedDelta = abs((reading.guardSkipped ?? 0) - (last.guardSkipped ?? 0))
+        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || hotDelta >= 5 || hotPxDelta >= 5_000_000 || gcIdleChanged || guardSkippedDelta >= 10 { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -560,6 +577,14 @@ enum GameMemoryDiagnostics {
         if let reg = reading.registryCount { parts.append("reg=\(reg)") }
         if let regPx = reading.registryPx { parts.append("regPx=\(regPx)") }
         if let supported = reading.registrySupported { parts.append("regSupported=\(supported)") }
+        // Build 103: the drawImage guard stats, the blt-hook
+        // counter, and the pinned-set size (<= 16).
+        if let skipped = reading.guardSkipped { parts.append("guardSkipped=\(skipped)") }
+        if let reloaded = reading.guardReloaded { parts.append("guardReloaded=\(reloaded)") }
+        if let installed = reading.guardInstalled { parts.append("guardInstalled=\(installed)") }
+        if let bltInstalled = reading.bltInstalled { parts.append("bltInstalled=\(bltInstalled)") }
+        if let calls = reading.bltCalls { parts.append("bltCalls=\(calls)") }
+        if let pinned = reading.pinnedCount { parts.append("pinned=\(pinned)") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
         if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
         if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }

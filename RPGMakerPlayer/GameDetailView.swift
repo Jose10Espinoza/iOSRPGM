@@ -205,6 +205,11 @@ struct GameDetailView: View {
                 Text("A new profile starts empty — the game will load with no saves until you save in it.")
             }
         }
+        // Build 103: the Appearance picker must stick in this
+        // sheet too, not just the Library. A sheet does not
+        // reliably inherit the presenter's preferredColorScheme,
+        // so the modifier goes on this sheet's own root as well.
+        .preferredColorScheme(settings.appearance.colorScheme)
     }
 
     /// Build 101: the page content, STATIC — no ScrollView. The
@@ -219,17 +224,27 @@ struct GameDetailView: View {
     /// SwiftUI destroys and recreates it on every flip and the
     /// cover re-computes its frame for the new width.
     ///
-    /// Build 102: portrait distributes the vertical slack with
+    /// Build 102: portrait distributed the vertical slack with
     /// Spacers between the three sections instead of leaving
     /// it pooled at the bottom (the page was 482pt in a 600pt
     /// screen, so ~40% of the bottom was empty black). The
-    /// spacers grow to fill the screen in every state (the
+    /// spacers grew to fill the screen in every state (the
     /// shorter "health not checked" page stretches the same
     /// way), so the content always reaches the bottom padding
     /// with no scrolling. Landscape keeps the tight layout but
     /// breathes a little wider (16pt between the columns, 10pt
     /// card padding) and the theme background covers the strip
     /// below the content.
+    ///
+    /// Build 103: the Spacers spread the sections too far
+    /// apart (the gaps grew to ~57pt and the page looked
+    /// stretched, with a big empty band between the Health
+    /// card and Play). Portrait now groups the sections with
+    /// moderate fixed 16pt spacing and puts a single flexible
+    /// Spacer at the BOTTOM only, so the leftover space sits
+    /// below the content instead of stretching the gaps
+    /// between sections. The page still fills the screen with
+    /// no scrolling (the bottom Spacer absorbs the slack).
     private func detailContent(isLandscape: Bool, width: CGFloat) -> some View {
         Group {
             if isLandscape {
@@ -244,12 +259,11 @@ struct GameDetailView: View {
                 }
                 .padding(12)
             } else {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 16) {
                     detailHeader
-                    Spacer(minLength: 10)
                     detailInfo
-                    Spacer(minLength: 10)
                     detailActions
+                    Spacer()
                 }
                 .padding(12)
             }
