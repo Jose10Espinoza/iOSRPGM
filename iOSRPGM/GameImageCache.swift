@@ -683,6 +683,10 @@ enum GameImageCache {
       var RECENT_DRAW_CLEAR_WINDOW_MS = 2000;
       var drawImageGuardSkippedTotal = 0;
       var imageReloadTotal = 0;
+      // Build 107: last guard-skipped sequence frame number
+      // (-1 when none) for the heap line. Frame number only,
+      // never a filename.
+      var guardSkipFrame = -1;
       function maybeReloadClearedImage(image) {
         try {
           var url = null;
@@ -743,7 +747,7 @@ enum GameImageCache {
           // Build 106: a re-fetched sequence frame means
           // presentation reached a cleared frame — stream the
           // next frames ahead of it.
-          try { maybeLookahead(url); } catch (e) {}
+          try { maybeLookahead(url, 'present'); } catch (e) {}
         } catch (e) {}
       }
       var drawImageGuardInstalled = false;
@@ -773,7 +777,19 @@ enum GameImageCache {
                   // signal — stream ahead (throttled inside).
                   try {
                     var rurl = image.__iosrpgmReloadUrl;
-                    if (typeof rurl === 'string' && rurl) maybeLookahead(rurl);
+                    if (typeof rurl === 'string' && rurl) maybeLookahead(rurl, 'present');
+                    else if (typeof image.src === 'string' && image.src) {
+                      // Build 107: a drawn sequence frame is a
+                      // presentation signal even when it was
+                      // never cleared (no reload tag). The
+                      // element src is absolute; normalize to
+                      // the relative img/ path the load hooks
+                      // use so prefixes match.
+                      var srcPath = image.src;
+                      var imgAt = srcPath.indexOf('img/');
+                      if (imgAt > 0) srcPath = srcPath.slice(imgAt);
+                      if (srcPath.indexOf('Special__actionSeq') !== -1) maybeLookahead(srcPath, 'present');
+                    }
                   } catch (e) {}
                 }
               } catch (e) {}
@@ -781,6 +797,16 @@ enum GameImageCache {
                 if (typeof image.naturalWidth === 'number') {
                   if (image.naturalWidth === 0) {
                     try { drawImageGuardSkippedTotal++; } catch (e) {}
+                    try {
+                      var skipUrl = image.__iosrpgmReloadUrl;
+                      if (typeof skipUrl !== 'string' || !skipUrl) skipUrl = image.src;
+                      if (typeof skipUrl === 'string' && skipUrl) {
+                        var imgAt2 = skipUrl.indexOf('img/');
+                        if (imgAt2 > 0) skipUrl = skipUrl.slice(imgAt2);
+                        var skipParsed = parseSequenceUrl(skipUrl);
+                        if (skipParsed) guardSkipFrame = skipParsed.num;
+                      }
+                    } catch (e) {}
                     try { maybeReloadClearedImage(image); } catch (e) {}
                     return;
                   }
@@ -1116,6 +1142,10 @@ enum GameImageCache {
           bitmapRegistry = alive;
         } catch (e) {}
       }
+      // Build 107: last computed registry px, so a hook load
+      // can tell the registry is over cap without a full scan
+      // on every load (updated by every registryStats read).
+      var lastKnownRegPx = 0;
       // Returns { count, px }: count = WeakRefs still alive,
       // px = total nominal px of those still "holding data".
       // Reads only, never mutates.
@@ -1136,6 +1166,7 @@ enum GameImageCache {
             }
           }
         } catch (e) {}
+        try { lastKnownRegPx = px; } catch (e) {}
         return { count: count, px: px };
       }
 
@@ -1199,7 +1230,7 @@ enum GameImageCache {
       // add, 10M-px budget, and holds only reserved /
       // not-ready bitmaps — rpg_core.js v1.6.1,
       // _truncateCache / _mustBeHeld) cannot evict them
-      // either. Bounded: at most 100 hot URLs and 50M total
+      // either. Bounded: at most 100 hot URLs and 25M total
       // nominal px at pin time (about 34 full-screen
       // frames); a candidate that would exceed either bound
       // is NOT pinned and stays evictable. The load counters
@@ -1215,7 +1246,18 @@ enum GameImageCache {
       // primary bound). Never throws.
       var HOT_THRESHOLD = 3;
       var HOT_MAX_URLS = 100;
-      var HOT_MAX_PX = 50000000;
+      // Build 107: the build-106 device log showed
+      // hot=100, hotPx=49.4M — half the 100M budget locked
+      // eviction-exempt by arbitrary full-screen sequence
+      // frames (preload + lookahead + presentation loads
+      // each count toward admission). Hot is a menu/UI
+      // pop-in fix; it must never hold action-sequence or
+      // large frames. noteHotLoad excludes the
+      // Special__actionSeq folder and px >= LARGE_PX, the
+      // persisted list is purged of sequence keys on read,
+      // and HOT_MAX_PX drops 50M -> 25M (the menu/UI
+      // working set is small).
+      var HOT_MAX_PX = 25000000;
       var HOT_RESERVATION_ID = '__iosrpgmHot';
       var HOT_LS_KEY = '__iosrpgmHotImages';
       var hotCounts = {};
@@ -1237,6 +1279,18 @@ enum GameImageCache {
 
       function hotStatsText() {
         try { return 'hot=' + hotCount + ' hotPx=' + hotPx; } catch (e) { return 'hot=?'; }
+      }
+      // Build 107: hot keys that are action-sequence frames.
+      // Must read 0 after the exclusion + persisted purge;
+      // the heap line carries it as proof.
+      function hotSeqCount() {
+        try {
+          var n = 0;
+          for (var k in hotSet) {
+            if (k.indexOf('Special__actionSeq') !== -1) n++;
+          }
+          return n;
+        } catch (e) { return -1; }
       }
 
       // Reserve a hot bitmap's cache entry with the
@@ -1266,7 +1320,12 @@ enum GameImageCache {
       function saveHotSet() {
         try {
           if (typeof localStorage === 'undefined') return;
-          var urls = Object.keys(hotSet);
+          // Build 107: never persist sequence keys (admission
+          // excludes them; belt-and-braces so a stale
+          // in-memory entry cannot re-seed the clog).
+          var urls = Object.keys(hotSet).filter(function (u) {
+            return u.indexOf('Special__actionSeq') === -1;
+          });
           if (urls.length > HOT_MAX_URLS) urls = urls.slice(0, HOT_MAX_URLS);
           localStorage.setItem(HOT_LS_KEY, JSON.stringify(urls));
         } catch (e) {}
@@ -1279,7 +1338,17 @@ enum GameImageCache {
           if (!raw) return null;
           var arr = JSON.parse(raw);
           if (!Array.isArray(arr)) return null;
-          return arr.filter(function (u) { return typeof u === 'string' && u.length > 0; }).slice(0, HOT_MAX_URLS);
+          var clean = arr.filter(function (u) { return typeof u === 'string' && u.length > 0; });
+          // Build 107: purge persisted action-sequence keys
+          // (previous builds persisted them; warm-up must not
+          // reload sequence frames at boot) and rewrite the
+          // stored list without them.
+          var purged = clean.filter(function (u) { return u.indexOf('Special__actionSeq') === -1; });
+          var capped = purged.slice(0, HOT_MAX_URLS);
+          if (purged.length !== clean.length) {
+            try { localStorage.setItem(HOT_LS_KEY, JSON.stringify(capped)); } catch (e) {}
+          }
+          return capped;
         } catch (e) { return null; }
       }
 
@@ -1314,7 +1383,7 @@ enum GameImageCache {
       // reserve/load hooks after the original call returns,
       // with the bitmap it returned (for the pin-time px).
       // A URL becomes hot at 3 loads; the pin is bounded
-      // (100 URLs / 50M px — a candidate over either bound
+      // (100 URLs / 25M px — a candidate over either bound
       // stays evictable). An already-hot URL re-reserves its
       // entry on every load (the game may have cleared the
       // cache and re-loaded it, dropping the hot
@@ -1322,14 +1391,31 @@ enum GameImageCache {
       function noteHotLoad(im, folder, filename, hue, bm) {
         try {
           if (!filename) return;
+          // Build 107: never admit (and do not count toward
+          // admission) action-sequence frames or large
+          // bitmaps. The folder rule covers undecoded
+          // sequence frames (px unknown); for non-sequence
+          // unknown-px bitmaps behaviour is unchanged, but a
+          // later load revealing px >= LARGE_PX evicts any
+          // earlier admission so the invariant holds.
+          var px = 0;
+          try { px = (bm && typeof bm.width === 'number' && typeof bm.height === 'number') ? bm.width * bm.height : 0; } catch (e) { px = 0; }
           var key = hotCacheKey(folder, filename, hue);
+          if (String(folder || '').indexOf('Special__actionSeq') !== -1 || px >= LARGE_PX) {
+            if (hotSet[key] !== undefined) {
+              hotPx -= hotSet[key];
+              if (hotPx < 0) hotPx = 0;
+              delete hotSet[key];
+              if (hotCount > 0) hotCount--;
+              saveHotSet();
+            }
+            return;
+          }
           var c = (hotCounts[key] || 0) + 1;
           hotCounts[key] = c;
           if (hotSet[key]) { reserveHot(im, key, bm); return; }
           if (c < HOT_THRESHOLD) return;
           if (hotCount >= HOT_MAX_URLS) return;
-          var px = 0;
-          try { px = (bm && typeof bm.width === 'number' && typeof bm.height === 'number') ? bm.width * bm.height : 0; } catch (e) { px = 0; }
           if (hotPx + px > HOT_MAX_PX) return;
           hotSet[key] = px;
           hotPx += px;
@@ -1796,16 +1882,42 @@ enum GameImageCache {
       // cache scan, so it runs at most once per 25 hook calls
       // — a burst of 270/s still checks ~11x/s, while
       // steady-state loads under the cap never trigger it.
-      var HOOK_CHECK_EVERY = 25;
+      // Build 107: the build-106 log sampled regPx at 230M
+      // mid-burst (2.3x cap) — checks/freeing lagged inflow
+      // (and the hot clog shrank the victim pool; fixed
+      // above). HOOK_CHECK_EVERY drops 25 -> 5, and a large
+      // hook load while the last known regPx is over cap
+      // checks immediately (at most one immediate sync
+      // eviction per 50 ms), evicting the registry back to
+      // cap instead of waiting for the 1.5x threshold. A
+      // sequence-folder load counts as large even before
+      // decode reveals its px (width is 0 until decoded, so
+      // a px-only test would never fire during the burst).
+      // Caps unchanged.
+      var HOOK_CHECK_EVERY = 5;
       var hookLoads = 0;
-      function maybeEvictSync(im) {
+      var lastImmediateSyncAt = 0;
+      function maybeEvictSync(im, bm, folder) {
         try {
           // Build 66: never let a warm-up load trigger a sync
           // eviction — the warm-up checks the cap itself, and
           // its loads are opportunistic, not load pressure.
           if (warmingUp) return;
           hookLoads++;
-          if (hookLoads < HOOK_CHECK_EVERY) return;
+          var immediate = false;
+          try {
+            var loadPx = (bm && typeof bm.width === 'number' && typeof bm.height === 'number')
+              ? bm.width * bm.height : 0;
+            var largeLoad = loadPx >= LARGE_PX ||
+              String(folder || '').indexOf('Special__actionSeq') !== -1;
+            var nowMs = Date.now();
+            if (largeLoad && lastKnownRegPx > MAX_PX &&
+                nowMs - lastImmediateSyncAt >= 50) {
+              immediate = true;
+              lastImmediateSyncAt = nowMs;
+            }
+          } catch (e) { immediate = false; }
+          if (!immediate && hookLoads < HOOK_CHECK_EVERY) return;
           hookLoads = 0;
           // Build 96: the sync trigger is the REGISTRY, not
           // the cache — the cache's nominal-px total collapses
@@ -1819,7 +1931,10 @@ enum GameImageCache {
           // the cache ITEM count, which the registry path
           // does not); either trigger runs its own path.
           var rs = registryStats();
-          var regOver = !!(rs && rs.px > MAX_PX * 1.5);
+          // Build 107: an immediate large-load check evicts
+          // at cap, not 1.5x cap, so sampled peak regPx
+          // stays near the cap during a burst.
+          var regOver = !!(rs && rs.px > (immediate ? MAX_PX : MAX_PX * 1.5));
           var nums = cacheNumbers();
           var cacheOver = !!(nums && (nums.items > MAX_ITEMS * 1.5 || nums.pixels > MAX_PX * 1.5));
           if (!regOver && !cacheOver) return;
@@ -2013,6 +2128,14 @@ enum GameImageCache {
           // from this build; see GameMemoryDiagnostics).
           try { out.pinnedSkipped = pinnedSkippedTotal; } catch (e) {}
           try { out.clearLoopTrips = clearLoopTripsTotal; } catch (e) {}
+          // Build 107: hot-clog proof (hotSeq must read 0),
+          // lookahead gating/accounting counters, and the
+          // last guard-skipped frame number.
+          try { out.hotSeq = hotSeqCount(); } catch (e) {}
+          try { out.laTriggers = laTriggersTotal; } catch (e) {}
+          try { out.laLoaded = laLoadedTotal; } catch (e) {}
+          try { out.laSplitFail = laSplitFailTotal; } catch (e) {}
+          try { out.guardSkipFrame = guardSkipFrame; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -2099,6 +2222,65 @@ enum GameImageCache {
       var lookaheadLoading = false;
       var lookaheadReservations = (typeof Map !== 'undefined') ? new Map() : null;
       var lastKnownScanAt = 0;
+      // Build 107: presentation gating + honest accounting.
+      // The build-106 log showed ~29 frame-1 lookahead
+      // triggers during the preload burst (loadBitmap-hook
+      // trigger), churning the protection budget and feeding
+      // hot admission instead of streaming presentation.
+      // loadBitmap-triggered lookahead now requires the
+      // prefix to have been presented (blt / guard draw /
+      // guard re-fetch) within 10 s, or a low sequence-load
+      // rate (<= 40/s in the last 1 s — presentation pace,
+      // not a burst). Guard/blt/re-fetch triggers are
+      // presentation and always allowed. A global cap of 12
+      // lookahead executions/s (presentation advance at
+      // 10 fps needs 10/s; the per-prefix advance throttle
+      // already limits per sequence) stops multi-sequence
+      // floods. Counters feed the heap line: laTriggers
+      // (executions with targets), laLoaded (actual load
+      // initiations), laSplitFail (splitFrameUrl round-trip
+      // failures — instrumented, not loosened blindly).
+      var presentedPrefixAt = {};
+      var seqLoadTimes = [];
+      var lastSeqLoadAt = 0;
+      var seqLoadLastInterval = Infinity;
+      var laExecTimes = [];
+      var laTriggersTotal = 0;
+      var laLoadedTotal = 0;
+      var laSplitFailTotal = 0;
+      function noteSeqLoad() {
+        try {
+          var now = Date.now();
+          seqLoadLastInterval = lastSeqLoadAt ? (now - lastSeqLoadAt) : Infinity;
+          lastSeqLoadAt = now;
+          seqLoadTimes.push(now);
+          while (seqLoadTimes.length && now - seqLoadTimes[0] > 1000) seqLoadTimes.shift();
+        } catch (e) {}
+      }
+      // Sustained presentation pace, not burst onset: at
+      // least two game sequence loads in the last second,
+      // the latest at least 25 ms after the previous
+      // (<= 40/s instantaneous), and <= 40 in the last 1 s.
+      // A burst's first load after idle has no demonstrated
+      // pace and its following loads arrive ~4 ms apart, so
+      // load-triggered lookahead/protection stay off for the
+      // whole burst; guard/blt presentation triggers (always
+      // allowed) cover a genuine first presentation frame.
+      function loadPaceAllows(prefix, now) {
+        try {
+          var presentedAt = presentedPrefixAt[prefix];
+          if (typeof presentedAt === 'number' && now - presentedAt <= 10000) return true;
+          return seqLoadRate() <= 40 && seqLoadTimes.length >= 2 &&
+            seqLoadLastInterval >= 25;
+        } catch (e) { return false; }
+      }
+      function seqLoadRate() {
+        try {
+          var now = Date.now();
+          while (seqLoadTimes.length && now - seqLoadTimes[0] > 1000) seqLoadTimes.shift();
+          return seqLoadTimes.length;
+        } catch (e) { return 0; }
+      }
       function parseSequenceUrl(url) {
         try {
           if (typeof url !== 'string' || !url) return null;
@@ -2246,14 +2428,17 @@ enum GameImageCache {
           try { setTimeout(finish, 5000); } catch (e) {}
         } catch (e) {}
       }
+      // Returns true only when a reload was actually
+      // initiated (src set); false for null _image / non-empty
+      // src no-ops (build 107 honest accounting).
       function reloadClearedHeldBitmap(bm, url) {
         try {
           var image = null;
           try { image = bm._image || null; } catch (e) { image = null; }
-          if (!image) return;
+          if (!image) return false;
           var src = null;
           try { src = image.getAttribute('src'); } catch (e) { src = null; }
-          if (src !== '' && src !== null) return;
+          if (src !== '' && src !== null) return false;
           try {
             image.__iosrpgmReloadUrl = url;
             image.__iosrpgmReloading = true;
@@ -2263,8 +2448,16 @@ enum GameImageCache {
           try { imageReloadTotal++; } catch (e) {}
           var px = bitmapPx(bm);
           protectElement(image, LOOKAHEAD_PROTECT_MS, px > 0 ? px : FRAME_PX_ESTIMATE);
-        } catch (e) {}
+          return true;
+        } catch (e) { return false; }
       }
+      // Build 107 honest accounting: returns 'loaded'
+      // (loadBitmap invoked), 'held-reloaded' (cleared held
+      // bitmap reload initiated), 'held' (already holding,
+      // protection only), or 'failed' (split failure / no
+      // bitmap / reload no-op). Previously any held bitmap
+      // counted as "acted" even when no load happened, so
+      // "loading 16 ahead" could overstate actual loads.
       function lookaheadTarget(im, targetUrl, prefix, num) {
         try {
           var key = targetUrl + ':0';
@@ -2282,15 +2475,20 @@ enum GameImageCache {
             if (ref && typeof ref.deref === 'function') heldBm = ref.deref();
           } catch (e) { heldBm = null; }
           var loadedBm = null;
+          var code = 'failed';
           if (cacheBm && bitmapHoldingData(cacheBm) && bitmapPx(cacheBm) > 0) {
             loadedBm = cacheBm;
+            code = 'held';
           } else if (im && typeof im.loadBitmap === 'function') {
             var split = splitFrameUrl(targetUrl);
-            if (split) {
+            if (!split) {
+              try { laSplitFailTotal++; } catch (e) {}
+            } else {
               var bm = null;
               try { bm = im.loadBitmap(split.folder, split.filename, 0, true); } catch (e) { bm = null; }
               if (bm) {
                 loadedBm = bm;
+                code = 'loaded';
                 noteKnownFrameUrl(targetUrl, bm);
                 trackLookaheadInFlight(bm);
               }
@@ -2301,19 +2499,33 @@ enum GameImageCache {
             reserveLookaheadEntry(im, key, loadedBm, targetUrl, prefix, num);
           }
           if (heldBm && heldBm !== loadedBm) {
-            if (bitmapHoldingData(heldBm)) protectBitmapElement(heldBm, LOOKAHEAD_PROTECT_MS);
-            else reloadClearedHeldBitmap(heldBm, targetUrl);
+            if (bitmapHoldingData(heldBm)) {
+              protectBitmapElement(heldBm, LOOKAHEAD_PROTECT_MS);
+              if (code === 'failed') code = 'held';
+            } else if (reloadClearedHeldBitmap(heldBm, targetUrl)) {
+              if (code === 'failed' || code === 'held') code = 'held-reloaded';
+            }
           }
-          return !!(loadedBm || heldBm);
-        } catch (e) { return false; }
+          return code;
+        } catch (e) { return 'failed'; }
       }
-      function maybeLookahead(url) {
+      function maybeLookahead(url, source) {
         try {
           if (lookaheadLoading) return;
           var parsed = parseSequenceUrl(url);
           if (!parsed) return;
           var prefix = parsed.prefix, num = parsed.num;
           var now = Date.now();
+          // Build 107 presentation gating (see state comment
+          // above). Presentation triggers mark the prefix;
+          // loadBitmap triggers need a presented prefix or a
+          // non-burst sequence-load rate. A gated-out trigger
+          // does not consume the per-prefix advance throttle.
+          if (source === 'present') {
+            try { presentedPrefixAt[prefix] = now; } catch (e) {}
+          } else if (source === 'load') {
+            if (!loadPaceAllows(prefix, now)) return;
+          }
           var last = lookaheadLastByPrefix[prefix];
           if (last && typeof last.num === 'number') {
             var advanced = num > last.num;
@@ -2337,20 +2549,34 @@ enum GameImageCache {
               if (knownFrameUrls && knownFrameUrls.has(tUrl2)) targets.push({ url: tUrl2, num: num + k2 });
             }
           }
+          if (!targets.length) return;
+          // Build 107 global execution cap: at most 12
+          // lookahead executions per second across all
+          // prefixes. A capped trigger does not consume the
+          // per-prefix advance throttle, so the next frame
+          // advance can retry.
+          try {
+            while (laExecTimes.length && now - laExecTimes[0] > 1000) laExecTimes.shift();
+            if (laExecTimes.length >= 12) return;
+            laExecTimes.push(now);
+          } catch (e) {}
           lookaheadLastByPrefix[prefix] = { num: num, at: now };
           releaseLookaheadBehind(prefix, num);
-          if (!targets.length) return;
+          try { laTriggersTotal++; } catch (e) {}
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
-          var acted = 0;
+          var loaded = 0, held = 0;
           lookaheadLoading = true;
           try {
             for (var i = 0; i < targets.length; i++) {
-              if (lookaheadTarget(im, targets[i].url, prefix, targets[i].num)) acted++;
+              var code = lookaheadTarget(im, targets[i].url, prefix, targets[i].num);
+              if (code === 'loaded' || code === 'held-reloaded') loaded++;
+              else if (code === 'held') held++;
             }
           } finally { lookaheadLoading = false; }
-          if (acted > 0 && !lookaheadLoggedPrefixes[prefix]) {
+          try { laLoadedTotal += loaded; } catch (e) {}
+          if ((loaded + held) > 0 && !lookaheadLoggedPrefixes[prefix]) {
             lookaheadLoggedPrefixes[prefix] = true;
-            send('memory', 'lookahead: frame ' + num + ', loading ' + acted + ' ahead');
+            send('memory', 'lookahead: frame ' + num + ', loaded ' + loaded + ' ahead (held ' + held + ')');
           }
         } catch (e) {}
       }
@@ -2911,7 +3137,7 @@ enum GameImageCache {
                     source.__iosrpgmPresentedAt = drawNow();
                     if (typeof source._url === 'string' && source._url) {
                       noteKnownFrameUrl(source._url, source);
-                      maybeLookahead(source._url);
+                      maybeLookahead(source._url, 'present');
                     }
                   }
                 } catch (e) {}
@@ -3060,7 +3286,7 @@ enum GameImageCache {
             try { if (rr && typeof rr._url === 'string') noteKnownFrameUrl(rr._url, rr); } catch (e) {}
             // Build 66: count the load toward the hot set.
             try { noteHotLoad(im, folder, filename, hue, rr); } catch (e) {}
-            try { maybeEvictSync(im); } catch (e) {}
+            try { maybeEvictSync(im, rr, folder); } catch (e) {}
             return rr;
           };
           im.loadBitmap = function (folder, filename, hue, smooth) {
@@ -3084,16 +3310,32 @@ enum GameImageCache {
             try {
               if (rl && filename) {
                 var loadUrl = String(folder || '') + encodeURIComponent(String(filename)) + '.png';
+                var parsedLoad = parseSequenceUrl(loadUrl);
+                // Build 107: record game sequence-load pace
+                // before protection/lookahead decisions.
+                // Lookahead's own loads are excluded so
+                // presentation pace measures game loads only.
+                if (!lookaheadLoading && parsedLoad &&
+                    String(folder || '').indexOf('Special__actionSeq') !== -1) {
+                  noteSeqLoad();
+                }
                 var wasKnown = !!(knownFrameUrls && knownFrameUrls.has(loadUrl));
                 if (typeof rl._url === 'string') noteKnownFrameUrl(rl._url, rl);
-                if (wasKnown && parseSequenceUrl(loadUrl)) protectBitmapElement(rl, 1500);
+                // Build 107: just-loaded protection only at
+                // presentation pace / presented prefix. During
+                // a known-URL preload burst it otherwise churns
+                // the protection budget and lets eviction free
+                // the retained head.
+                if (wasKnown && parsedLoad && loadPaceAllows(parsedLoad.prefix, Date.now())) {
+                  protectBitmapElement(rl, 1500);
+                }
               } else if (rl && typeof rl._url === 'string') {
                 noteKnownFrameUrl(rl._url, rl);
               }
             } catch (e) {}
             // Build 66: count the load toward the hot set.
             try { noteHotLoad(im, folder, filename, hue, rl); } catch (e) {}
-            try { maybeEvictSync(im); } catch (e) {}
+            try { maybeEvictSync(im, rl, folder); } catch (e) {}
             // Build 106: loadBitmap of a sequence frame is the
             // presentation signal (Drill's updateParentBitmap
             // loads the current frame every frame change) —
@@ -3103,7 +3345,7 @@ enum GameImageCache {
             // future frames are not yet known to exist.
             try {
               if (!lookaheadLoading && filename) {
-                maybeLookahead(String(folder || '') + encodeURIComponent(String(filename)) + '.png');
+                maybeLookahead(String(folder || '') + encodeURIComponent(String(filename)) + '.png', 'load');
               }
             } catch (e) {}
             return rl;

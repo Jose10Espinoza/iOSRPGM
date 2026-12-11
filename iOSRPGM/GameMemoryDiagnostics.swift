@@ -321,6 +321,13 @@ enum GameMemoryDiagnostics {
               if (typeof ps.pinned === 'number') out.pinned = ps.pinned;
               if (typeof ps.pinnedSkipped === 'number') out.pinnedSkipped = ps.pinnedSkipped;
               if (typeof ps.clearLoopTrips === 'number') out.clearLoopTrips = ps.clearLoopTrips;
+              // Build 107: hot-clog proof, lookahead
+              // gating/accounting, last guard-skipped frame.
+              if (typeof ps.hotSeq === 'number') out.hotSeq = ps.hotSeq;
+              if (typeof ps.laTriggers === 'number') out.laTriggers = ps.laTriggers;
+              if (typeof ps.laLoaded === 'number') out.laLoaded = ps.laLoaded;
+              if (typeof ps.laSplitFail === 'number') out.laSplitFail = ps.laSplitFail;
+              if (typeof ps.guardSkipFrame === 'number') out.guardSkipFrame = ps.guardSkipFrame;
             }
           }
         } catch (e) {}
@@ -411,6 +418,14 @@ enum GameMemoryDiagnostics {
         // installed yet, or the page predates build 106).
         let pinnedSkipped: Int?
         let clearLoopTrips: Int?
+        // Build 107: hot action-sequence keys (must read 0),
+        // lookahead executions / actual loads / split
+        // failures, last guard-skipped frame number (-1 none).
+        let hotSeq: Int?
+        let laTriggers: Int?
+        let laLoaded: Int?
+        let laSplitFail: Int?
+        let guardSkipFrame: Int?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -462,6 +477,10 @@ enum GameMemoryDiagnostics {
             pinnedCount: count("pinned"),
             pinnedSkipped: count("pinnedSkipped"),
             clearLoopTrips: count("clearLoopTrips"),
+            hotSeq: count("hotSeq"),
+            laTriggers: count("laTriggers"), laLoaded: count("laLoaded"),
+            laSplitFail: count("laSplitFail"),
+            guardSkipFrame: count("guardSkipFrame"),
             at: date
         )
     }
@@ -609,6 +628,11 @@ enum GameMemoryDiagnostics {
         // the build-103 guard fields.
         if let pinnedSkipped = reading.pinnedSkipped { parts.append("pinnedSkipped=\(pinnedSkipped)") }
         if let clearLoopTrips = reading.clearLoopTrips { parts.append("clearLoopTrips=\(clearLoopTrips)") }
+        if let hotSeq = reading.hotSeq { parts.append("hotSeq=\(hotSeq)") }
+        if let laTriggers = reading.laTriggers { parts.append("laTriggers=\(laTriggers)") }
+        if let laLoaded = reading.laLoaded { parts.append("laLoaded=\(laLoaded)") }
+        if let laSplitFail = reading.laSplitFail { parts.append("laSplitFail=\(laSplitFail)") }
+        if let guardSkipFrame = reading.guardSkipFrame { parts.append("guardSkipFrame=\(guardSkipFrame)") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
         if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
         if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }
