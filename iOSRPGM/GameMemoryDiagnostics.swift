@@ -308,6 +308,19 @@ enum GameMemoryDiagnostics {
               if (typeof ps.regCount === 'number') out.regCount = ps.regCount;
               if (typeof ps.regPx === 'number') out.regPx = ps.regPx;
               if (typeof ps.regSupported === 'string') out.regSupported = ps.regSupported;
+              // Build 106: forward the build-103 guard/pin/blt
+              // counters (produced by __iosrpgmPixiStores since
+              // build 103 but never copied here, so they never
+              // reached any log) plus the pinned-skip and
+              // clear-loop totals.
+              if (typeof ps.guardSkipped === 'number') out.guardSkipped = ps.guardSkipped;
+              if (typeof ps.guardReloaded === 'number') out.guardReloaded = ps.guardReloaded;
+              if (typeof ps.guardInstalled === 'string') out.guardInstalled = ps.guardInstalled;
+              if (typeof ps.bltInstalled === 'string') out.bltInstalled = ps.bltInstalled;
+              if (typeof ps.bltCalls === 'number') out.bltCalls = ps.bltCalls;
+              if (typeof ps.pinned === 'number') out.pinned = ps.pinned;
+              if (typeof ps.pinnedSkipped === 'number') out.pinnedSkipped = ps.pinnedSkipped;
+              if (typeof ps.clearLoopTrips === 'number') out.clearLoopTrips = ps.clearLoopTrips;
             }
           }
         } catch (e) {}
@@ -393,6 +406,11 @@ enum GameMemoryDiagnostics {
         let bltInstalled: String?
         let bltCalls: Int?
         let pinnedCount: Int?
+        // Build 106: eviction victims skipped as pinned, and
+        // clear-loop cap trips (nil when the sweeper is not
+        // installed yet, or the page predates build 106).
+        let pinnedSkipped: Int?
+        let clearLoopTrips: Int?
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -442,6 +460,8 @@ enum GameMemoryDiagnostics {
             guardInstalled: str("guardInstalled"),
             bltInstalled: str("bltInstalled"), bltCalls: count("bltCalls"),
             pinnedCount: count("pinned"),
+            pinnedSkipped: count("pinnedSkipped"),
+            clearLoopTrips: count("clearLoopTrips"),
             at: date
         )
     }
@@ -585,6 +605,10 @@ enum GameMemoryDiagnostics {
         if let bltInstalled = reading.bltInstalled { parts.append("bltInstalled=\(bltInstalled)") }
         if let calls = reading.bltCalls { parts.append("bltCalls=\(calls)") }
         if let pinned = reading.pinnedCount { parts.append("pinned=\(pinned)") }
+        // Build 106: pinned-skip and clear-loop totals, next to
+        // the build-103 guard fields.
+        if let pinnedSkipped = reading.pinnedSkipped { parts.append("pinnedSkipped=\(pinnedSkipped)") }
+        if let clearLoopTrips = reading.clearLoopTrips { parts.append("clearLoopTrips=\(clearLoopTrips)") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
         if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
         if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }

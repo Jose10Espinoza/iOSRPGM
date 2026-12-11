@@ -407,6 +407,29 @@ import Foundation
 /// idle handling, the live-sprite guard, the hot set, server
 /// headers, game files, plugin order, choice watcher, and
 /// build 62 layer repair are all unchanged.
+///
+/// Build 106: streaming residency for the animation black
+/// screen (build-104 log: 1,709 sequence frames served
+/// sequentially, registry saturated at 100M px, one frame
+/// guard-re-fetched 412 times). Oldest-touch eviction retained
+/// the preload tail while presentation needs the head, and
+/// the 16-entry queue pin was defeated by churn. Now: (1) a
+/// budgeted protection registry (40M px) honoured regardless
+/// of queue membership; (2) tiered victim order in both
+/// eviction paths — presented large oldest-first,
+/// never-presented large newest-first (head retention /
+/// admission control), small LRU; the _truncateCache hook
+/// defers large never-presented frames to the registry path
+/// instead of clearing the head on engine truncate; (3)
+/// bounded lookahead (K=16) loading the next sequence frames
+/// ahead of presentation via the wrapped loadBitmap, only
+/// for URLs proven to exist, protected 3000 ms and reserved
+/// against the engine's 10M px truncate. Caps (300/100M),
+/// sweep, sync trigger, live/hot exemptions and the build-71
+/// reserve deferral are unchanged; total retained px stays
+/// within MAX_PX + the 40M protection budget. The heap merge
+/// also forwards the guard/pin/blt counters that build 103
+/// produced but never reached a log.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -494,10 +517,90 @@ enum GameImageCache {
           while (recentDrawnElements.length > PIN_MAX) recentDrawnElements.shift();
         } catch (e) {}
       }
+      // Build 106 — churn-proof protection with a px budget.
+      // The build-103 queue pin only protects an element while
+      // it stays in the 16-entry recent-drawn queue, so drawing
+      // 16 other elements defeats the 1.5 s re-fetch pin (the
+      // build-104 log: one frame re-fetched 412 times). The
+      // protection registry is element -> {until, px} in a Map
+      // (strong refs, pruned on consult and in the sweep);
+      // isElementPinned honours an unexpired entry regardless
+      // of queue membership. Total protected px is capped at
+      // PROTECTION_BUDGET_PX (40M, ~27 full-screen frames):
+      // when adding would exceed it, the entries with the
+      // earliest expiry are expired first, so the bound holds
+      // and the newest protections (the presentation frontier)
+      // survive. A single entry larger than the budget is
+      // refused, so total retained px stays within MAX_PX +
+      // budget. Expiry uses drawNow(), the pin clock.
+      var PROTECTION_BUDGET_PX = 40000000;
+      var FRAME_PX_ESTIMATE = 1440 * 1008;
+      var protectionMap = (typeof Map !== 'undefined') ? new Map() : null;
+      var protectionTotalPx = 0;
+      function pruneProtection(now) {
+        try {
+          if (!protectionMap) return;
+          var t = (typeof now === 'number') ? now : drawNow();
+          protectionMap.forEach(function (rec, el) {
+            if (!rec || rec.until <= t) {
+              protectionTotalPx -= (rec && typeof rec.px === 'number') ? rec.px : 0;
+              protectionMap.delete(el);
+            }
+          });
+          if (protectionTotalPx < 0) protectionTotalPx = 0;
+        } catch (e) {}
+      }
+      function protectElement(el, ms, px) {
+        try {
+          if (!protectionMap || !el || typeof el !== 'object') return;
+          var p = (typeof px === 'number' && px > 0) ? px : FRAME_PX_ESTIMATE;
+          if (p > PROTECTION_BUDGET_PX) return;
+          var now = drawNow();
+          pruneProtection(now);
+          var old = protectionMap.get(el);
+          if (old) protectionTotalPx -= old.px;
+          protectionMap.set(el, { until: now + ms, px: p });
+          protectionTotalPx += p;
+          // Enforce the budget: expire earliest-expiry first.
+          // The just-added entry has the latest expiry in
+          // practice (ms is 1500/3000), so it survives; the
+          // loop is bounded by the map size.
+          while (protectionTotalPx > PROTECTION_BUDGET_PX && protectionMap.size > 0) {
+            var victimEl = null, victimUntil = Infinity, victimPx = 0;
+            protectionMap.forEach(function (rec, key) {
+              if (rec && rec.until < victimUntil) {
+                victimUntil = rec.until; victimEl = key; victimPx = rec.px;
+              }
+            });
+            if (!victimEl) break;
+            protectionMap.delete(victimEl);
+            protectionTotalPx -= victimPx;
+          }
+          if (protectionTotalPx < 0) protectionTotalPx = 0;
+        } catch (e) {}
+      }
+      function isElementProtected(el, now) {
+        try {
+          if (!protectionMap || !el || typeof el !== 'object') return false;
+          var rec = protectionMap.get(el);
+          if (!rec) return false;
+          var t = (typeof now === 'number') ? now : drawNow();
+          if (rec.until > t) return true;
+          protectionMap.delete(el);
+          protectionTotalPx -= rec.px;
+          if (protectionTotalPx < 0) protectionTotalPx = 0;
+          return false;
+        } catch (e) { return false; }
+      }
       function isElementPinned(el, now) {
         try {
           if (!el || typeof el !== 'object') return false;
           var t = (typeof now === 'number') ? now : drawNow();
+          // Build 106: an unexpired protection entry pins the
+          // element regardless of the 16-entry queue (churn
+          // cannot defeat it); the queue rule below still
+          // covers just-drawn frames.
+          if (isElementProtected(el, t)) return true;
           var inQueue = false;
           for (var i = 0; i < recentDrawnElements.length; i++) {
             if (recentDrawnElements[i] === el) { inQueue = true; break; }
@@ -604,22 +707,43 @@ enum GameImageCache {
           // victim. The pin is stamped on the element with a
           // fresh drawnAt + queue entry, so it counts in the
           // 16-entry bound.
+          // Build 106: also protect the element for 1500 ms in
+          // the budgeted protection registry, which churn
+          // cannot defeat. Px from the owner bitmap when known,
+          // else the element's natural size, else the
+          // conservative full-frame estimate.
+          var owner = null;
+          try {
+            var ownerRef = null;
+            try { ownerRef = image.__iosrpgmOwnerRef || null; } catch (e) { ownerRef = null; }
+            if (ownerRef && typeof ownerRef.deref === 'function') {
+              try { owner = ownerRef.deref(); } catch (e) { owner = null; }
+            }
+          } catch (e) {}
           try {
             var t = drawNow();
             image.__iosrpgmDrawnAt = t;
             image.__iosrpgmPinUntil = t + 1500;
             noteDrawnElement(image);
+            var px = 0;
+            try {
+              if (owner && typeof owner.width === 'number' && typeof owner.height === 'number') px = owner.width * owner.height;
+            } catch (e) { px = 0; }
+            if (!(px > 0)) {
+              try {
+                if (typeof image.naturalWidth === 'number' && typeof image.naturalHeight === 'number') px = image.naturalWidth * image.naturalHeight;
+              } catch (e) { px = 0; }
+            }
+            protectElement(image, 1500, px > 0 ? px : FRAME_PX_ESTIMATE);
           } catch (e) {}
           try {
-            var ownerRef = null;
-            try { ownerRef = image.__iosrpgmOwnerRef || null; } catch (e) { ownerRef = null; }
-            if (ownerRef && typeof ownerRef.deref === 'function') {
-              var owner = null;
-              try { owner = ownerRef.deref(); } catch (e) { owner = null; }
-              if (owner) { try { touchRegistryBitmap(owner); } catch (e) {} }
-            }
+            if (owner) { try { touchRegistryBitmap(owner); } catch (e) {} }
           } catch (e) {}
           send('memory', 'drawImage guard: re-fetching cleared image ' + url);
+          // Build 106: a re-fetched sequence frame means
+          // presentation reached a cleared frame — stream the
+          // next frames ahead of it.
+          try { maybeLookahead(url); } catch (e) {}
         } catch (e) {}
       }
       var drawImageGuardInstalled = false;
@@ -644,6 +768,13 @@ enum GameImageCache {
                 if (image && typeof image === 'object') {
                   image.__iosrpgmDrawnAt = drawNow();
                   noteDrawnElement(image);
+                  // Build 106: a drawn element tagged with a
+                  // sequence-frame reload URL is a presentation
+                  // signal — stream ahead (throttled inside).
+                  try {
+                    var rurl = image.__iosrpgmReloadUrl;
+                    if (typeof rurl === 'string' && rurl) maybeLookahead(rurl);
+                  } catch (e) {}
                 }
               } catch (e) {}
               if (image) {
@@ -968,6 +1099,9 @@ enum GameImageCache {
           // Build 96: stamp the first-registration touch
           // (the hooks refresh it on every later return).
           try { touchRegistryBitmap(bm); } catch (e) {}
+          // Build 106: a sequence-frame URL seen here proves
+          // the frame exists for lookahead targeting.
+          try { if (typeof bm._url === 'string') noteKnownFrameUrl(bm._url, bm); } catch (e) {}
           if (bitmapRegistry.length > 20000) pruneRegistry();
         } catch (e) {}
       }
@@ -1874,9 +2008,352 @@ enum GameImageCache {
           try { out.bltInstalled = bltTouchHookInstalled ? 'yes' : 'no'; } catch (e) {}
           try { out.bltCalls = bltTouchHookCalls; } catch (e) {}
           try { out.pinned = recentDrawnElements.length; } catch (e) {}
+          // Build 106: victims skipped as pinned/protected and
+          // clear-loop cap trips (forwarded by the heap merge
+          // from this build; see GameMemoryDiagnostics).
+          try { out.pinnedSkipped = pinnedSkippedTotal; } catch (e) {}
+          try { out.clearLoopTrips = clearLoopTripsTotal; } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
+
+      // Build 106 — streaming residency: tiered victim order.
+      // The build-104 device log: 1,709 action-sequence frames
+      // served sequentially (41 sequences, frame 1..N each),
+      // registry saturated at the 100M px cap (~69 full-screen
+      // frames), guard re-fetch loop persisting (one frame
+      // re-fetched 412 times). Oldest-touch-first eviction
+      // retains the TAIL of a preload burst (last-loaded
+      // frames) while presentation needs the HEAD (frame 1
+      // onwards), so every frame is cleared before its first
+      // presentation and the guard re-fetches it too late.
+      // Victim order is now tiered for large bitmaps
+      // (px >= LARGE_PX): Tier A large + presented, oldest
+      // presented first (already shown; not needed until a
+      // loop wraps); Tier B large + never-presented, NEWEST
+      // touch first (tail of a preload burst — admission
+      // control retaining the head/frontier); Tier C small,
+      // oldest touch first (LRU as before, for UI/pictures).
+      // Caps, live/hot/pinned exemptions unchanged — only
+      // victim choice changes, so the retained-px bound is
+      // unchanged. presentedAt is the blt stamp on the bitmap,
+      // else the guard draw stamp on its Image element; both
+      // use the drawNow() clock so Tier A ordering is coherent.
+      var LARGE_PX = 500000;
+      function presentedAtOf(bm) {
+        try {
+          if (!bm || typeof bm !== 'object') return null;
+          var p = bm.__iosrpgmPresentedAt;
+          if (typeof p === 'number') return p;
+          var im = null;
+          try { im = bm._image || null; } catch (e) { im = null; }
+          if (im && typeof im.__iosrpgmDrawnAt === 'number') return im.__iosrpgmDrawnAt;
+          return null;
+        } catch (e) { return null; }
+      }
+      function victimTier(px, presentedAt) {
+        if (px >= LARGE_PX) return (presentedAt === null) ? 1 : 0;
+        return 2;
+      }
+      function compareVictims(a, b) {
+        if (a.tier !== b.tier) return a.tier - b.tier;
+        if (a.tier === 0) return a.presentedAt - b.presentedAt;
+        if (a.tier === 1) return b.touch - a.touch;
+        return a.touch - b.touch;
+      }
+
+      // Build 106 — bounded lookahead reload ahead of
+      // presentation. When a sequence frame is presented
+      // (loadBitmap for the current frame — Drill's
+      // updateParentBitmap signal — a blt source, a guard
+      // draw of a tagged element, or a guard re-fetch), load
+      // the next LOOKAHEAD_K frames so streaming stays ahead
+      // of presentation. Targets are only URLs proven to
+      // exist (seen at registration/load/presentation in
+      // knownFrameUrls, with a throttled registry scan as
+      // fallback), so frames the game does not have are never
+      // requested (no 404 spam) and a first preload burst —
+      // future frames not yet seen — triggers no lookahead
+      // loads at all. Loads go through the wrapped loadBitmap
+      // (registration/touch/sync-eviction run normally), each
+      // loaded bitmap's element is protected for 3000 ms
+      // under the 40M px budget, and its cache entry is
+      // reserved under a per-URL id so the engine's own
+      // _truncateCache (10M px, ~6 full-screen frames — less
+      // than the K=16 window) cannot delete the frontier
+      // before presentation; reservations release behind the
+      // window and after 10 s, and never overwrite a hot or
+      // game reservation. A cleared held bitmap (the blt
+      // source path) is reloaded via the guard mechanism.
+      // Throttled to frame advance per sequence prefix (wrap
+      // and stale restarts re-trigger); concurrent loads
+      // capped at K in flight. Never throws into the game.
+      // Logs once per prefix, frame number + count only.
+      var LOOKAHEAD_K = 16;
+      var LOOKAHEAD_PROTECT_MS = 3000;
+      var KNOWN_FRAME_URL_MAX = 30000;
+      var knownFrameUrls = (typeof Map !== 'undefined') ? new Map() : null;
+      var lookaheadLastByPrefix = {};
+      var lookaheadLoggedPrefixes = {};
+      var lookaheadInFlight = 0;
+      var lookaheadLoading = false;
+      var lookaheadReservations = (typeof Map !== 'undefined') ? new Map() : null;
+      var lastKnownScanAt = 0;
+      function parseSequenceUrl(url) {
+        try {
+          if (typeof url !== 'string' || !url) return null;
+          var m = /^(.*\()(\d+)(\).*\.png)$/.exec(url);
+          if (!m) m = /^(.*?)(\d+)(\.png)$/.exec(url);
+          if (!m) return null;
+          var num = parseInt(m[2], 10);
+          if (isNaN(num)) return null;
+          return { prefix: m[1], num: num, width: m[2].length, suffix: m[3] };
+        } catch (e) { return null; }
+      }
+      function padFrameNum(n, width) {
+        var s = String(n);
+        while (s.length < width) s = '0' + s;
+        return s;
+      }
+      function noteKnownFrameUrl(url, bm) {
+        try {
+          if (!knownFrameUrls || typeof url !== 'string' || !url) return;
+          if (!parseSequenceUrl(url)) return;
+          if (knownFrameUrls.size >= KNOWN_FRAME_URL_MAX && !knownFrameUrls.has(url)) {
+            knownFrameUrls.clear();
+          }
+          if (bm && typeof bm === 'object' && typeof WeakRef !== 'undefined') {
+            knownFrameUrls.set(url, new WeakRef(bm));
+          } else if (!knownFrameUrls.has(url)) {
+            knownFrameUrls.set(url, null);
+          }
+        } catch (e) {}
+      }
+      function scanRegistryForFrameUrls() {
+        try {
+          var now = Date.now();
+          if (now - lastKnownScanAt < 1000) return;
+          lastKnownScanAt = now;
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (!b) continue;
+            var u = null;
+            try { u = (typeof b._url === 'string') ? b._url : null; } catch (e) { u = null; }
+            if (u) noteKnownFrameUrl(u, b);
+          }
+        } catch (e) {}
+      }
+      function bitmapHoldingData(bm) {
+        try {
+          if (!bm) return false;
+          if (bm._image && bm._image.src) return true;
+          if (bm.__canvas && typeof bm.__canvas.width === 'number' && bm.__canvas.width > 1) return true;
+          return false;
+        } catch (e) { return false; }
+      }
+      function bitmapPx(bm) {
+        try {
+          if (bm && typeof bm.width === 'number' && typeof bm.height === 'number') return bm.width * bm.height;
+        } catch (e) {}
+        return 0;
+      }
+      function protectBitmapElement(bm, ms) {
+        try {
+          if (!bm) return;
+          var px = bitmapPx(bm);
+          var el = null;
+          try { el = bm.__canvas || null; } catch (e) { el = null; }
+          if (!el) { try { el = bm._image || null; } catch (e) { el = null; } }
+          if (el) protectElement(el, ms, px > 0 ? px : FRAME_PX_ESTIMATE);
+        } catch (e) {}
+      }
+      function reserveLookaheadEntry(im, key, bm, url, prefix, num) {
+        try {
+          if (!lookaheadReservations || !im) return;
+          var cache = im._imageCache || im._cache || null;
+          if (!cache || !cache._items || typeof cache.reserve !== 'function') return;
+          var it = cache._items[key];
+          if (!it || it.bitmap !== bm) return;
+          if (it.reservationId) return;
+          var id = '__iosrpgmLA:' + url;
+          cache.reserve(key, bm, id);
+          lookaheadReservations.set(url, { id: id, key: key, prefix: prefix, num: num, at: Date.now() });
+        } catch (e) {}
+      }
+      function releaseLookaheadReservation(url) {
+        try {
+          if (!lookaheadReservations) return;
+          var rec = lookaheadReservations.get(url);
+          if (!rec) return;
+          lookaheadReservations.delete(url);
+          var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          var cache = im ? (im._imageCache || im._cache || null) : null;
+          if (cache && cache._items) {
+            var it = cache._items[rec.key];
+            if (it && it.reservationId === rec.id) delete it.reservationId;
+          }
+        } catch (e) {}
+      }
+      function releaseLookaheadBehind(prefix, num) {
+        try {
+          if (!lookaheadReservations) return;
+          var urls = [];
+          lookaheadReservations.forEach(function (rec, url) {
+            if (rec && rec.prefix === prefix && rec.num < num) urls.push(url);
+          });
+          for (var i = 0; i < urls.length; i++) releaseLookaheadReservation(urls[i]);
+        } catch (e) {}
+      }
+      function releaseExpiredLookaheadReservations() {
+        try {
+          if (!lookaheadReservations) return;
+          var now = Date.now();
+          var urls = [];
+          lookaheadReservations.forEach(function (rec, url) {
+            if (!rec || now - rec.at > 10000) urls.push(url);
+          });
+          for (var i = 0; i < urls.length; i++) releaseLookaheadReservation(urls[i]);
+        } catch (e) {}
+      }
+      function splitFrameUrl(url) {
+        try {
+          var j = url.lastIndexOf('/');
+          if (j < 0) return null;
+          var folder = url.slice(0, j + 1);
+          var base = url.slice(j + 1);
+          if (base.slice(-4) !== '.png') return null;
+          var filename = null;
+          try { filename = decodeURIComponent(base.slice(0, -4)); } catch (e) { return null; }
+          if (!filename) return null;
+          if (folder + encodeURIComponent(filename) + '.png' !== url) return null;
+          return { folder: folder, filename: filename };
+        } catch (e) { return null; }
+      }
+      function trackLookaheadInFlight(bm) {
+        try {
+          if (!bm || typeof bm.isReady !== 'function' || bm.isReady()) return;
+          if (typeof bm.addLoadListener !== 'function') return;
+          lookaheadInFlight++;
+          var done = false;
+          var finish = function () {
+            if (done) return;
+            done = true;
+            lookaheadInFlight--;
+            if (lookaheadInFlight < 0) lookaheadInFlight = 0;
+          };
+          bm.addLoadListener(finish);
+          try { setTimeout(finish, 5000); } catch (e) {}
+        } catch (e) {}
+      }
+      function reloadClearedHeldBitmap(bm, url) {
+        try {
+          var image = null;
+          try { image = bm._image || null; } catch (e) { image = null; }
+          if (!image) return;
+          var src = null;
+          try { src = image.getAttribute('src'); } catch (e) { src = null; }
+          if (src !== '' && src !== null) return;
+          try {
+            image.__iosrpgmReloadUrl = url;
+            image.__iosrpgmReloading = true;
+            if (typeof WeakRef !== 'undefined') image.__iosrpgmOwnerRef = new WeakRef(bm);
+          } catch (e) {}
+          try { image.src = url; } catch (e) {}
+          try { imageReloadTotal++; } catch (e) {}
+          var px = bitmapPx(bm);
+          protectElement(image, LOOKAHEAD_PROTECT_MS, px > 0 ? px : FRAME_PX_ESTIMATE);
+        } catch (e) {}
+      }
+      function lookaheadTarget(im, targetUrl, prefix, num) {
+        try {
+          var key = targetUrl + ':0';
+          var cacheBm = null;
+          try {
+            var cache = im ? (im._imageCache || im._cache || null) : null;
+            if (cache && cache._items) {
+              var it = cache._items[key];
+              if (it && it.bitmap) cacheBm = it.bitmap;
+            }
+          } catch (e) { cacheBm = null; }
+          var heldBm = null;
+          try {
+            var ref = knownFrameUrls ? knownFrameUrls.get(targetUrl) : null;
+            if (ref && typeof ref.deref === 'function') heldBm = ref.deref();
+          } catch (e) { heldBm = null; }
+          var loadedBm = null;
+          if (cacheBm && bitmapHoldingData(cacheBm) && bitmapPx(cacheBm) > 0) {
+            loadedBm = cacheBm;
+          } else if (im && typeof im.loadBitmap === 'function') {
+            var split = splitFrameUrl(targetUrl);
+            if (split) {
+              var bm = null;
+              try { bm = im.loadBitmap(split.folder, split.filename, 0, true); } catch (e) { bm = null; }
+              if (bm) {
+                loadedBm = bm;
+                noteKnownFrameUrl(targetUrl, bm);
+                trackLookaheadInFlight(bm);
+              }
+            }
+          }
+          if (loadedBm) {
+            protectBitmapElement(loadedBm, LOOKAHEAD_PROTECT_MS);
+            reserveLookaheadEntry(im, key, loadedBm, targetUrl, prefix, num);
+          }
+          if (heldBm && heldBm !== loadedBm) {
+            if (bitmapHoldingData(heldBm)) protectBitmapElement(heldBm, LOOKAHEAD_PROTECT_MS);
+            else reloadClearedHeldBitmap(heldBm, targetUrl);
+          }
+          return !!(loadedBm || heldBm);
+        } catch (e) { return false; }
+      }
+      function maybeLookahead(url) {
+        try {
+          if (lookaheadLoading) return;
+          var parsed = parseSequenceUrl(url);
+          if (!parsed) return;
+          var prefix = parsed.prefix, num = parsed.num;
+          var now = Date.now();
+          var last = lookaheadLastByPrefix[prefix];
+          if (last && typeof last.num === 'number') {
+            var advanced = num > last.num;
+            var wrapped = (last.num - num) > LOOKAHEAD_K;
+            var stale = (now - last.at) > 2000;
+            if (!advanced && !wrapped && !stale) return;
+          }
+          if (lookaheadInFlight >= LOOKAHEAD_K) return;
+          var targets = [];
+          var missing = false;
+          for (var k = 1; k <= LOOKAHEAD_K; k++) {
+            var tUrl = prefix + padFrameNum(num + k, parsed.width) + parsed.suffix;
+            if (knownFrameUrls && knownFrameUrls.has(tUrl)) targets.push({ url: tUrl, num: num + k });
+            else missing = true;
+          }
+          if (missing) {
+            scanRegistryForFrameUrls();
+            targets = [];
+            for (var k2 = 1; k2 <= LOOKAHEAD_K; k2++) {
+              var tUrl2 = prefix + padFrameNum(num + k2, parsed.width) + parsed.suffix;
+              if (knownFrameUrls && knownFrameUrls.has(tUrl2)) targets.push({ url: tUrl2, num: num + k2 });
+            }
+          }
+          lookaheadLastByPrefix[prefix] = { num: num, at: now };
+          releaseLookaheadBehind(prefix, num);
+          if (!targets.length) return;
+          var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          var acted = 0;
+          lookaheadLoading = true;
+          try {
+            for (var i = 0; i < targets.length; i++) {
+              if (lookaheadTarget(im, targets[i].url, prefix, targets[i].num)) acted++;
+            }
+          } finally { lookaheadLoading = false; }
+          if (acted > 0 && !lookaheadLoggedPrefixes[prefix]) {
+            lookaheadLoggedPrefixes[prefix] = true;
+            send('memory', 'lookahead: frame ' + num + ', loading ' + acted + ' ahead');
+          }
+        } catch (e) {}
+      }
 
       // Build 58 — a real CAP, not just a drain. The build 40
       // sweep only releases reservations whose files have not
@@ -1978,11 +2455,25 @@ enum GameImageCache {
               if (!ready) continue;
               var px = 0;
               try { px = (bm && typeof bm.width === 'number' && typeof bm.height === 'number') ? bm.width * bm.height : 0; } catch (e) { px = 0; }
-              list.push({ key: k, touch: (typeof it.touch === 'number' ? it.touch : 0), px: px, bm: bm });
+              var presentedAt = presentedAtOf(bm);
+              list.push({ key: k, touch: (typeof it.touch === 'number' ? it.touch : 0), px: px, bm: bm, presentedAt: presentedAt, tier: victimTier(px, presentedAt) });
             }
-            list.sort(function (a, b) { return a.touch - b.touch; });
+            // Build 106: tiered victim order (presented large
+            // oldest-first, never-presented large newest-first
+            // retaining the head, small LRU) — the same order
+            // as the registry path, so the cache path cannot
+            // clear the head frames the registry path retained.
+            list.sort(compareVictims);
             var n = nums.items, p = nums.pixels;
             for (var i = 0; i < list.length && (n > MAX_ITEMS || p > MAX_PX); i++) {
+              // Build 106: pinned/protected bitmaps are skipped
+              // and their cache keys are NOT deleted.
+              var pinnedNow = false;
+              try { pinnedNow = isBitmapPinned(list[i].bm, drawNow()); } catch (e) { pinnedNow = false; }
+              if (pinnedNow) {
+                try { pinnedSkippedTotal++; } catch (e) {}
+                continue;
+              }
               var deleted = false;
               try { deleted = delete items[list[i].key]; } catch (e) { deleted = false; }
               if (!deleted) continue;
@@ -1992,24 +2483,36 @@ enum GameImageCache {
             return evicted;
           }
           if (typeof Map !== 'undefined' && cache instanceof Map) {
-            // MZ: insertion order is oldest first. No pixel
-            // total is available for a Map (the stats read
-            // returns 0), so only the item count is capped.
-            var keys = [];
-            cache.forEach(function (v, kk) { keys.push(kk); });
-            var over = keys.length - MAX_ITEMS;
-            for (var j = 0; j < keys.length && over > 0; j++) {
-              // Build 66: hot URLs are exempt from eviction.
-              if (hotSet[keys[j]]) continue;
-              var v = null;
-              try { v = cache.get(keys[j]); } catch (e) { v = null; }
-              var rdy = true;
-              try { rdy = v && typeof v.isReady === 'function' ? v.isReady() : true; } catch (e) { rdy = false; }
-              if (!rdy) continue;
+            // MZ: only the item count is capped (no pixel
+            // total is available for a Map — the stats read
+            // returns 0). Build 106: victims take the same
+            // tier order as the MV branch (touch from the
+            // registry), and pinned/protected bitmaps are
+            // skipped with their keys kept.
+            var mzList = [];
+            cache.forEach(function (v, kk) {
+              if (hotSet[kk]) return;
+              var bm2 = (v && v.bitmap) ? v.bitmap : v;
+              var rdy2 = true;
+              try { rdy2 = bm2 && typeof bm2.isReady === 'function' ? bm2.isReady() : true; } catch (e) { rdy2 = false; }
+              if (!rdy2) return;
+              var px2 = bitmapPx(bm2);
+              var presentedAt2 = presentedAtOf(bm2);
+              mzList.push({ key: kk, bm: bm2, px: px2, touch: registryTouchOf(bm2), presentedAt: presentedAt2, tier: victimTier(px2, presentedAt2) });
+            });
+            mzList.sort(compareVictims);
+            var over = cache.size - MAX_ITEMS;
+            for (var j = 0; j < mzList.length && over > 0; j++) {
+              var pinnedMz = false;
+              try { pinnedMz = isBitmapPinned(mzList[j].bm, drawNow()); } catch (e) { pinnedMz = false; }
+              if (pinnedMz) {
+                try { pinnedSkippedTotal++; } catch (e) {}
+                continue;
+              }
               var didDelete = false;
-              try { didDelete = cache.delete(keys[j]); } catch (e) { didDelete = false; }
+              try { didDelete = cache.delete(mzList[j].key); } catch (e) { didDelete = false; }
               if (!didDelete) continue;
-              try { var dr2 = destroyBitmap(v, liveSet, canvasMode); if (dr2 === 'texture') sweepDestroyed++; else if (dr2 === 'canvas') sweepCanvasFreed++; else if (dr2 === 'image') sweepImagesFreed++; } catch (e) {}
+              try { var dr2 = destroyBitmap(mzList[j].bm, liveSet, canvasMode); if (dr2 === 'texture') sweepDestroyed++; else if (dr2 === 'canvas') sweepCanvasFreed++; else if (dr2 === 'image') sweepImagesFreed++; } catch (e) {}
               evicted++; over--;
             }
             return evicted;
@@ -2117,9 +2620,17 @@ enum GameImageCache {
             try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
             var touch = 0;
             try { touch = registryTouchOf(b); } catch (e) { touch = 0; }
-            list.push({ bm: b, keys: keys, px: px, touch: touch });
+            var presentedAt = presentedAtOf(b);
+            list.push({ bm: b, keys: keys, px: px, touch: touch, presentedAt: presentedAt, tier: victimTier(px, presentedAt) });
           }
-          list.sort(function (a, b) { return a.touch - b.touch; });
+          // Build 106: tiered victim order — presented large
+          // oldest-presented first, never-presented large
+          // newest-touch first (admission control retaining
+          // the preload head/frontier), small LRU. Live/hot
+          // candidates are already excluded above; pinned/
+          // protected victims are skipped in the loop with
+          // their cache keys kept.
+          list.sort(compareVictims);
           var p = rs.px;
           for (var j = 0; j < list.length && p > MAX_PX; j++) {
             var victim = list[j];
@@ -2190,6 +2701,11 @@ enum GameImageCache {
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
           if (!im || typeof im.releaseReservation !== 'function') return;
           try { pruneRegistry(); } catch (e) {}
+          // Build 106: prune expired protection entries and
+          // release stale lookahead reservations, so neither
+          // registry can linger past its bound.
+          try { pruneProtection(); } catch (e) {}
+          try { releaseExpiredLookaheadReservations(); } catch (e) {}
           // Build 96: retry the _truncateCache hook install
           // if it did not take at boot (ImageCache was not
           // defined yet) — a one-line flag check once it is.
@@ -2383,6 +2899,22 @@ enum GameImageCache {
                 try { bltTouchHookCalls++; } catch (e) {}
                 try { touchRegistryBitmap(this); } catch (e) {}
                 try { if (source) touchRegistryBitmap(source); } catch (e) {}
+                // Build 106: stamp the SOURCE as presented (the
+                // sequence frame being shown) for Tier A victim
+                // order, and stream lookahead ahead of it. The
+                // destination is the composition canvas, not a
+                // presented frame, so it is not stamped. The
+                // stamp uses drawNow(), the guard draw clock, so
+                // presentedAt values stay comparable.
+                try {
+                  if (source && typeof source === 'object') {
+                    source.__iosrpgmPresentedAt = drawNow();
+                    if (typeof source._url === 'string' && source._url) {
+                      noteKnownFrameUrl(source._url, source);
+                      maybeLookahead(source._url);
+                    }
+                  }
+                } catch (e) {}
                 return origFn.apply(this, arguments);
               };
               try { w.__iosrpgmBltTouchHook = true; } catch (e) {}
@@ -2454,6 +2986,20 @@ enum GameImageCache {
                     if (!liveSet) continue;
                     if (liveSet.has(bm)) continue;
                   }
+                  // Build 106: a large never-presented bitmap
+                  // (a preload head/frontier frame) is NOT
+                  // cleared here — the engine truncates oldest
+                  // entries first, so clearing on delete would
+                  // free exactly the head frames the tiered
+                  // registry eviction retains. Defer it to the
+                  // registry path (tail-first admission
+                  // control; sweep + sync eviction bound the
+                  // total). Presented large and small bitmaps
+                  // still free on delete as before.
+                  try {
+                    var bmp = bitmapPx(bm);
+                    if (bmp >= LARGE_PX && presentedAtOf(bm) === null) continue;
+                  } catch (e) {}
                   var dr = null;
                   try { dr = destroyBitmap(bm, liveSet, canvasMode); } catch (e) { dr = null; }
                   if (dr) { try { truncateFreedTotal++; } catch (e) {} }
@@ -2509,6 +3055,9 @@ enum GameImageCache {
             // Build 96: refresh the registry last-load touch
             // (the registry eviction frees oldest first).
             try { touchRegistryBitmap(rr); } catch (e) {}
+            // Build 106: prove the frame URL exists for
+            // lookahead targeting.
+            try { if (rr && typeof rr._url === 'string') noteKnownFrameUrl(rr._url, rr); } catch (e) {}
             // Build 66: count the load toward the hot set.
             try { noteHotLoad(im, folder, filename, hue, rr); } catch (e) {}
             try { maybeEvictSync(im); } catch (e) {}
@@ -2522,9 +3071,41 @@ enum GameImageCache {
             // Build 96: refresh the registry last-load touch
             // (the registry eviction frees oldest first).
             try { touchRegistryBitmap(rl); } catch (e) {}
+            // Build 106: prove the frame URL exists for
+            // lookahead targeting, and protect a just-loaded
+            // sequence frame briefly when it was already known
+            // to exist (presentation/replay load) — Tier B
+            // frees newest-touch never-presented large bitmaps
+            // first, so without this the sync eviction below
+            // could free the frame presentation is about to
+            // show. First-sight loads (preload burst) are not
+            // protected: admission control retains the head.
+            // Bounded by the protection budget either way.
+            try {
+              if (rl && filename) {
+                var loadUrl = String(folder || '') + encodeURIComponent(String(filename)) + '.png';
+                var wasKnown = !!(knownFrameUrls && knownFrameUrls.has(loadUrl));
+                if (typeof rl._url === 'string') noteKnownFrameUrl(rl._url, rl);
+                if (wasKnown && parseSequenceUrl(loadUrl)) protectBitmapElement(rl, 1500);
+              } else if (rl && typeof rl._url === 'string') {
+                noteKnownFrameUrl(rl._url, rl);
+              }
+            } catch (e) {}
             // Build 66: count the load toward the hot set.
             try { noteHotLoad(im, folder, filename, hue, rl); } catch (e) {}
             try { maybeEvictSync(im); } catch (e) {}
+            // Build 106: loadBitmap of a sequence frame is the
+            // presentation signal (Drill's updateParentBitmap
+            // loads the current frame every frame change) —
+            // stream the next frames ahead. Suppressed while
+            // lookahead itself is loading (no recursion); a
+            // first preload burst triggers nothing because the
+            // future frames are not yet known to exist.
+            try {
+              if (!lookaheadLoading && filename) {
+                maybeLookahead(String(folder || '') + encodeURIComponent(String(filename)) + '.png');
+              }
+            } catch (e) {}
             return rl;
           };
           setInterval(sweep, SWEEP_MS);
@@ -2551,6 +3132,21 @@ enum GameImageCache {
           // calls it; the harness uses it to prove a bitmap
           // registered twice is counted once.
           window.__iosrpgmRegisterBitmap = registerBitmap;
+          // Build 106 — harness hook: protection registry size
+          // + total protected px, so the harness can assert the
+          // 40M budget bound. The game never calls it.
+          window.__iosrpgmProtectionStats = function () {
+            try {
+              pruneProtection();
+              return JSON.stringify({
+                count: protectionMap ? protectionMap.size : 0,
+                px: protectionTotalPx,
+                budget: PROTECTION_BUDGET_PX,
+                lookaheadInFlight: lookaheadInFlight,
+                knownFrameUrls: knownFrameUrls ? knownFrameUrls.size : 0
+              });
+            } catch (e) { return null; }
+          };
           // Build 66 — warm the persisted hot set once per
           // session, 2 s after install (the title has started
           // loading by then). Exposed as __iosrpgmWarmHotSet
