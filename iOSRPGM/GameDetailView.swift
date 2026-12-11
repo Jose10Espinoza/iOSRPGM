@@ -11,9 +11,17 @@ import SwiftUI
 /// Build 105 (Jose approved the mockup): bigger action icons
 /// (27pt grid, 20pt Report Issue), Play above the Health card,
 /// the Save Profile row in one card matching Health, and even
-/// 14pt spacing between every section with the portrait stack
-/// centred (leftover height split above/below). Layout only —
-/// same buttons, sheets, actions and labels.
+/// 14pt spacing between every section. Layout only — same
+/// buttons, sheets, actions and labels.
+///
+/// Build 108: the sheet is a fitted-height card and the stack
+/// is top-anchored under the X/gear row. Build 105 centred the
+/// stack in a full-height sheet, which split the slack into
+/// huge empty bands above and below on device (the mockup's
+/// content nearly filled the phone screen, so centring looked
+/// even there). The detent is sized from the measured content
+/// height plus the toolbar chrome, with a large detent as
+/// fallback when the content exceeds the screen.
 ///
 /// Build 101: the page is STATIC — it fits on one screen with NO
 /// scrolling, in portrait AND landscape on the smallest iPhone
@@ -112,6 +120,27 @@ struct GameDetailView: View {
     /// content off-screen, which is what made the page scroll.
     /// The old expandedHealthRow state is gone.
     @State private var healthDetailSheet: HealthDetailSheet?
+    /// Build 108: measured content height per orientation, for
+    /// the fitted sheet detent. Monotonic within an orientation
+    /// (only grows), so the Health states (not checked /
+    /// checking / report) can grow the card to the tallest
+    /// state but never shrink it mid-presentation or jitter
+    /// while a re-check runs. Zero until first measured; the
+    /// detent falls back to the modelled tallest content
+    /// (570pt portrait / 386pt landscape, build 105 harness)
+    /// so the card never starts too short and clips.
+    @State private var portraitContentHeight: CGFloat = 0
+    @State private var landscapeContentHeight: CGFloat = 0
+
+    /// Build 108: fitted detent height = measured content
+    /// (stack + its padding) + 56pt for the navigation toolbar
+    /// row (X / gear) above it.
+    private var fittedSheetHeight: CGFloat {
+        let isLandscape = verticalSizeClass == .compact
+        let measured = isLandscape ? landscapeContentHeight : portraitContentHeight
+        let content = measured > 0 ? measured : (isLandscape ? 386 : 570)
+        return content + 56
+    }
 
     private var dateFormatter: DateFormatter {
         let f = DateFormatter()
@@ -217,6 +246,23 @@ struct GameDetailView: View {
         // reliably inherit the presenter's preferredColorScheme,
         // so the modifier goes on this sheet's own root as well.
         .preferredColorScheme(settings.appearance.colorScheme)
+        // Build 108: fitted-height card. The detent tracks the
+        // measured content height (see fittedSheetHeight), so
+        // the library peeks above the card and there is no
+        // empty band below Report Issue. The large detent is
+        // the fallback when the content exceeds the screen
+        // (small phones, large text, landscape): the sheet can
+        // grow to full height and the stack stays top-anchored.
+        .presentationDetents([.height(fittedSheetHeight), .large])
+        .presentationDragIndicator(.hidden)
+        .onPreferenceChange(DetailContentHeightKey.self) { height in
+            guard height > 0 else { return }
+            if verticalSizeClass == .compact {
+                if height > landscapeContentHeight { landscapeContentHeight = height }
+            } else {
+                if height > portraitContentHeight { portraitContentHeight = height }
+            }
+        }
     }
 
     /// Build 101: the page content, STATIC — no ScrollView. The
@@ -228,11 +274,12 @@ struct GameDetailView: View {
     ///
     /// Build 105 (approved mockup): portrait order is header,
     /// Profile card, Play, Health, action grid, Report Issue,
-    /// with even 14pt gaps between every section and the stack
-    /// centred — a centred frame splits the leftover
-    /// height above/below, so there is no empty band pooled at the bottom
-    /// (build 103) and no stretched gaps (build 102). Page
-    /// padding is 14 to match the gap.
+    /// with even 14pt gaps between every section. Page padding
+    /// is 14 to match the gap. Build 108: the stack is
+    /// top-anchored under the X/gear row and the sheet detent
+    /// is fitted to the measured content height (see body), so
+    /// there is no empty band above or below — build 105's
+    /// centred stack floated in the full-height sheet.
     ///
     /// Landscape: header full-width, Play full-width directly
     /// under it (still above Health), then two columns —
@@ -265,6 +312,9 @@ struct GameDetailView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: DetailContentHeightKey.self, value: proxy.size.height)
+                })
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 VStack(alignment: .leading, spacing: 14) {
@@ -276,7 +326,10 @@ struct GameDetailView: View {
                     reportIssueButton
                 }
                 .padding(14)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: DetailContentHeightKey.self, value: proxy.size.height)
+                })
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .sheet(item: $healthDetailSheet) { sheet in
@@ -772,4 +825,14 @@ private struct HealthDetailSheet: Identifiable {
     let id: String
     let title: String
     let detail: String
+}
+
+/// Build 108: measured detail-content height, reported up to
+/// the sheet root so the presentation detent can fit the card
+/// to the stack (see fittedSheetHeight).
+private struct DetailContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
 }
