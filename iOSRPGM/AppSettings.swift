@@ -31,6 +31,12 @@ final class AppSettings: ObservableObject {
         static let convertOgg = "settings.convertOggAtImport"
         static let convertWebm = "settings.convertWebmAtImport"
         static let autoBackup = "settings.autoBackupSaves"
+        // Build 109 animation bisect kill switches (Claude design).
+        static let bisectReserveOff = "settings.bisect.reserveDeferralOff"
+        static let bisectLookaheadOff = "settings.bisect.lookaheadOff"
+        static let bisectGuardOff = "settings.bisect.drawImageGuardOff"
+        static let bisectSeqEvictOff = "settings.bisect.sequenceEvictionOff"
+        static let bisectPassThrough = "settings.bisect.cachePassThrough"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static let favorites = "favorites.folders"
         static let collections = "collections.list"
@@ -134,6 +140,60 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(autoBackupSaves, forKey: Key.autoBackup) }
     }
 
+    // MARK: - Animation bisect (build 109)
+
+    /// Claude's bisect design: five kill switches, each default
+    /// OFF meaning the feature stays ON exactly as build 107.
+    /// Turning one ON disables that one part of the image-cache
+    /// layer for the next game launch (the flags are injected at
+    /// document start, so a change needs the game reopened).
+    /// A: reserve deferral off. B: lookahead off. C: drawImage
+    /// guard off. D: all eviction off for the sequence folder.
+    /// E: whole cache layer pass-through (observation only).
+    /// D and E leave memory unbounded — short scene runs only.
+    /// Every change is logged so one debug log can cover
+    /// several bisect runs.
+    @Published var bisectReserveDeferralOff: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectReserveDeferralOff, forKey: Key.bisectReserveOff)
+            DebugLog.log("bisect switch A reserve deferral: \(bisectReserveDeferralOff ? "OFF" : "on") (applies next game launch)")
+        }
+    }
+    @Published var bisectLookaheadOff: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectLookaheadOff, forKey: Key.bisectLookaheadOff)
+            DebugLog.log("bisect switch B lookahead: \(bisectLookaheadOff ? "OFF" : "on") (applies next game launch)")
+        }
+    }
+    @Published var bisectDrawImageGuardOff: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectDrawImageGuardOff, forKey: Key.bisectGuardOff)
+            DebugLog.log("bisect switch C drawImage guard: \(bisectDrawImageGuardOff ? "OFF" : "on") (applies next game launch)")
+        }
+    }
+    @Published var bisectSequenceEvictionOff: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectSequenceEvictionOff, forKey: Key.bisectSeqEvictOff)
+            DebugLog.log("bisect switch D sequence eviction: \(bisectSequenceEvictionOff ? "OFF — memory unbounded for sequence frames, short runs only" : "on") (applies next game launch)")
+        }
+    }
+    @Published var bisectCachePassThrough: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectCachePassThrough, forKey: Key.bisectPassThrough)
+            DebugLog.log("bisect switch E cache pass-through: \(bisectCachePassThrough ? "ON — cache layer observation only, memory unbounded, short runs only" : "off") (applies next game launch)")
+        }
+    }
+
+    /// One-line switch state for the launch log: feature state,
+    /// so "A:on" means reserve deferral active (107 behaviour).
+    var bisectStateText: String {
+        "A reserveDeferral=\(bisectReserveDeferralOff ? "OFF" : "on")"
+            + " B lookahead=\(bisectLookaheadOff ? "OFF" : "on")"
+            + " C drawImageGuard=\(bisectDrawImageGuardOff ? "OFF" : "on")"
+            + " D sequenceEviction=\(bisectSequenceEvictionOff ? "OFF" : "on")"
+            + " E passThrough=\(bisectCachePassThrough ? "ON" : "off")"
+    }
+
     init() {
         let d = UserDefaults.standard
         self.libraryLayoutGrid = d.object(forKey: Key.layoutGrid) as? Bool ?? true
@@ -172,6 +232,11 @@ final class AppSettings: ObservableObject {
         }()
         self.convertMediaAtImport = mediaDefault
         self.autoBackupSaves = d.object(forKey: Key.autoBackup) as? Bool ?? true
+        self.bisectReserveDeferralOff = d.object(forKey: Key.bisectReserveOff) as? Bool ?? false
+        self.bisectLookaheadOff = d.object(forKey: Key.bisectLookaheadOff) as? Bool ?? false
+        self.bisectDrawImageGuardOff = d.object(forKey: Key.bisectGuardOff) as? Bool ?? false
+        self.bisectSequenceEvictionOff = d.object(forKey: Key.bisectSeqEvictOff) as? Bool ?? false
+        self.bisectCachePassThrough = d.object(forKey: Key.bisectPassThrough) as? Bool ?? false
         self.favoriteFolders = Set(d.object(forKey: Key.favorites) as? [String] ?? [])
         // Build 81: collections are JSON in UserDefaults (see
         // GameCollection in CollectionsView.swift). An unreadable
@@ -196,6 +261,11 @@ final class AppSettings: ObservableObject {
         scaling = .fit
         convertMediaAtImport = true
         autoBackupSaves = true
+        bisectReserveDeferralOff = false
+        bisectLookaheadOff = false
+        bisectDrawImageGuardOff = false
+        bisectSequenceEvictionOff = false
+        bisectCachePassThrough = false
     }
 
     // MARK: - Favorites (build 77)

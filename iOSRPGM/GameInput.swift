@@ -427,7 +427,15 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         let logLine = "js \(kind): \(text)\(location)"
         // Dedupe on kind + location + the start of the message, so
         // repeats don't consume the cap or flood the log.
-        let key = "\(kind)|\(source)|\(line)|\(text.prefix(120))"
+        // Build 109: kind "memory" lines key on the FULL text.
+        // The 120-char prefix merged re-fetch lines whose URLs
+        // differ only by frame-number digits past char 120, so a
+        // whole sequence read as one frame re-fetched 177 times
+        // (Claude's design review, point 6). Exact URLs now count
+        // separately; identical lines still dedupe.
+        let key = kind == "memory"
+            ? "\(kind)|\(source)|\(line)|\(text)"
+            : "\(kind)|\(source)|\(line)|\(text.prefix(120))"
         if var entry = seen[key] {
             entry.count += 1
             seen[key] = entry

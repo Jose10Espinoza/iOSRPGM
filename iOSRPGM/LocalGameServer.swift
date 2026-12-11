@@ -201,6 +201,17 @@ final class LocalGameServer {
     /// on the server queue with the rest of respond().
     private(set) var imageServeCount = 0
 
+    /// Build 109 — body bytes actually served (Claude bisect
+    /// instrumentation): total across serveFile/serveData, and
+    /// the image subset. Every frame was HTTP-fetched exactly
+    /// once in the 104/106/107 logs; re-fetches came from
+    /// WebKit's cache, whose retained encoded bytes are counted
+    /// nowhere — these totals bound what the server handed
+    /// WebKit. Serialized on the server queue like the other
+    /// counters; read from the main thread (diagnostic pattern).
+    private(set) var bytesServedTotal: UInt64 = 0
+    private(set) var imageBytesServedTotal: UInt64 = 0
+
     /// Unique image paths served (the first-occurrence log set).
     var uniqueImageCount: Int { servedImagePaths.count }
 
@@ -1082,6 +1093,8 @@ final class LocalGameServer {
         var response = Data(header.utf8)
         if method != "HEAD" {
             response.append(data[Int(start)...Int(end)])
+            bytesServedTotal += length
+            if contentType.hasPrefix("image/") { imageBytesServedTotal += length }
         }
         sendBytes(connection, response) { connection.cancel() }
     }
@@ -1143,6 +1156,8 @@ final class LocalGameServer {
             sendBytes(connection, headerData) { connection.cancel() }
             return
         }
+        bytesServedTotal += length
+        if contentType.hasPrefix("image/") { imageBytesServedTotal += length }
         sendBytes(connection, headerData) { [weak self] in
             guard let self else { connection.cancel(); return }
             self.queue.async {

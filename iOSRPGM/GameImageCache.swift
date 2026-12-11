@@ -430,6 +430,37 @@ import Foundation
 /// within MAX_PX + the 40M protection budget. The heap merge
 /// also forwards the guard/pin/blt counters that build 103
 /// produced but never reached a log.
+/// Build 109: animation bisect + instrumentation (Claude's
+/// design review, 2026-12-10 — stop patching the eviction
+/// policy; four policy rewrites changed the numbers and left
+/// the visible result the same). NO new policy. Five kill
+/// switches (Settings, persisted, default all features ON =
+/// build 107), injected as window.__iosrpgmBisect before this
+/// script: A reserve deferral off, B lookahead off, C
+/// drawImage guard off (skip/reload only; stamping/ring
+/// observation stays), D all eviction off for the sequence
+/// folder (victim lists, clear choke point, truncate hook,
+/// reservation release), E whole cache layer pass-through
+/// (no deferral/lookahead/guard/eviction/sweep/sync/truncate
+/// free/hot warm or reserve/Bitmap-constructor wrap; counting
+/// wrappers + pixel probe + presented ring still observe).
+/// Decision rule: E still black => cache layer is not the
+/// cause (plugin error / layer order next); E visible => the
+/// other flags name the part to redesign. D/E leave memory
+/// unbounded — ~60 s runs. Instrumentation: atomic heap
+/// snapshot (snapAt + cache numbers inside the one
+/// __iosrpgmPixiStores read), per-path clear counters
+/// (registry/cache/truncate/engine/other; engine = the
+/// _clearImgInstance wrapper firing outside our own clear),
+/// pool push (exact, wrapper delta) / net pop (1 s sampler)
+/// / length, reload-tag owner-mismatch + owner-dead counters
+/// (counted, behaviour unchanged), draw-source counts (blt
+/// vs renderer drawImage, sequence subsets), presented-frame
+/// ring (frame:complete:naturalWidth:ownerMatch), canvas
+/// pixel probe 1/s (black/lit/err + state-change log),
+/// exact per-URL re-fetch counts. Swift side: server bytes
+/// served, os_proc_available_memory + footprint in the heap
+/// line, memory-kind log lines keyed on full text.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -441,6 +472,155 @@ enum GameImageCache {
           window.webkit.messageHandlers.rpgConsole.postMessage({
             kind: kind, message: String(msg), source: '', line: 0
           });
+        } catch (e) {}
+      }
+
+      // Build 109 — bisect kill switches (see header). Flags
+      // arrive as window.__iosrpgmBisect, injected before this
+      // script; absent flags = all features on (107 behaviour).
+      var BISECT = {};
+      try { BISECT = window.__iosrpgmBisect || {}; } catch (e) { BISECT = {}; }
+      var bisectReserveOff = !!BISECT.reserveOff;
+      var bisectLookaheadOff = !!BISECT.lookaheadOff;
+      var bisectGuardOff = !!BISECT.guardOff;
+      var bisectSeqEvictOff = !!BISECT.seqEvictOff;
+      var bisectPass = !!BISECT.passThrough;
+      var deferActive = !bisectReserveOff && !bisectPass;
+      var lookaheadActive = !bisectLookaheadOff && !bisectPass;
+      var guardActive = !bisectGuardOff && !bisectPass;
+      function bisectText() {
+        return 'A:' + (deferActive ? 'on' : 'OFF') +
+          ',B:' + (lookaheadActive ? 'on' : 'OFF') +
+          ',C:' + (guardActive ? 'on' : 'OFF') +
+          ',D:' + ((!bisectSeqEvictOff && !bisectPass) ? 'on' : 'OFF') +
+          ',E:' + (bisectPass ? 'ON' : 'off');
+      }
+      function isSeqUrl(url) {
+        try { return typeof url === 'string' && url.indexOf('Special__actionSeq') !== -1; } catch (e) { return false; }
+      }
+
+      // Build 109 — instrumentation counters (observation
+      // only; none of these change behaviour in any switch
+      // position). Clear paths: which deleter cleared the
+      // bitmap; engine = Bitmap._clearImgInstance invoked
+      // outside our own clearImageAndCanvas.
+      var clearPathCounts = { registry: 0, cache: 0, truncate: 0, engine: 0, other: 0 };
+      var clearImgCallsTotal = 0;
+      var inOurClear = false;
+      var poolPushTotal = 0;
+      var poolPopNetTotal = 0;
+      var poolLenLast = -1;
+      var tagMismatchTotal = 0;
+      var tagOwnerDeadTotal = 0;
+      var drawImgCallsTotal = 0;
+      var drawImgSeqTotal = 0;
+      var bltSeqTotal = 0;
+      var probeBlackTotal = 0;
+      var probeLitTotal = 0;
+      var probeErrTotal = 0;
+      var probeState = 'none';
+      var presentedRing = [];
+      var reloadCountByUrl = {};
+      function poolLenNow() {
+        try {
+          var B = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
+          if (B && B._reuseImages && typeof B._reuseImages.length === 'number') return B._reuseImages.length;
+        } catch (e) {}
+        return -1;
+      }
+      // Presented-frame ring: last 8 distinct consecutive
+      // sequence presentations as num:complete:naturalWidth:
+      // ownerMatch (1 yes, 0 no, ? unknown). Frame numbers
+      // only, never filenames.
+      function notePresented(num, complete, naturalWidth, ownerMatch) {
+        try {
+          if (typeof num !== 'number' || num < 0) return;
+          var entry = num + ':' + (complete ? 1 : 0) + ':' +
+            (typeof naturalWidth === 'number' ? naturalWidth : -1) + ':' + ownerMatch;
+          var n = presentedRing.length;
+          if (n > 0) {
+            var lastNum = parseInt(presentedRing[n - 1], 10);
+            if (lastNum === num) { presentedRing[n - 1] = entry; return; }
+          }
+          presentedRing.push(entry);
+          while (presentedRing.length > 8) presentedRing.shift();
+        } catch (e) {}
+      }
+      // Canvas pixel probe (ground truth the logs lacked):
+      // sample 5 points in the upper/centre canvas (dialogue
+      // sits at the bottom) once a second; all near-black =
+      // black. Logs only on state change. Read-only; a
+      // WebGL/tainted canvas counts as probeErr.
+      function pixelProbe() {
+        try {
+          // Pool net-pop sampler rides the probe tick.
+          try {
+            var plen = poolLenNow();
+            if (plen >= 0 && poolLenLast >= 0 && plen < poolLenLast) {
+              poolPopNetTotal += (poolLenLast - plen);
+            }
+            if (plen >= 0) poolLenLast = plen;
+          } catch (e) {}
+          var canvas = null;
+          try {
+            if (typeof Graphics !== 'undefined' && Graphics && Graphics._canvas) canvas = Graphics._canvas;
+          } catch (e) {}
+          if (!canvas && typeof document !== 'undefined' && document.querySelector) {
+            try { canvas = document.querySelector('canvas'); } catch (e) {}
+          }
+          if (!canvas || !canvas.width || !canvas.height ||
+              typeof canvas.getContext !== 'function') {
+            probeErrTotal++;
+            return;
+          }
+          var ctx = canvas.getContext('2d');
+          if (!ctx || typeof ctx.getImageData !== 'function') { probeErrTotal++; return; }
+          var fracs = [[0.5, 0.2], [0.25, 0.4], [0.75, 0.4], [0.5, 0.5], [0.5, 0.65]];
+          var maxLum = 0;
+          for (var i = 0; i < fracs.length; i++) {
+            var x = Math.min(canvas.width - 1, Math.max(0, Math.floor(canvas.width * fracs[i][0])));
+            var y = Math.min(canvas.height - 1, Math.max(0, Math.floor(canvas.height * fracs[i][1])));
+            var d = ctx.getImageData(x, y, 1, 1).data;
+            var lum = (d[0] + d[1] + d[2]) / 3;
+            if (lum > maxLum) maxLum = lum;
+          }
+          var state = (maxLum < 12) ? 'black' : 'lit';
+          if (state === 'black') probeBlackTotal++; else probeLitTotal++;
+          if (state !== probeState) {
+            probeState = state;
+            send('memory', 'pixel probe: ' + state + ' maxLum=' + Math.round(maxLum) +
+              ' canvas=' + canvas.width + 'x' + canvas.height + ' bisect=' + bisectText());
+          }
+        } catch (e) { try { probeErrTotal++; } catch (e2) {} }
+      }
+      try { setInterval(pixelProbe, 1000); } catch (e) {}
+      // Engine clear wrapper: count _clearImgInstance calls,
+      // exact pool pushes (length delta), and engine-initiated
+      // clears (firing outside our clearImageAndCanvas).
+      // Counting only — the original always runs unchanged.
+      var clearHookInstalled = false;
+      function tryInstallClearHook() {
+        try {
+          if (clearHookInstalled) return;
+          var B = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
+          if (!B || !B.prototype || typeof B.prototype._clearImgInstance !== 'function') return;
+          if (B.prototype._clearImgInstance.__iosrpgmClearHook) { clearHookInstalled = true; return; }
+          clearHookInstalled = true;
+          var origClear = B.prototype._clearImgInstance;
+          var wrappedClear = function () {
+            var before = poolLenNow();
+            var r = origClear.apply(this, arguments);
+            try {
+              clearImgCallsTotal++;
+              var after = poolLenNow();
+              if (before >= 0 && after > before) poolPushTotal += (after - before);
+              if (after >= 0) poolLenLast = after;
+              if (!inOurClear) clearPathCounts.engine++;
+            } catch (e) {}
+            return r;
+          };
+          try { wrappedClear.__iosrpgmClearHook = true; } catch (e) {}
+          B.prototype._clearImgInstance = wrappedClear;
         } catch (e) {}
       }
 
@@ -702,9 +882,27 @@ enum GameImageCache {
           var src = null;
           try { src = image.getAttribute('src'); } catch (e) { src = null; }
           if (src !== '' && src !== null) return;
+          // Build 109: recycled-tag check (counted only,
+          // behaviour unchanged) — if the tag's owner bitmap
+          // no longer holds THIS element, the engine recycled
+          // it and the reload below writes the tagged URL into
+          // another frame's element (Claude point 2).
+          try {
+            var tagRef = null;
+            try { tagRef = image.__iosrpgmOwnerRef || null; } catch (e) { tagRef = null; }
+            if (tagRef && typeof tagRef.deref === 'function') {
+              var tagOwner = null;
+              try { tagOwner = tagRef.deref(); } catch (e) { tagOwner = null; }
+              if (!tagOwner) tagOwnerDeadTotal++;
+              else if (tagOwner._image !== image) tagMismatchTotal++;
+            }
+          } catch (e) {}
           try { image.__iosrpgmReloading = true; } catch (e) {}
           try { image.src = url; } catch (e) {}
           try { imageReloadTotal++; } catch (e) {}
+          // Build 109: exact per-URL re-fetch count (the log
+          // suppressor used to merge digit-differing URLs).
+          try { reloadCountByUrl[url] = (reloadCountByUrl[url] || 0) + 1; } catch (e) {}
           // Build 103 C — pin the re-fetched element for 1.5 s
           // and refresh the owning bitmap's touch, so the
           // re-fetched frame is the newest entry, not the next
@@ -760,6 +958,39 @@ enum GameImageCache {
           drawImageGuardInstalled = true;
           var origDrawImage = C.prototype.drawImage;
           var guarded = function (image) {
+            // Build 109: draw-source count (renderer drawImage
+            // vs blt) + presented ring for sequence elements.
+            try {
+              drawImgCallsTotal++;
+              if (image && typeof image === 'object') {
+                var drawUrl = null;
+                try { drawUrl = image.__iosrpgmReloadUrl || null; } catch (e) { drawUrl = null; }
+                if (typeof drawUrl !== 'string' || !drawUrl) {
+                  try { drawUrl = (typeof image.src === 'string') ? image.src : null; } catch (e) { drawUrl = null; }
+                }
+                if (typeof drawUrl === 'string' && drawUrl) {
+                  var dAt = drawUrl.indexOf('img/');
+                  if (dAt > 0) drawUrl = drawUrl.slice(dAt);
+                  if (isSeqUrl(drawUrl)) {
+                    drawImgSeqTotal++;
+                    var dParsed = parseSequenceUrl(drawUrl);
+                    if (dParsed) {
+                      var ownerMatch = '?';
+                      try {
+                        var oRef = image.__iosrpgmOwnerRef || null;
+                        if (oRef && typeof oRef.deref === 'function') {
+                          var oBm = oRef.deref();
+                          ownerMatch = !oBm ? '?' : ((oBm._image === image) ? '1' : '0');
+                        }
+                      } catch (e) { ownerMatch = '?'; }
+                      notePresented(dParsed.num, !!image.complete,
+                        (typeof image.naturalWidth === 'number' ? image.naturalWidth : -1),
+                        ownerMatch);
+                    }
+                  }
+                }
+              }
+            } catch (e) {}
             try {
               // Build 103 A — stamp the drawn element (Image or
               // canvas) so the eviction can pin recently-drawn
@@ -769,7 +1000,7 @@ enum GameImageCache {
               // re-fetched element is pinned once it loads. One
               // property write + one queue push per draw.
               try {
-                if (image && typeof image === 'object') {
+                if (image && typeof image === 'object' && !bisectPass) {
                   image.__iosrpgmDrawnAt = drawNow();
                   noteDrawnElement(image);
                   // Build 106: a drawn element tagged with a
@@ -793,7 +1024,7 @@ enum GameImageCache {
                   } catch (e) {}
                 }
               } catch (e) {}
-              if (image) {
+              if (image && guardActive) {
                 if (typeof image.naturalWidth === 'number') {
                   if (image.naturalWidth === 0) {
                     try { drawImageGuardSkippedTotal++; } catch (e) {}
@@ -1692,7 +1923,13 @@ enum GameImageCache {
       // rpg_core.js:787 — else `_image.src = ''`). Returns
       // true when anything was freed. Never throws. Does NOT
       // read `__baseTexture` and never creates one.
-      function clearImageAndCanvas(bm) {
+      function clearImageAndCanvas(bm, path) {
+        // Build 109 D/E: sequence-folder bitmaps are never
+        // cleared under D; nothing is cleared under E.
+        try {
+          if (bisectPass) return false;
+          if (bisectSeqEvictOff && bm && isSeqUrl(bm._url)) return false;
+        } catch (e) {}
         // Build 103 B — pin: do not clear a bitmap drawn
         // within the last 300 ms (or with a live PinUntil).
         // Returns false (nothing freed) so the caller does
@@ -1761,7 +1998,10 @@ enum GameImageCache {
                 } catch (e) {}
               }
             } catch (e) {}
-            if (typeof bm._clearImgInstance === 'function') bm._clearImgInstance();
+            if (typeof bm._clearImgInstance === 'function') {
+              inOurClear = true;
+              try { bm._clearImgInstance(); } finally { inOurClear = false; }
+            }
             else { try { bm._image.src = ''; } catch (e2) {} }
             freed = true;
           }
@@ -1770,10 +2010,17 @@ enum GameImageCache {
         try {
           if (freed && typeof bm._url === 'string' && bm._url) noteClearForUrl(bm._url);
         } catch (e) {}
+        // Build 109: per-path clear counter.
+        try {
+          if (freed) {
+            var cp = (path && clearPathCounts.hasOwnProperty(path)) ? path : 'other';
+            clearPathCounts[cp]++;
+          }
+        } catch (e) {}
         return freed;
       }
 
-      function destroyBitmap(bm, liveSet, canvasMode) {
+      function destroyBitmap(bm, liveSet, canvasMode, path) {
         try {
           if (!bm) return false;
           // Build 103 B — pin: a bitmap drawn within the last
@@ -1805,7 +2052,7 @@ enum GameImageCache {
               if (gcCount < 0 || touched < 0) return false;
               if (gcCount - touched <= DESTROY_IDLE_FRAMES) return false;
               try { if (typeof bt.destroy === 'function') bt.destroy(); } catch (e) {}
-              clearImageAndCanvas(bm);
+              clearImageAndCanvas(bm, path);
               destroyedTotal++;
               return 'texture';
             }
@@ -1824,7 +2071,7 @@ enum GameImageCache {
             // now-cleared Image).
             if (!liveSet) return false;
             if (liveSet.has(bm)) { sweepLiveSkipped++; return false; }
-            if (clearImageAndCanvas(bm)) { imagesFreedTotal++; return 'image'; }
+            if (clearImageAndCanvas(bm, path)) { imagesFreedTotal++; return 'image'; }
             return false;
           }
           // No BaseTexture.
@@ -1835,7 +2082,7 @@ enum GameImageCache {
             // counter.
             if (!liveSet) return false;
             if (liveSet.has(bm)) { sweepLiveSkipped++; return false; }
-            if (clearImageAndCanvas(bm)) { canvasFreedTotal++; return 'canvas'; }
+            if (clearImageAndCanvas(bm, path)) { canvasFreedTotal++; return 'canvas'; }
             return false;
           }
           // WebGL path, no BaseTexture (build 64, unchanged):
@@ -1845,7 +2092,7 @@ enum GameImageCache {
           // the first time was requested within the last frame
           // or two, so it is the NEWEST entry, not an
           // eviction candidate.
-          if (clearImageAndCanvas(bm)) { canvasFreedTotal++; return 'canvas'; }
+          if (clearImageAndCanvas(bm, path)) { canvasFreedTotal++; return 'canvas'; }
           return false;
         } catch (e) { noteEvictCaught('destroyBitmap', e); return false; }
       }
@@ -1899,6 +2146,7 @@ enum GameImageCache {
       var lastImmediateSyncAt = 0;
       function maybeEvictSync(im, bm, folder) {
         try {
+          if (bisectPass) return; // Build 109 E: no sync eviction.
           // Build 66: never let a warm-up load trigger a sync
           // eviction — the warm-up checks the cap itself, and
           // its loads are opportunistic, not load pressure.
@@ -2136,6 +2384,47 @@ enum GameImageCache {
           try { out.laLoaded = laLoadedTotal; } catch (e) {}
           try { out.laSplitFail = laSplitFailTotal; } catch (e) {}
           try { out.guardSkipFrame = guardSkipFrame; } catch (e) {}
+          // Build 109: one atomic snapshot — timestamp plus
+          // cache numbers read inside this same call, so the
+          // heap line never mixes sampling instants (Claude
+          // point 1). Plus bisect state and instrumentation.
+          try { out.snapAt = Date.now(); } catch (e) {}
+          try {
+            var cn = cacheNumbers();
+            if (cn) {
+              out.cacheItems = cn.items;
+              out.cachePx = cn.pixels;
+              out.cacheReserved = cn.reserved;
+            }
+          } catch (e) {}
+          try { out.bisect = bisectText(); } catch (e) {}
+          try { out.clearRegistry = clearPathCounts.registry; } catch (e) {}
+          try { out.clearCache = clearPathCounts.cache; } catch (e) {}
+          try { out.clearTruncate = clearPathCounts.truncate; } catch (e) {}
+          try { out.clearEngine = clearPathCounts.engine; } catch (e) {}
+          try { out.clearImgCalls = clearImgCallsTotal; } catch (e) {}
+          try { out.poolPush = poolPushTotal; } catch (e) {}
+          try { out.poolPop = poolPopNetTotal; } catch (e) {}
+          try { out.poolLen = poolLenNow(); } catch (e) {}
+          try { out.tagMismatch = tagMismatchTotal; } catch (e) {}
+          try { out.tagOwnerDead = tagOwnerDeadTotal; } catch (e) {}
+          try { out.drawImgCalls = drawImgCallsTotal; } catch (e) {}
+          try { out.drawImgSeq = drawImgSeqTotal; } catch (e) {}
+          try { out.bltSeq = bltSeqTotal; } catch (e) {}
+          try { out.probeBlack = probeBlackTotal; } catch (e) {}
+          try { out.probeLit = probeLitTotal; } catch (e) {}
+          try { out.probeErr = probeErrTotal; } catch (e) {}
+          try { out.probeState = probeState; } catch (e) {}
+          try { out.presRing = presentedRing.join(','); } catch (e) {}
+          try {
+            var rUrls = 0, rMax = 0;
+            for (var rk in reloadCountByUrl) {
+              rUrls++;
+              if (reloadCountByUrl[rk] > rMax) rMax = reloadCountByUrl[rk];
+            }
+            out.refetchUrls = rUrls;
+            out.refetchMax = rMax;
+          } catch (e) {}
           return JSON.stringify(out);
         } catch (e) { return null; }
       };
@@ -2511,6 +2800,7 @@ enum GameImageCache {
       }
       function maybeLookahead(url, source) {
         try {
+          if (!lookaheadActive) return; // Build 109 B/E.
           if (lookaheadLoading) return;
           var parsed = parseSequenceUrl(url);
           if (!parsed) return;
@@ -2675,6 +2965,9 @@ enum GameImageCache {
               if (!it) continue;
               // Build 66: hot URLs are exempt from eviction.
               if (hotSet[k]) continue;
+              // Build 109 D: sequence entries are never
+              // eviction victims (entry kept, image kept).
+              if (bisectSeqEvictOff && isSeqUrl(k)) continue;
               var bm = it.bitmap || null;
               var ready = true;
               try { ready = bm && typeof bm.isReady === 'function' ? bm.isReady() : true; } catch (e) { ready = false; }
@@ -2703,7 +2996,7 @@ enum GameImageCache {
               var deleted = false;
               try { deleted = delete items[list[i].key]; } catch (e) { deleted = false; }
               if (!deleted) continue;
-              try { var dr = destroyBitmap(list[i].bm, liveSet, canvasMode); if (dr === 'texture') sweepDestroyed++; else if (dr === 'canvas') sweepCanvasFreed++; else if (dr === 'image') sweepImagesFreed++; } catch (e) {}
+              try { var dr = destroyBitmap(list[i].bm, liveSet, canvasMode, 'cache'); if (dr === 'texture') sweepDestroyed++; else if (dr === 'canvas') sweepCanvasFreed++; else if (dr === 'image') sweepImagesFreed++; } catch (e) {}
               n--; p -= list[i].px; evicted++;
             }
             return evicted;
@@ -2718,6 +3011,7 @@ enum GameImageCache {
             var mzList = [];
             cache.forEach(function (v, kk) {
               if (hotSet[kk]) return;
+              if (bisectSeqEvictOff && isSeqUrl(kk)) return; // Build 109 D.
               var bm2 = (v && v.bitmap) ? v.bitmap : v;
               var rdy2 = true;
               try { rdy2 = bm2 && typeof bm2.isReady === 'function' ? bm2.isReady() : true; } catch (e) { rdy2 = false; }
@@ -2738,7 +3032,7 @@ enum GameImageCache {
               var didDelete = false;
               try { didDelete = cache.delete(mzList[j].key); } catch (e) { didDelete = false; }
               if (!didDelete) continue;
-              try { var dr2 = destroyBitmap(mzList[j].bm, liveSet, canvasMode); if (dr2 === 'texture') sweepDestroyed++; else if (dr2 === 'canvas') sweepCanvasFreed++; else if (dr2 === 'image') sweepImagesFreed++; } catch (e) {}
+              try { var dr2 = destroyBitmap(mzList[j].bm, liveSet, canvasMode, 'cache'); if (dr2 === 'texture') sweepDestroyed++; else if (dr2 === 'canvas') sweepCanvasFreed++; else if (dr2 === 'image') sweepImagesFreed++; } catch (e) {}
               evicted++; over--;
             }
             return evicted;
@@ -2842,6 +3136,8 @@ enum GameImageCache {
               for (var hi = 0; hi < keys.length; hi++) { if (hotSet[keys[hi]]) { hot = true; break; } }
             }
             if (hot) continue;
+            // Build 109 D: sequence bitmaps are never victims.
+            if (bisectSeqEvictOff && isSeqUrl(b._url)) continue;
             var px = 0;
             try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
             var touch = 0;
@@ -2884,7 +3180,7 @@ enum GameImageCache {
               }
             }
             var dr = null;
-            try { dr = destroyBitmap(victim.bm, liveSet, canvasMode); } catch (e) { dr = null; }
+            try { dr = destroyBitmap(victim.bm, liveSet, canvasMode, 'registry'); } catch (e) { dr = null; }
             if (dr) {
               sweepRegFreed++;
               try { regFreedTotal++; } catch (e) {}
@@ -2923,6 +3219,11 @@ enum GameImageCache {
         try { sweepLastStart = Date.now(); } catch (e) {}
         sweepBusy = true;
         try {
+          // Build 109 E: pass-through — tick stamps above stay
+          // truthful, but no GC-idle clamp, release, or
+          // eviction runs. The clear-count wrapper still
+          // installs (observation).
+          if (bisectPass) { try { tryInstallClearHook(); } catch (e) {} return; }
           try { applyPixiGCIdle(); } catch (e) {}
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
           if (!im || typeof im.releaseReservation !== 'function') return;
@@ -2938,6 +3239,7 @@ enum GameImageCache {
           // Build 102: same retry for the blt touch hook.
           try { tryInstallTruncateHook(); } catch (e) {}
           try { tryInstallBltTouchHook(); } catch (e) {}
+          try { tryInstallClearHook(); } catch (e) {}
           var now = Date.now();
           var staleMs = 60000;
           var released = [];
@@ -2948,7 +3250,16 @@ enum GameImageCache {
               var t = lastLoad[rec.files[i]];
               if (t && (now - t) < staleMs) { fresh = true; break; }
             }
-            if (!fresh) released.push(id);
+            // Build 109 D: never release a reservation holding
+            // sequence files (release would expose them to the
+            // engine truncate; D means sequence eviction off).
+            var hasSeq = false;
+            if (bisectSeqEvictOff) {
+              for (var si = 0; si < rec.files.length; si++) {
+                if (String(rec.files[si]).indexOf('Special__actionSeq') !== -1) { hasSeq = true; break; }
+              }
+            }
+            if (!fresh && !hasSeq) released.push(id);
           }
           for (var j = 0; j < released.length; j++) {
             try { im.releaseReservation(released[j]); } catch (e) {}
@@ -3060,6 +3371,10 @@ enum GameImageCache {
       var bitmapWrapTimer = null;
       function tryInstallBitmapWrap() {
         try {
+          // Build 109 E: no constructor replacement in
+          // pass-through (registration is behaviour-adjacent);
+          // counting wrappers still install.
+          if (bisectPass) { try { tryInstallBltTouchHook(); } catch (e) {} try { tryInstallClearHook(); } catch (e) {} return; }
           if (bitmapWrapInstalled) return;
           var B = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
           if (!B || typeof B !== 'function') {
@@ -3084,6 +3399,7 @@ enum GameImageCache {
           // Build 102 — hook blt / bltImage so a bitmap being
           // DRAWN refreshes its registry touch (see below).
           try { tryInstallBltTouchHook(); } catch (e) {}
+          try { tryInstallClearHook(); } catch (e) {}
         } catch (e) {}
       }
 
@@ -3123,8 +3439,26 @@ enum GameImageCache {
                 // Build 103 E — count wrapped blt calls, so the
                 // heap line can say whether the hook ever fires.
                 try { bltTouchHookCalls++; } catch (e) {}
-                try { touchRegistryBitmap(this); } catch (e) {}
-                try { if (source) touchRegistryBitmap(source); } catch (e) {}
+                // Build 109: draw-source sequence count +
+                // presented ring (observation in every switch
+                // position, including E).
+                try {
+                  if (source && typeof source === 'object' && isSeqUrl(source._url)) {
+                    bltSeqTotal++;
+                    var bParsed = parseSequenceUrl(source._url);
+                    if (bParsed) {
+                      var bImg = null;
+                      try { bImg = source._image || null; } catch (e) { bImg = null; }
+                      notePresented(bParsed.num, !!(bImg && bImg.complete),
+                        (bImg && typeof bImg.naturalWidth === 'number' ? bImg.naturalWidth : -1),
+                        bImg ? '1' : '?');
+                    }
+                  }
+                } catch (e) {}
+                if (!bisectPass) {
+                  try { touchRegistryBitmap(this); } catch (e) {}
+                  try { if (source) touchRegistryBitmap(source); } catch (e) {}
+                }
                 // Build 106: stamp the SOURCE as presented (the
                 // sequence frame being shown) for Tier A victim
                 // order, and stream lookahead ahead of it. The
@@ -3133,7 +3467,7 @@ enum GameImageCache {
                 // stamp uses drawNow(), the guard draw clock, so
                 // presentedAt values stay comparable.
                 try {
-                  if (source && typeof source === 'object') {
+                  if (source && typeof source === 'object' && !bisectPass) {
                     source.__iosrpgmPresentedAt = drawNow();
                     if (typeof source._url === 'string' && source._url) {
                       noteKnownFrameUrl(source._url, source);
@@ -3179,6 +3513,7 @@ enum GameImageCache {
       var truncateHookInstalled = false;
       function tryInstallTruncateHook() {
         try {
+          if (bisectPass) return; // Build 109 E: engine truncate untouched.
           if (truncateHookInstalled) return;
           var IC = (typeof window.ImageCache !== 'undefined') ? window.ImageCache : null;
           if (!IC || !IC.prototype || typeof IC.prototype._truncateCache !== 'function') return;
@@ -3206,6 +3541,7 @@ enum GameImageCache {
                 try {
                   if (cacheHasKey(this, key)) continue;
                   if (hotSet[key]) continue;
+                  if (bisectSeqEvictOff && isSeqUrl(key)) continue; // Build 109 D.
                   var bm = before[key];
                   if (!bm) continue;
                   if (canvasMode) {
@@ -3227,7 +3563,7 @@ enum GameImageCache {
                     if (bmp >= LARGE_PX && presentedAtOf(bm) === null) continue;
                   } catch (e) {}
                   var dr = null;
-                  try { dr = destroyBitmap(bm, liveSet, canvasMode); } catch (e) { dr = null; }
+                  try { dr = destroyBitmap(bm, liveSet, canvasMode, 'truncate'); } catch (e) { dr = null; }
                   if (dr) { try { truncateFreedTotal++; } catch (e) {} }
                 } catch (e) { continue; }
               }
@@ -3250,7 +3586,7 @@ enum GameImageCache {
           clearInterval(bootTimer);
           if (sweepInstalled) return;
           sweepInstalled = true;
-          try { applyPixiGCIdle(); } catch (e) {}
+          if (!bisectPass) { try { applyPixiGCIdle(); } catch (e) {} }
           var origReserve = im.reserveBitmap;
           var origLoad = im.loadBitmap;
           im.reserveBitmap = function (folder, filename, hue, smooth, reservationId) {
@@ -3262,7 +3598,7 @@ enum GameImageCache {
             // reservation is NOT recorded and the load is NOT
             // counted toward the hot set (nothing was
             // reserved or loaded).
-            if (isActionSeqFolder(folder)) {
+            if (deferActive && isActionSeqFolder(folder)) {
               return actionSeqPlaceholder();
             }
             try {
@@ -3285,8 +3621,11 @@ enum GameImageCache {
             // lookahead targeting.
             try { if (rr && typeof rr._url === 'string') noteKnownFrameUrl(rr._url, rr); } catch (e) {}
             // Build 66: count the load toward the hot set.
-            try { noteHotLoad(im, folder, filename, hue, rr); } catch (e) {}
-            try { maybeEvictSync(im, rr, folder); } catch (e) {}
+            // Build 109 E: no hot counting/reserving, no sync.
+            if (!bisectPass) {
+              try { noteHotLoad(im, folder, filename, hue, rr); } catch (e) {}
+              try { maybeEvictSync(im, rr, folder); } catch (e) {}
+            }
             return rr;
           };
           im.loadBitmap = function (folder, filename, hue, smooth) {
@@ -3326,7 +3665,7 @@ enum GameImageCache {
                 // a known-URL preload burst it otherwise churns
                 // the protection budget and lets eviction free
                 // the retained head.
-                if (wasKnown && parsedLoad && loadPaceAllows(parsedLoad.prefix, Date.now())) {
+                if (!bisectPass && wasKnown && parsedLoad && loadPaceAllows(parsedLoad.prefix, Date.now())) {
                   protectBitmapElement(rl, 1500);
                 }
               } else if (rl && typeof rl._url === 'string') {
@@ -3334,8 +3673,10 @@ enum GameImageCache {
               }
             } catch (e) {}
             // Build 66: count the load toward the hot set.
-            try { noteHotLoad(im, folder, filename, hue, rl); } catch (e) {}
-            try { maybeEvictSync(im, rl, folder); } catch (e) {}
+            if (!bisectPass) {
+              try { noteHotLoad(im, folder, filename, hue, rl); } catch (e) {}
+              try { maybeEvictSync(im, rl, folder); } catch (e) {}
+            }
             // Build 106: loadBitmap of a sequence frame is the
             // presentation signal (Drill's updateParentBitmap
             // loads the current frame every frame change) —
@@ -3364,6 +3705,7 @@ enum GameImageCache {
           // (free-on-delete). The sweep retries the install
           // if ImageCache was not defined yet.
           try { tryInstallTruncateHook(); } catch (e) {}
+          try { tryInstallClearHook(); } catch (e) {}
           window.__iosrpgmInstallBitmapWrap = tryInstallBitmapWrap;
           // Build 102 — harness hook for the blt touch hook
           // (the game never calls it).
@@ -3394,14 +3736,17 @@ enum GameImageCache {
           // loading by then). Exposed as __iosrpgmWarmHotSet
           // for the harness; the game never calls it.
           window.__iosrpgmWarmHotSet = tryWarmup;
-          setTimeout(tryWarmup, 2000);
+          if (!bisectPass) setTimeout(tryWarmup, 2000);
           // Harness hook: run one sweep on demand and return
           // the stats. The game never calls it.
           window.__iosrpgmSweepNow = function () {
             try { sweep(); } catch (e) {}
             try { return window.__iosrpgmCacheStats(); } catch (e) { return null; }
           };
-          send('memory', 'cache sweeper installed (cap ' + MAX_ITEMS + ' items / ' + (MAX_PX / 1000000) + 'M px, sweep ' + (SWEEP_MS / 1000) + 's; ' + cacheStatsText() + ')');
+          send('memory', 'cache sweeper installed (cap ' + MAX_ITEMS + ' items / ' + (MAX_PX / 1000000) + 'M px, sweep ' + (SWEEP_MS / 1000) + 's; bisect=' + bisectText() + '; ' + cacheStatsText() + ')');
+          if (bisectSeqEvictOff || bisectPass) {
+            send('memory', 'bisect warning: D/E active — memory unbounded, keep this run short (~60 s)');
+          }
         } catch (e) { clearInterval(bootTimer); }
       }, 100);
     })();

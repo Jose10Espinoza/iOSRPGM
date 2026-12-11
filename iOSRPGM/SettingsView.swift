@@ -54,6 +54,9 @@ struct SettingsView: View {
                 if sectionMatches("import saves backup convert media storage") {
                     importSavesSection
                 }
+                if sectionMatches("bisect debug animation black screen reserve lookahead guard eviction pass-through cache") {
+                    bisectSection
+                }
                 if sectionMatches("about app version platform memory libraries reset defaults build") {
                     aboutSection
                 }
@@ -98,6 +101,7 @@ struct SettingsView: View {
         sectionMatches("playing gamepad rotate scaling auto-rotate screen fit fill keyboard keybinds haptics touch")
             || sectionMatches("appearance dark light system mode layout grid list")
             || sectionMatches("import saves backup convert media storage")
+            || sectionMatches("bisect debug animation black screen reserve lookahead guard eviction pass-through cache")
             || sectionMatches("about app version platform memory libraries reset defaults build")
     }
 
@@ -221,6 +225,25 @@ struct SettingsView: View {
             Text("Import & Saves")
         } footer: {
             Text("Converting media at import makes each game's audio and movies playable files on disk — .ogg audio becomes .m4a and .webm movies become .mp4, both converted on the phone in one pass — so they play natively. When it's off, imports skip conversion and the game relies on the built-in decoder for audio while playing, and its title movies won't play at all. Auto backup saves a copy of your save data to Files (Documents/Saves) every time a game starts.")
+        }
+    }
+
+    // MARK: - Animation bisect (build 109)
+
+    /// Claude's bisect: one switch per suspect part of the
+    /// image-cache layer. All off = build 107 behaviour. Each
+    /// change is logged and applies at the next game launch.
+    private var bisectSection: some View {
+        Section {
+            Toggle("A: Reserve deferral OFF", isOn: $settings.bisectReserveDeferralOff)
+            Toggle("B: Lookahead OFF", isOn: $settings.bisectLookaheadOff)
+            Toggle("C: DrawImage guard OFF", isOn: $settings.bisectDrawImageGuardOff)
+            Toggle("D: Sequence eviction OFF", isOn: $settings.bisectSequenceEvictionOff)
+            Toggle("E: Cache pass-through", isOn: $settings.bisectCachePassThrough)
+        } header: {
+            Text("Animation Bisect (Debug)")
+        } footer: {
+            Text("For the black-screen animation test. All switches off is the normal behaviour. Turn ONE on, reopen the game, run the scene about 60 seconds, and note black or not — the switch state is written to the debug log at launch and on every change. D and E leave memory unbounded, so keep those runs short or iOS may kill the game. C can bring back the drawImage crash. Changes apply when the game is next opened.")
         }
     }
 

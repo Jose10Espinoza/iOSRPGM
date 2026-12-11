@@ -492,6 +492,23 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 109: animation bisect kill switches (Claude
+        // design). Flags are injected BEFORE the cache script
+        // reads them at document start; defaults are all
+        // features on (build 107 behaviour). The state is
+        // logged at every game launch so one debug log can
+        // cover several bisect runs; D/E also log the OOM
+        // warning (memory unbounded, short runs only).
+        let bisect = AppSettings.shared
+        DebugLog.log("bisect switches at game launch: \(bisect.bisectStateText)")
+        if bisect.bisectSequenceEvictionOff || bisect.bisectCachePassThrough {
+            DebugLog.log("bisect warning: D/E active — memory unbounded, keep this run short (~60 s) or iOS may kill the game")
+        }
+        config.userContentController.addUserScript(WKUserScript(
+            source: "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough)};",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         config.userContentController.addUserScript(WKUserScript(
             source: GameImageCache.script,
             injectionTime: .atDocumentStart,
@@ -907,13 +924,21 @@ final class GamePlayer: ObservableObject {
     /// still alive; the evaluate is async, so the line lands at
     /// the end of the log.
     func logHeapAtExit() {
+        // Build 109: capture app memory + server bytes now,
+        // while the server is alive; the evaluate is async.
+        let sample = currentMemorySample()
+        let foot = GameMemoryDiagnostics.currentFootprintMB()
+        let serverBytes = server.bytesServedTotal
+        let imageBytes = server.imageBytesServedTotal
         webView.evaluateJavaScript(GameMemoryDiagnostics.heapScript) { result, _ in
             guard let text = result as? String,
-                  let reading = GameMemoryDiagnostics.parse(text, at: Date()) else {
+                  var reading = GameMemoryDiagnostics.parse(text, at: Date()) else {
                 DebugLog.log("memory heap at exit: unavailable (web view gone)")
                 return
             }
-            DebugLog.log("memory heap at exit: \(GameMemoryDiagnostics.describe(reading))")
+            reading.availMB = sample.availableMB
+            reading.footMB = foot
+            DebugLog.log("memory heap at exit: \(GameMemoryDiagnostics.describe(reading)) serverBytes=\(serverBytes) imageBytes=\(imageBytes)")
         }
     }
 
@@ -1210,8 +1235,12 @@ final class GamePlayer: ObservableObject {
             // Sampled once per poll, so the two lines match.
             let sample = self.currentMemorySample()
             let folders = self.server.postBurstFolderCounts
-            DebugLog.log(GameMemoryDiagnostics.healthLine(for: reading, postBurstFolders: folders, memory: sample))
-            DebugLog.logError(GameMemoryDiagnostics.healthLine(for: reading, postBurstFolders: folders, memory: sample))
+            let health = GameMemoryDiagnostics.healthLine(
+                for: reading, postBurstFolders: folders, memory: sample,
+                serverBytes: self.server.bytesServedTotal,
+                imageBytes: self.server.imageBytesServedTotal)
+            DebugLog.log(health)
+            DebugLog.logError(health)
         }
     }
 
@@ -1219,7 +1248,11 @@ final class GamePlayer: ObservableObject {
         guard didLoadGame else { return }
         webView.evaluateJavaScript(GameMemoryDiagnostics.heapScript) { [weak self] result, _ in
             guard let self, let text = result as? String,
-                  let reading = GameMemoryDiagnostics.parse(text, at: Date()) else { return }
+                  var reading = GameMemoryDiagnostics.parse(text, at: Date()) else { return }
+            // Build 109: measured app headroom + footprint ride
+            // the heap line next to the nominal-px counters.
+            reading.availMB = self.currentMemorySample().availableMB
+            reading.footMB = GameMemoryDiagnostics.currentFootprintMB()
             self.lastHeapReading = reading
             if !reading.hasPerfMemory, !self.perfMemoryUnavailableLogged {
                 self.perfMemoryUnavailableLogged = true
@@ -1232,8 +1265,12 @@ final class GamePlayer: ObservableObject {
                 // flood), so the memory diagnostic survives even
                 // when the main log is full of http 200 lines.
                 // Same pattern as the choice-fade lines.
-                DebugLog.log(GameMemoryDiagnostics.line(for: reading))
-                DebugLog.logError(GameMemoryDiagnostics.line(for: reading))
+                let heapLine = GameMemoryDiagnostics.line(
+                    for: reading,
+                    serverBytes: self.server.bytesServedTotal,
+                    imageBytes: self.server.imageBytesServedTotal)
+                DebugLog.log(heapLine)
+                DebugLog.logError(heapLine)
             }
         }
     }
@@ -1266,7 +1303,9 @@ final class GamePlayer: ObservableObject {
             memory: currentMemorySample(),
             folderCounts: server.cumulativeFolderCounts,
             oversizeCount: server.oversizeImageCount,
-            oversizePx: server.oversizeImageTotalPx
+            oversizePx: server.oversizeImageTotalPx,
+            serverBytes: server.bytesServedTotal,
+            imageBytes: server.imageBytesServedTotal
         )
         for line in lines { DebugLog.log(line) }
         // Build 63: the termination block ALSO rides the errors

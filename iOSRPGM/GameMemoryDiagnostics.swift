@@ -328,6 +328,37 @@ enum GameMemoryDiagnostics {
               if (typeof ps.laLoaded === 'number') out.laLoaded = ps.laLoaded;
               if (typeof ps.laSplitFail === 'number') out.laSplitFail = ps.laSplitFail;
               if (typeof ps.guardSkipFrame === 'number') out.guardSkipFrame = ps.guardSkipFrame;
+              // Build 109: bisect + instrumentation (Claude
+              // design) — atomic snapshot timestamp + cache
+              // numbers read inside the same PixiStores call,
+              // switch state, per-path clear counters, pool
+              // push/pop, tag mismatch, draw sources, pixel
+              // probe, presented ring, exact re-fetch counts.
+              if (typeof ps.snapAt === 'number') out.snapAt = ps.snapAt;
+              if (typeof ps.cacheItems === 'number') out.imageCache = ps.cacheItems;
+              if (typeof ps.cachePx === 'number') out.cachePixels = ps.cachePx;
+              if (typeof ps.cacheReserved === 'number') out.cacheReserved = ps.cacheReserved;
+              if (typeof ps.bisect === 'string') out.bisect = ps.bisect;
+              if (typeof ps.clearRegistry === 'number') out.clearRegistry = ps.clearRegistry;
+              if (typeof ps.clearCache === 'number') out.clearCache = ps.clearCache;
+              if (typeof ps.clearTruncate === 'number') out.clearTruncate = ps.clearTruncate;
+              if (typeof ps.clearEngine === 'number') out.clearEngine = ps.clearEngine;
+              if (typeof ps.clearImgCalls === 'number') out.clearImgCalls = ps.clearImgCalls;
+              if (typeof ps.poolPush === 'number') out.poolPush = ps.poolPush;
+              if (typeof ps.poolPop === 'number') out.poolPop = ps.poolPop;
+              if (typeof ps.poolLen === 'number') out.poolLen = ps.poolLen;
+              if (typeof ps.tagMismatch === 'number') out.tagMismatch = ps.tagMismatch;
+              if (typeof ps.tagOwnerDead === 'number') out.tagOwnerDead = ps.tagOwnerDead;
+              if (typeof ps.drawImgCalls === 'number') out.drawImgCalls = ps.drawImgCalls;
+              if (typeof ps.drawImgSeq === 'number') out.drawImgSeq = ps.drawImgSeq;
+              if (typeof ps.bltSeq === 'number') out.bltSeq = ps.bltSeq;
+              if (typeof ps.probeBlack === 'number') out.probeBlack = ps.probeBlack;
+              if (typeof ps.probeLit === 'number') out.probeLit = ps.probeLit;
+              if (typeof ps.probeErr === 'number') out.probeErr = ps.probeErr;
+              if (typeof ps.probeState === 'string') out.probeState = ps.probeState;
+              if (typeof ps.presRing === 'string') out.presRing = ps.presRing;
+              if (typeof ps.refetchUrls === 'number') out.refetchUrls = ps.refetchUrls;
+              if (typeof ps.refetchMax === 'number') out.refetchMax = ps.refetchMax;
             }
           }
         } catch (e) {}
@@ -426,6 +457,38 @@ enum GameMemoryDiagnostics {
         let laLoaded: Int?
         let laSplitFail: Int?
         let guardSkipFrame: Int?
+        // Build 109: bisect state + instrumentation (nil when
+        // the sweeper is not installed yet, or the page predates
+        // build 109). snapAt is the JS snapshot timestamp (ms),
+        // so every counter in the line is one atomic read.
+        let snapAt: Int?
+        let bisectState: String?
+        let clearRegistry: Int?
+        let clearCache: Int?
+        let clearTruncate: Int?
+        let clearEngine: Int?
+        let clearImgCalls: Int?
+        let poolPush: Int?
+        let poolPop: Int?
+        let poolLen: Int?
+        let tagMismatch: Int?
+        let tagOwnerDead: Int?
+        let drawImgCalls: Int?
+        let drawImgSeq: Int?
+        let bltSeq: Int?
+        let probeBlack: Int?
+        let probeLit: Int?
+        let probeErr: Int?
+        let probeState: String?
+        let presRing: String?
+        let refetchUrls: Int?
+        let refetchMax: Int?
+        /// Build 109: app-process memory at poll time, set by
+        /// the caller (os_proc_available_memory + mach
+        /// footprint) so the heap line carries measured
+        /// headroom next to the nominal-px counters.
+        var availMB: Double? = nil
+        var footMB: Double? = nil
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
     }
@@ -481,6 +544,28 @@ enum GameMemoryDiagnostics {
             laTriggers: count("laTriggers"), laLoaded: count("laLoaded"),
             laSplitFail: count("laSplitFail"),
             guardSkipFrame: count("guardSkipFrame"),
+            snapAt: count("snapAt"),
+            bisectState: str("bisect"),
+            clearRegistry: count("clearRegistry"),
+            clearCache: count("clearCache"),
+            clearTruncate: count("clearTruncate"),
+            clearEngine: count("clearEngine"),
+            clearImgCalls: count("clearImgCalls"),
+            poolPush: count("poolPush"),
+            poolPop: count("poolPop"),
+            poolLen: count("poolLen"),
+            tagMismatch: count("tagMismatch"),
+            tagOwnerDead: count("tagOwnerDead"),
+            drawImgCalls: count("drawImgCalls"),
+            drawImgSeq: count("drawImgSeq"),
+            bltSeq: count("bltSeq"),
+            probeBlack: count("probeBlack"),
+            probeLit: count("probeLit"),
+            probeErr: count("probeErr"),
+            probeState: str("probeState"),
+            presRing: str("presRing"),
+            refetchUrls: count("refetchUrls"),
+            refetchMax: count("refetchMax"),
             at: date
         )
     }
@@ -633,6 +718,32 @@ enum GameMemoryDiagnostics {
         if let laLoaded = reading.laLoaded { parts.append("laLoaded=\(laLoaded)") }
         if let laSplitFail = reading.laSplitFail { parts.append("laSplitFail=\(laSplitFail)") }
         if let guardSkipFrame = reading.guardSkipFrame { parts.append("guardSkipFrame=\(guardSkipFrame)") }
+        // Build 109: bisect + instrumentation, appended after
+        // the build-107 group. bisect is the switch state
+        // (feature on/OFF), snapAt the atomic snapshot time.
+        if let bisect = reading.bisectState { parts.append("bisect=\(bisect)") }
+        if let snapAt = reading.snapAt { parts.append("snapAt=\(snapAt)") }
+        if let v = reading.clearRegistry { parts.append("clearReg=\(v)") }
+        if let v = reading.clearCache { parts.append("clearCache=\(v)") }
+        if let v = reading.clearTruncate { parts.append("clearTrunc=\(v)") }
+        if let v = reading.clearEngine { parts.append("clearEngine=\(v)") }
+        if let v = reading.clearImgCalls { parts.append("clearImgCalls=\(v)") }
+        if let v = reading.poolPush { parts.append("poolPush=\(v)") }
+        if let v = reading.poolPop { parts.append("poolPop=\(v)") }
+        if let v = reading.poolLen { parts.append("poolLen=\(v)") }
+        if let v = reading.tagMismatch { parts.append("tagMismatch=\(v)") }
+        if let v = reading.tagOwnerDead { parts.append("tagOwnerDead=\(v)") }
+        if let v = reading.drawImgCalls { parts.append("drawImg=\(v)") }
+        if let v = reading.drawImgSeq { parts.append("drawImgSeq=\(v)") }
+        if let v = reading.bltSeq { parts.append("bltSeq=\(v)") }
+        if let b = reading.probeBlack, let l = reading.probeLit, let e = reading.probeErr {
+            parts.append("probe=black:\(b),lit:\(l),err:\(e):\(reading.probeState ?? "?")")
+        }
+        if let ring = reading.presRing, !ring.isEmpty { parts.append("presRing=\(ring)") }
+        if let v = reading.refetchUrls { parts.append("refetchUrls=\(v)") }
+        if let v = reading.refetchMax { parts.append("refetchMax=\(v)") }
+        if let avail = reading.availMB { parts.append("availMB=\(formatMB(avail))") }
+        if let foot = reading.footMB { parts.append("footMB=\(formatMB(foot))") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
         if let renderer = reading.rendererType { parts.append("renderer=\(renderer)") }
         if let texGC = reading.textureGCPresent { parts.append("texGC=\(texGC)") }
@@ -662,7 +773,7 @@ enum GameMemoryDiagnostics {
     /// passes them. Both new parameters default to empty /
     /// nil, so a caller that passes only the reading gets
     /// the build-68 line plus the new counters.
-    static func healthLine(for reading: Reading, postBurstFolders: [(String, Int)] = [], memory: AppMemorySample? = nil) -> String {
+    static func healthLine(for reading: Reading, postBurstFolders: [(String, Int)] = [], memory: AppMemorySample? = nil, serverBytes: UInt64? = nil, imageBytes: UInt64? = nil) -> String {
         var parts: [String] = []
         if let evicted = reading.evictionsTotal { parts.append("evicted=\(evicted)") }
         if let freed = reading.imagesFreed { parts.append("imagesFreed=\(freed)") }
@@ -701,6 +812,16 @@ enum GameMemoryDiagnostics {
             parts.append("peakMB=\(formatMB(memory.peakFootprintMB))")
             parts.append("lowAvailMB=\(formatMB(memory.lowestAvailableMB))")
         }
+        // Build 109: bisect state, pixel-probe verdict, tag
+        // mismatch, engine-initiated clears, server bytes.
+        if let bisect = reading.bisectState { parts.append("bisect=\(bisect)") }
+        if let b = reading.probeBlack, let l = reading.probeLit, let e = reading.probeErr {
+            parts.append("probe=black:\(b),lit:\(l),err:\(e):\(reading.probeState ?? "?")")
+        }
+        if let v = reading.tagMismatch { parts.append("tagMismatch=\(v)") }
+        if let v = reading.clearEngine { parts.append("clearEngine=\(v)") }
+        if let serverBytes { parts.append("serverBytes=\(serverBytes)") }
+        if let imageBytes { parts.append("imageBytes=\(imageBytes)") }
         return "memory freeing health: " + (parts.isEmpty ? "no freeing data yet" : parts.joined(separator: " "))
     }
 
@@ -717,8 +838,11 @@ enum GameMemoryDiagnostics {
 
     /// The one line a poll writes when the reading is worth
     /// logging.
-    static func line(for reading: Reading) -> String {
-        "memory heap: \(describe(reading))"
+    static func line(for reading: Reading, serverBytes: UInt64? = nil, imageBytes: UInt64? = nil) -> String {
+        var text = "memory heap: \(describe(reading))"
+        if let serverBytes { text += " serverBytes=\(serverBytes)" }
+        if let imageBytes { text += " imageBytes=\(imageBytes)" }
+        return text
     }
 
     /// The termination block: one line per fact the next
@@ -743,7 +867,9 @@ enum GameMemoryDiagnostics {
         memory: AppMemorySample? = nil,
         folderCounts: [(String, Int)] = [],
         oversizeCount: Int? = nil,
-        oversizePx: Int? = nil
+        oversizePx: Int? = nil,
+        serverBytes: UInt64? = nil,
+        imageBytes: UInt64? = nil
     ) -> [String] {
         var lines: [String] = []
         lines.append("memory termination report: uptime=\(uptimeSeconds)s since player opened")
@@ -777,6 +903,12 @@ enum GameMemoryDiagnostics {
         }
         if let oversizeCount {
             lines.append("memory termination report: oversize images ≥1M nominal px: \(oversizeCount) unique path(s), \(oversizePx ?? 0) px total (diagnostic only — no downscaling)")
+        }
+        // Build 109: body bytes the local server handed WebKit
+        // (total + image subset) — bounds the encoded bytes
+        // WebKit may retain, which no counter saw before.
+        if let serverBytes {
+            lines.append("memory termination report: server bytes served=\(serverBytes) total, \(imageBytes ?? 0) image")
         }
         return lines
     }
