@@ -308,8 +308,8 @@ struct GameDetailView: View {
             playHeight: 72 * scale, playFontSize: font(19, scale),
             healthTitleSize: font(21, scale), chipHeight: 58 * scale,
             chipTitleSize: font(14, scale), chipValueSize: font(15, scale),
-            tileHeight: 80 * scale, gridIconSize: font(27, scale),
-            gridLabelSize: font(15, scale), reportHeight: 72 * scale,
+            tileHeight: 80 * scale, gridIconSize: font(25, scale),
+            gridLabelSize: font(14, scale), reportHeight: 72 * scale,
             reportFontSize: font(16, scale), cardPadding: 16 * scale,
             columnHeight: 0)
     }
@@ -526,9 +526,9 @@ struct GameDetailView: View {
     /// mockup height with 14pt row/column spacing.
     private func actionGrid(_ m: DetailMetrics) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 14) {
-            gridButton(m, title: "Manage Saves", systemImage: "square.and.arrow.down") { showSaves = true }
+            gridButton(m, title: "Manage\nSaves", systemImage: "square.and.arrow.down") { showSaves = true }
             gridButton(m, title: "Plugins", systemImage: "puzzlepiece") { showPlugins = true }
-            gridButton(m, title: "Game Settings", systemImage: "slider.horizontal.3") { showGameSettings = true }
+            gridButton(m, title: "Game\nSettings", systemImage: "slider.horizontal.3") { showGameSettings = true }
             gridButton(m, title: "Gallery", systemImage: "photo.on.rectangle") { showGallery = true }
             gridButton(m, title: "Mods", systemImage: "puzzlepiece.extension") { showMods = true }
             gridButton(
@@ -574,19 +574,32 @@ struct GameDetailView: View {
     /// Settings) instead of shrinking to one line; the
     /// single-word labels stay on one line. Fixed tile
     /// height keeps both rows even.
+    ///
+    /// Build 112: labels broke mid-word / truncated on
+    /// device (Plugi/ns, Game Setti..., Galler/y,
+    /// Favorit/e) because the label space beside the icon
+    /// (~60pt on Pro Max) was narrower than the longest
+    /// word at 15pt. Icon 27->25, label 15->14, tighter
+    /// padding/spacing widen the label space to ~69pt;
+    /// two-word titles carry an explicit newline so they
+    /// wrap whole-word, and minimumScaleFactor 0.75 lets
+    /// a long single word (Favorited) shrink slightly
+    /// instead of breaking or truncating.
     private func gridButton(_ m: DetailMetrics, title: String, systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: systemImage)
                     .font(.system(size: m.gridIconSize))
                 Text(title)
                     .font(.system(size: m.gridLabelSize, weight: .semibold))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.75)
+                    .allowsTightening(true)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: m.tileHeight, maxHeight: m.tileHeight)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
         }
