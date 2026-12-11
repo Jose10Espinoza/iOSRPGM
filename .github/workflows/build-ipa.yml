@@ -1,4 +1,4 @@
-# Builds an unsigned .ipa of RPGMakerPlayer on GitHub's macOS runners,
+# Builds an unsigned .ipa of iOSRPGM on GitHub's macOS runners,
 # so you don't need a Mac. Sideload the resulting .ipa with a
 # sideloading tool using a free Apple ID.
 #
@@ -29,8 +29,8 @@ jobs:
 
       - name: Find the Xcode project
         run: |
-          PROJ=$(find . -maxdepth 4 -name "RPGMakerPlayer.xcodeproj" | head -1)
-          if [ -z "$PROJ" ]; then echo "ERROR: RPGMakerPlayer.xcodeproj not found"; find . -maxdepth 3 | head -30; exit 1; fi
+          PROJ=$(find . -maxdepth 4 -name "iOSRPGM.xcodeproj" | head -1)
+          if [ -z "$PROJ" ]; then echo "ERROR: iOSRPGM.xcodeproj not found"; find . -maxdepth 3 | head -30; exit 1; fi
           echo "Found: $PROJ"
           echo "PROJECT_PATH=$PROJ" >> "$GITHUB_ENV"
 
@@ -46,7 +46,7 @@ jobs:
       - name: Build app (unsigned)
         run: |
           xcodebuild -project "$PROJECT_PATH" \
-            -scheme RPGMakerPlayer \
+            -scheme iOSRPGM \
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build \
@@ -65,21 +65,21 @@ jobs:
         # at install AND the capability is enabled on the App ID
         # (an entitlement tool, then reinstall).
         run: |
-          ENTITLEMENTS=$(find . -maxdepth 4 -name "RPGMakerPlayer.entitlements" | head -1)
-          APP="build/Build/Products/Release-iphoneos/RPGMakerPlayer.app"
-          if [ -z "$ENTITLEMENTS" ]; then echo "ERROR: RPGMakerPlayer.entitlements not found"; exit 1; fi
+          ENTITLEMENTS=$(find . -maxdepth 4 -name "iOSRPGM.entitlements" | head -1)
+          APP="build/Build/Products/Release-iphoneos/iOSRPGM.app"
+          if [ -z "$ENTITLEMENTS" ]; then echo "ERROR: iOSRPGM.entitlements not found"; exit 1; fi
           if [ ! -d "$APP" ]; then echo "ERROR: built app not found at $APP"; exit 1; fi
-          cp "$ENTITLEMENTS" "$APP/RPGMakerPlayer.entitlements"
+          cp "$ENTITLEMENTS" "$APP/iOSRPGM.entitlements"
           echo "Packaged entitlements into $APP: $ENTITLEMENTS"
 
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
-          cp -R "build/Build/Products/Release-iphoneos/RPGMakerPlayer.app" Payload/
-          zip -r RPGMakerPlayer-unsigned.ipa Payload
+          cp -R "build/Build/Products/Release-iphoneos/iOSRPGM.app" Payload/
+          zip -r iOSRPGM-unsigned.ipa Payload
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RPGMakerPlayer-unsigned-ipa
-          path: RPGMakerPlayer-unsigned.ipa
+          name: iOSRPGM-unsigned-ipa
+          path: iOSRPGM-unsigned.ipa

@@ -972,7 +972,7 @@ struct LibraryView: View {
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 guard accessing else {
                     throw NSError(
-                        domain: "RPGMakerPlayer", code: 1,
+                        domain: "iOSRPGM", code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "Couldn't access that file."]
                     )
                 }
@@ -1018,7 +1018,7 @@ struct LibraryView: View {
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 guard accessing else {
                     throw NSError(
-                        domain: "RPGMakerPlayer", code: 1,
+                        domain: "iOSRPGM", code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "Couldn't access that folder."]
                     )
                 }
@@ -1072,7 +1072,7 @@ struct LibraryView: View {
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 guard accessing else {
                     throw NSError(
-                        domain: "RPGMakerPlayer", code: 1,
+                        domain: "iOSRPGM", code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "Couldn't access that file."]
                     )
                 }

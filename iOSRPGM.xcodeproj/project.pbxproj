@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		0A2E9099FDBA44FA7DB759D9 /* RPGMakerPlayerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 147FC08330A6079E529C6652 /* RPGMakerPlayerApp.swift */; };
+		0A2E9099FDBA44FA7DB759D9 /* iOSRPGMApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 147FC08330A6079E529C6652 /* iOSRPGMApp.swift */; };
 		4C297783EC2FA4FD09E7BBF8 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8F5F70C852907B73D55D532 /* ContentView.swift */; };
 		06F12A7FFD29CE68156CC430 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 382504E6682C9DD8598D385F /* LibraryView.swift */; };
 		B61615DE504CB6A7620EE0AA /* GameLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9590A2D534B37AA05C88D216 /* GameLibrary.swift */; };
@@ -279,8 +279,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		BB83A90A92FED480BD00A527 /* RPGMakerPlayer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RPGMakerPlayer.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		147FC08330A6079E529C6652 /* RPGMakerPlayerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RPGMakerPlayerApp.swift; sourceTree = "<group>"; };
+		BB83A90A92FED480BD00A527 /* iOSRPGM.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iOSRPGM.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		147FC08330A6079E529C6652 /* iOSRPGMApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSRPGMApp.swift; sourceTree = "<group>"; };
 		E8F5F70C852907B73D55D532 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		382504E6682C9DD8598D385F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		9590A2D534B37AA05C88D216 /* GameLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameLibrary.swift; sourceTree = "<group>"; };
@@ -486,8 +486,8 @@
 		B7F4A83F326714512683FBC2 /* setup_44u.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_44u.h; sourceTree = "<group>"; };
 		BE4814E3432A745EF99BCAEB /* setup_8.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_8.h; sourceTree = "<group>"; };
 		33A22BF3A2A24CDD49931E5A /* setup_X.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = lib/modes/setup_X.h; sourceTree = "<group>"; };
-		7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = RPGMakerPlayer-Bridging-Header.h; sourceTree = "<group>"; };
-		1C2D20EC68C293C7D597773F /* RPGMakerPlayer.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RPGMakerPlayer.entitlements; sourceTree = "<group>"; };
+		7F55989497E0CFAE4D71C472 /* iOSRPGM-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = iOSRPGM-Bridging-Header.h; sourceTree = "<group>"; };
+		1C2D20EC68C293C7D597773F /* iOSRPGM.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iOSRPGM.entitlements; sourceTree = "<group>"; };
 		55A207D1DCDB9599844B5C58 /* crctable.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/crctable.h; sourceTree = "<group>"; };
 		A4A9BF2A97444FDBA8128B9A /* vpx_codec.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = vpx_codec.c; sourceTree = "<group>"; };
 		E057D2061077402BB9E9D07D /* vpx_decoder.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = vpx_decoder.c; sourceTree = "<group>"; };
@@ -639,18 +639,18 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		2F45EFFDC832F640430D351A /* RPGMakerPlayer */ = {
+		2F45EFFDC832F640430D351A /* iOSRPGM */ = {
 			isa = PBXGroup;
 			children = (
-				9B36BA93C1029D690EB765E1 /* RPGMakerPlayer */,
+				9B36BA93C1029D690EB765E1 /* iOSRPGM */,
 				14CBFF450B3700CA15C4370E /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		9B36BA93C1029D690EB765E1 /* RPGMakerPlayer */ = {
+		9B36BA93C1029D690EB765E1 /* iOSRPGM */ = {
 			isa = PBXGroup;
 			children = (
-			147FC08330A6079E529C6652 /* RPGMakerPlayerApp.swift */,
+			147FC08330A6079E529C6652 /* iOSRPGMApp.swift */,
 			E8F5F70C852907B73D55D532 /* ContentView.swift */,
 			382504E6682C9DD8598D385F /* LibraryView.swift */,
 			9590A2D534B37AA05C88D216 /* GameLibrary.swift */,
@@ -718,12 +718,12 @@
 			15F3D066D4B749B79F0ABB3F /* VP8 */,
 			C5BBC9D6A1B772768F06DBE7 /* SevenZip */,
 			38D17471523D45E2B8ABABB4 /* Unrar */,
-			7F55989497E0CFAE4D71C472 /* RPGMakerPlayer-Bridging-Header.h */,
-			1C2D20EC68C293C7D597773F /* RPGMakerPlayer.entitlements */,
+			7F55989497E0CFAE4D71C472 /* iOSRPGM-Bridging-Header.h */,
+			1C2D20EC68C293C7D597773F /* iOSRPGM.entitlements */,
 			7DA096501A41748927740C65 /* ZIPFoundation */,
 				1EBC2402BE7BAD856C54430B /* Assets.xcassets */, 
 			);
-			path = RPGMakerPlayer;
+			path = iOSRPGM;
 			sourceTree = "<group>";
 		};
 		7DA096501A41748927740C65 /* ZIPFoundation */ = {
@@ -862,7 +862,7 @@
 		14CBFF450B3700CA15C4370E /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				BB83A90A92FED480BD00A527 /* RPGMakerPlayer.app */,
+				BB83A90A92FED480BD00A527 /* iOSRPGM.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -1233,9 +1233,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		891D3622C9DC4998D56DFDFB /* RPGMakerPlayer */ = {
+		891D3622C9DC4998D56DFDFB /* iOSRPGM */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 4902DDDC18E88C63E6E8CBFD /* Build configuration list for PBXNativeTarget "RPGMakerPlayer" */;
+			buildConfigurationList = 4902DDDC18E88C63E6E8CBFD /* Build configuration list for PBXNativeTarget "iOSRPGM" */;
 			buildPhases = (
 				A1C75896BA462F4D3FF3CEFE /* Sources */,
 				17B5DB56830221856B70F674 /* Frameworks */,
@@ -1246,11 +1246,11 @@
 			);
 			dependencies = (
 			);
-			name = RPGMakerPlayer;
+			name = iOSRPGM;
 			packageProductDependencies = (
 			);
-			productName = RPGMakerPlayer;
-			productReference = BB83A90A92FED480BD00A527 /* RPGMakerPlayer.app */;
+			productName = iOSRPGM;
+			productReference = BB83A90A92FED480BD00A527 /* iOSRPGM.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -1268,7 +1268,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 17F83323CA2C506087999D56 /* Build configuration list for PBXProject "RPGMakerPlayer" */;
+			buildConfigurationList = 17F83323CA2C506087999D56 /* Build configuration list for PBXProject "iOSRPGM" */;
 			compatibilityVersion = "Xcode 16.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -1283,7 +1283,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				891D3622C9DC4998D56DFDFB /* RPGMakerPlayer */,
+				891D3622C9DC4998D56DFDFB /* iOSRPGM */,
 			);
 		};
 /* End PBXProject section */
@@ -1297,7 +1297,7 @@
 
 /* Begin PBXSourcesBuildPhase section */
 		A1C75896BA462F4D3FF3CEFE /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
-			0A2E9099FDBA44FA7DB759D9 /* RPGMakerPlayerApp.swift in Sources */,
+			0A2E9099FDBA44FA7DB759D9 /* iOSRPGMApp.swift in Sources */,
 			4C297783EC2FA4FD09E7BBF8 /* ContentView.swift in Sources */,
 			06F12A7FFD29CE68156CC430 /* LibraryView.swift in Sources */,
 			B61615DE504CB6A7620EE0AA /* GameLibrary.swift in Sources */,
@@ -1697,7 +1697,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "RPGMakerPlayer/RPGMakerPlayer.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "iOSRPGM/iOSRPGM.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
@@ -1712,12 +1712,12 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.jose10espinoza.rpgmakerplayer;
+				PRODUCT_BUNDLE_IDENTIFIER = com.iosrpgm.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libvorbis-1.3.7/include", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libvorbis-1.3.7/lib", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libogg-1.3.5/include", "$(SRCROOT)/RPGMakerPlayer/VP8", "$(SRCROOT)/RPGMakerPlayer/VP8/libvpx", "$(SRCROOT)/RPGMakerPlayer/VP8/generated", "$(SRCROOT)/RPGMakerPlayer");
-				SWIFT_OBJC_BRIDGING_HEADER = "RPGMakerPlayer/RPGMakerPlayer-Bridging-Header.h";
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/iOSRPGM/Vorbis/libvorbis-1.3.7/include", "$(SRCROOT)/iOSRPGM/Vorbis/libvorbis-1.3.7/lib", "$(SRCROOT)/iOSRPGM/Vorbis/libogg-1.3.5/include", "$(SRCROOT)/iOSRPGM/VP8", "$(SRCROOT)/iOSRPGM/VP8/libvpx", "$(SRCROOT)/iOSRPGM/VP8/generated", "$(SRCROOT)/iOSRPGM");
+				SWIFT_OBJC_BRIDGING_HEADER = "iOSRPGM/iOSRPGM-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = 1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -1730,7 +1730,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "RPGMakerPlayer/RPGMakerPlayer.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "iOSRPGM/iOSRPGM.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
@@ -1745,12 +1745,12 @@
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.jose10espinoza.rpgmakerplayer;
+				PRODUCT_BUNDLE_IDENTIFIER = com.iosrpgm.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libvorbis-1.3.7/include", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libvorbis-1.3.7/lib", "$(SRCROOT)/RPGMakerPlayer/Vorbis/libogg-1.3.5/include", "$(SRCROOT)/RPGMakerPlayer/VP8", "$(SRCROOT)/RPGMakerPlayer/VP8/libvpx", "$(SRCROOT)/RPGMakerPlayer/VP8/generated", "$(SRCROOT)/RPGMakerPlayer");
-				SWIFT_OBJC_BRIDGING_HEADER = "RPGMakerPlayer/RPGMakerPlayer-Bridging-Header.h";
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/iOSRPGM/Vorbis/libvorbis-1.3.7/include", "$(SRCROOT)/iOSRPGM/Vorbis/libvorbis-1.3.7/lib", "$(SRCROOT)/iOSRPGM/Vorbis/libogg-1.3.5/include", "$(SRCROOT)/iOSRPGM/VP8", "$(SRCROOT)/iOSRPGM/VP8/libvpx", "$(SRCROOT)/iOSRPGM/VP8/generated", "$(SRCROOT)/iOSRPGM");
+				SWIFT_OBJC_BRIDGING_HEADER = "iOSRPGM/iOSRPGM-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = 1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
@@ -1761,7 +1761,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		17F83323CA2C506087999D56 /* Build configuration list for PBXProject "RPGMakerPlayer" */ = {
+		17F83323CA2C506087999D56 /* Build configuration list for PBXProject "iOSRPGM" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				53B80F0F54AC5ABE1FFEC28A /* Debug */,
@@ -1770,7 +1770,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		4902DDDC18E88C63E6E8CBFD /* Build configuration list for PBXNativeTarget "RPGMakerPlayer" */ = {
+		4902DDDC18E88C63E6E8CBFD /* Build configuration list for PBXNativeTarget "iOSRPGM" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				BFA7483B56118C0D693F383A /* Debug */,

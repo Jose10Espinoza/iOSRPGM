@@ -16,9 +16,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "891D3622C9DC4998D56DFDFB"
-               BuildableName = "RPGMakerPlayer.app"
-               BlueprintName = "RPGMakerPlayer"
-               ReferencedContainer = "container:RPGMakerPlayer.xcodeproj">
+               BuildableName = "iOSRPGM.app"
+               BlueprintName = "iOSRPGM"
+               ReferencedContainer = "container:iOSRPGM.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>

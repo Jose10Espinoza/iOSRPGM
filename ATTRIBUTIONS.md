@@ -6,16 +6,16 @@ only — it names no other app or product.
 
 | Library | Version | License | Upstream | License text in this repo |
 |---|---|---|---|---|
-| ZIPFoundation | 0.9.19 | MIT | https://github.com/weichsel/ZIPFoundation | `RPGMakerPlayer/ZIPFoundation/LICENSE` |
-| libogg | 1.3.5 | BSD (Xiph) | https://xiph.org/ogg/ | `RPGMakerPlayer/Vorbis/libogg-1.3.5/COPYING` |
-| libvorbis | 1.3.7 | BSD (Xiph) | https://xiph.org/vorbis/ | `RPGMakerPlayer/Vorbis/libvorbis-1.3.7/COPYING` |
-| libvpx | 1.15.0 | BSD | https://www.webmproject.org/code/ | `RPGMakerPlayer/VP8/libvpx/LICENSE` (+ `PATENTS`) |
-| libnestegg | (Mozilla mozilla-central) | ISC | https://hg.mozilla.org/mozilla-central/file/tip/media/libnestegg | `RPGMakerPlayer/VP8/nestegg/LICENSE` |
-| BZip2 (libbzip2) | 1.0.8 | BSD-style | https://sourceware.org/bzip2/ | `RPGMakerPlayer/SevenZip/BZip2/LICENSE` |
-| Zstd (`zstddeclib.c`) | 1.5.6 | BSD (dual BSD/GPLv2; BSD chosen) | https://github.com/facebook/zstd | `RPGMakerPlayer/SevenZip/ZSTD-LICENSE` |
-| LZMA SDK (7-Zip) | 25.01 | Public domain | https://www.7-zip.org/sdk.html | None needed (public domain); provenance in `RPGMakerPlayer/SevenZip/README.md` |
-| ogg-vorbis-decoder | 0.1.19 | MIT | https://github.com/eshaz/wasm-audio-decoders | `RPGMakerPlayer/OggVorbis/LICENSE` |
-| lz-string | 1.5.0 | MIT | https://github.com/pieroxy/lz-string | Full MIT text below; notice in `RPGMakerPlayer/LZString.swift` header |
+| ZIPFoundation | 0.9.19 | MIT | https://github.com/weichsel/ZIPFoundation | `iOSRPGM/ZIPFoundation/LICENSE` |
+| libogg | 1.3.5 | BSD (Xiph) | https://xiph.org/ogg/ | `iOSRPGM/Vorbis/libogg-1.3.5/COPYING` |
+| libvorbis | 1.3.7 | BSD (Xiph) | https://xiph.org/vorbis/ | `iOSRPGM/Vorbis/libvorbis-1.3.7/COPYING` |
+| libvpx | 1.15.0 | BSD | https://www.webmproject.org/code/ | `iOSRPGM/VP8/libvpx/LICENSE` (+ `PATENTS`) |
+| libnestegg | (Mozilla mozilla-central) | ISC | https://hg.mozilla.org/mozilla-central/file/tip/media/libnestegg | `iOSRPGM/VP8/nestegg/LICENSE` |
+| BZip2 (libbzip2) | 1.0.8 | BSD-style | https://sourceware.org/bzip2/ | `iOSRPGM/SevenZip/BZip2/LICENSE` |
+| Zstd (`zstddeclib.c`) | 1.5.6 | BSD (dual BSD/GPLv2; BSD chosen) | https://github.com/facebook/zstd | `iOSRPGM/SevenZip/ZSTD-LICENSE` |
+| LZMA SDK (7-Zip) | 25.01 | Public domain | https://www.7-zip.org/sdk.html | None needed (public domain); provenance in `iOSRPGM/SevenZip/README.md` |
+| ogg-vorbis-decoder | 0.1.19 | MIT | https://github.com/eshaz/wasm-audio-decoders | `iOSRPGM/OggVorbis/LICENSE` |
+| lz-string | 1.5.0 | MIT | https://github.com/pieroxy/lz-string | Full MIT text below; notice in `iOSRPGM/LZString.swift` header |
 
 ## What each library does here
 
@@ -27,7 +27,7 @@ only — it names no other app or product.
 - **BZip2, Zstd, LZMA SDK** — the 7z extractor's codecs (build 42).
 - **ogg-vorbis-decoder** — the JavaScript Vorbis decoder used as a
   fallback by the audio shim (`GameAudio.swift`).
-- **lz-string** — `RPGMakerPlayer/LZString.swift` is a Swift
+- **lz-string** — `iOSRPGM/LZString.swift` is a Swift
   transliteration of pieroxy/lz-string 1.5.0's base64/UTF16
   compress/decompress. It is kept as-is (not rewritten) because the
   engine's save format *is* this algorithm — a different implementation

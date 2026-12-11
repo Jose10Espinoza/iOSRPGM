@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct RPGMakerPlayerApp: App {
+struct iOSRPGMApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {

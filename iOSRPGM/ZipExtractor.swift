@@ -1,7 +1,7 @@
 import Foundation
 
 /// ZIP extraction via ZIPFoundation (weichsel/ZIPFoundation 0.9.19,
-/// MIT, vendored under RPGMakerPlayer/ZIPFoundation/ — no SPM, so
+/// MIT, vendored under iOSRPGM/ZIPFoundation/ — no SPM, so
 /// nothing has to resolve on the Actions runner; LICENSE is in that
 /// folder).
 ///

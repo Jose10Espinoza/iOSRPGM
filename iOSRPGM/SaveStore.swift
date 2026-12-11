@@ -773,7 +773,7 @@ enum SaveStore {
     static func backupProfileZip(game: GameInfo, profile: String) throws -> URL {
         let dir = profileDir(for: game, profile: profile)
         guard !saveFiles(for: game, profile: profile).isEmpty else {
-            throw NSError(domain: "RPGMakerPlayer", code: 1,
+            throw NSError(domain: "iOSRPGM", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "No saves in this profile to back up."])
         }
         let fm = FileManager.default
@@ -793,7 +793,7 @@ enum SaveStore {
         let fm = FileManager.default
         let dir = savesRoot
         guard fm.fileExists(atPath: dir.path) else {
-            throw NSError(domain: "RPGMakerPlayer", code: 2,
+            throw NSError(domain: "iOSRPGM", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "No save data found to back up — play a game and save at a save point first."])
         }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -825,7 +825,7 @@ enum SaveStore {
         guard let enumerator = fm.enumerator(
             at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: []
         ) else {
-            throw NSError(domain: "RPGMakerPlayer", code: 3,
+            throw NSError(domain: "iOSRPGM", code: 3,
                           userInfo: [NSLocalizedDescriptionKey: "Couldn't read the saves folder."])
         }
         var added: [String] = []
@@ -919,7 +919,7 @@ enum SaveStore {
                 archive = try Archive(url: url, accessMode: .read)
             } catch {
                 DebugLog.log("saves: import failed — zip \"\(url.lastPathComponent)\" could not be opened: \(error.localizedDescription)")
-                throw NSError(domain: "RPGMakerPlayer", code: 7,
+                throw NSError(domain: "iOSRPGM", code: 7,
                               userInfo: [NSLocalizedDescriptionKey: "That zip couldn't be opened."])
             }
             for entry in archive where entry.type == .file {
@@ -937,7 +937,7 @@ enum SaveStore {
                 }
             }
             guard let enumerator = fm.enumerator(at: temp, includingPropertiesForKeys: [.contentModificationDateKey], options: []) else {
-                throw NSError(domain: "RPGMakerPlayer", code: 4,
+                throw NSError(domain: "iOSRPGM", code: 4,
                               userInfo: [NSLocalizedDescriptionKey: "That zip couldn't be read."])
             }
             var extracted: [URL] = []
@@ -1008,7 +1008,7 @@ enum SaveStore {
                 DebugLog.log("saves: import found no save files — entries (\(entries.count)): \(shown)\(more)")
             }
             DebugLog.log("saves: import finished — 0 imported, \(skipped.count) skipped, profile \"\(profile)\" still has \(total) file(s)")
-            throw NSError(domain: "RPGMakerPlayer", code: 6,
+            throw NSError(domain: "iOSRPGM", code: 6,
                           userInfo: [NSLocalizedDescriptionKey: "No save files were found in that import (the file had \(entries.count) entr\(entries.count == 1 ? "y" : "ies")). Backups are a zip of bare-named saves (file1, global, …) — the debug log in Files lists everything that was in it."])
         }
         DebugLog.log("saves: imported \(imported) save file(s) into profile \"\(profile)\" for \"\(game.folderName)\" — profile now has \(total) file(s)\(skipped.isEmpty ? "" : "; skipped \(skipped.count): \(skipped.joined(separator: ", "))")")
