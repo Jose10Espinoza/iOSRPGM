@@ -464,6 +464,10 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 102: Problem 4 (a message-window safe-area lift)
+        // was WITHDRAWN — the text cut-off was Jose's own Fill
+        // scaling, not a bug, so no lift script is injected and
+        // Fill/Fit behaviour is unchanged.
         // Build 50: the build 49 bottom-strip diagnostic bar
         // (a 4 px red bar fixed to the page bottom) is REMOVED
         // here — it served its purpose. The build 49 photos

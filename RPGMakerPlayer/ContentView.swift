@@ -10,9 +10,9 @@ struct ContentView: View {
     var body: some View {
         LibraryView(library: library)
             .environmentObject(settings)
-            // Dark mode on = the dark grey theme; off = follow the
-            // system appearance.
-            .preferredColorScheme(settings.darkMode ? .dark : nil)
+            // Build 102: Dark / Light / System. The old Bool
+            // could only force Dark or follow the system.
+            .preferredColorScheme(settings.appearance.colorScheme)
             // Folders can be added or removed in the Files app while
             // this app is backgrounded, so re-scan every time it comes
             // back to the foreground — not just on first appear.

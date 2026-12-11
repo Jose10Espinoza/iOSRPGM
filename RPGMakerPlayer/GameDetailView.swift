@@ -52,6 +52,14 @@ struct GameDetailView: View {
     /// Build 81: observed so the Favorite button re-renders when
     /// the flag changes (here or from the long-press menu).
     @ObservedObject private var settings = AppSettings.shared
+    /// Build 102: the theme background adapts to Light mode too
+    /// (dark grey in dark mode, the system grouped background
+    /// in light mode) — the page no longer shows pure black.
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var themeBackground: Color {
+        colorScheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.118) : Color(.systemGroupedBackground)
+    }
 
     @State private var profile: String = ""
     @State private var profiles: [String] = []
@@ -123,6 +131,14 @@ struct GameDetailView: View {
                 detailContent(isLandscape: verticalSizeClass == .compact, width: geo.size.width)
                     .id(verticalSizeClass == .compact)
             }
+            // Build 102: the app's dark-grey theme background, not
+            // pure black — the page had no background of its own,
+            // so the sheet showed the system background (black in
+            // dark mode). On the GeometryReader so it covers the
+            // whole sheet, including the strip below the content
+            // in landscape where the page is shorter than the
+            // screen.
+            .background(themeBackground)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -202,12 +218,24 @@ struct GameDetailView: View {
     /// still keyed by orientation with .id() (build 90), so
     /// SwiftUI destroys and recreates it on every flip and the
     /// cover re-computes its frame for the new width.
+    ///
+    /// Build 102: portrait distributes the vertical slack with
+    /// Spacers between the three sections instead of leaving
+    /// it pooled at the bottom (the page was 482pt in a 600pt
+    /// screen, so ~40% of the bottom was empty black). The
+    /// spacers grow to fill the screen in every state (the
+    /// shorter "health not checked" page stretches the same
+    /// way), so the content always reaches the bottom padding
+    /// with no scrolling. Landscape keeps the tight layout but
+    /// breathes a little wider (16pt between the columns, 10pt
+    /// card padding) and the theme background covers the strip
+    /// below the content.
     private func detailContent(isLandscape: Bool, width: CGFloat) -> some View {
         Group {
             if isLandscape {
                 VStack(alignment: .leading, spacing: 10) {
                     detailHeader
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: 16) {
                         detailInfo
                             .frame(maxWidth: .infinity, alignment: .top)
                         detailActions
@@ -216,9 +244,11 @@ struct GameDetailView: View {
                 }
                 .padding(12)
             } else {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 0) {
                     detailHeader
+                    Spacer(minLength: 10)
                     detailInfo
+                    Spacer(minLength: 10)
                     detailActions
                 }
                 .padding(12)
@@ -500,7 +530,11 @@ struct GameDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(8)
+        // Build 102: 10pt card padding (was 8) — a little more
+        // air in the health card, so the landscape page reads
+        // less cramped. Costs 4pt of height (landscape 298 -> 302,
+        // still inside the 310 conservative budget).
+        .padding(10)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
     }
 

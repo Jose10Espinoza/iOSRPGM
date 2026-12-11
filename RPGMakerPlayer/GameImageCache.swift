@@ -421,6 +421,93 @@ enum GameImageCache {
         } catch (e) {}
       }
 
+      // Build 102 — drawImage guard + cleared-image recovery
+      // (the drawImage crash, 2026-12-10). The registry
+      // eviction frees a bitmap by clearing its Image (src='')
+      // and its canvas to 1x1. A sprite whose PIXI BaseTexture
+      // was created FROM that Image keeps drawing it every
+      // frame: WebKit's CanvasRenderingContext2D.drawImage
+      // throws InvalidStateError on an Image with naturalWidth
+      // 0 (cleared, or not yet loaded) and on a 0x0 canvas,
+      // and the throw surfaces as the game's "encountered a
+      // bug" screen. So drawImage is wrapped once, at the top
+      // of this IIFE (CanvasRenderingContext2D is a browser
+      // builtin, present at document start): an Image with
+      // naturalWidth 0, or a canvas with a 0 width/height, is
+      // skipped instead of throwing. A legitimately-loading
+      // image also has naturalWidth 0 and skipping its draw
+      // is correct (nothing to draw yet); it draws once
+      // loaded. The wrapper is idempotent across injections
+      // (marker on the method, like the truncate hook) and
+      // costs one property read + comparison on the fast path.
+      // Recovery: clearImageAndCanvas tags the cleared Image
+      // with its reload URL (bm._url); when the guard skips
+      // such an Image whose src attribute is still empty, it
+      // re-fetches the URL once — the file was decrypted at
+      // import, so the local server serves it, and later
+      // frames draw it again. The empty-src check is essential:
+      // a cleared Image may be reused from Bitmap._reuseImages
+      // by a new Bitmap (which sets a new src), and the stale
+      // tag must never hijack it. Canvas-source bitmaps
+      // (Tilemap / blt targets) do NOT auto-recover — their
+      // canvas stays 1x1 and _renewCanvas needs _image, which
+      // is null — but the touch-refresh below makes the free
+      // rare, the guard stops the crash, and those recover
+      // when the game next loads them. Counters are exposed
+      // for the harness; each reload logs one line.
+      var drawImageGuardSkippedTotal = 0;
+      var imageReloadTotal = 0;
+      function maybeReloadClearedImage(image) {
+        try {
+          var url = null;
+          try { url = image.__iosrpgmReloadUrl || null; } catch (e) { url = null; }
+          if (!url || typeof url !== 'string') return;
+          try { if (image.__iosrpgmReloading) return; } catch (e) { return; }
+          var src = null;
+          try { src = image.getAttribute('src'); } catch (e) { src = null; }
+          if (src !== '' && src !== null) return;
+          try { image.__iosrpgmReloading = true; } catch (e) {}
+          try { image.src = url; } catch (e) {}
+          try { imageReloadTotal++; } catch (e) {}
+          send('memory', 'drawImage guard: re-fetching cleared image ' + url);
+        } catch (e) {}
+      }
+      var drawImageGuardInstalled = false;
+      (function installDrawImageGuard() {
+        try {
+          if (drawImageGuardInstalled) return;
+          var C = (typeof window.CanvasRenderingContext2D !== 'undefined') ? window.CanvasRenderingContext2D : null;
+          if (!C || !C.prototype || typeof C.prototype.drawImage !== 'function') return;
+          if (C.prototype.drawImage.__iosrpgmDrawImageGuard) { drawImageGuardInstalled = true; return; }
+          drawImageGuardInstalled = true;
+          var origDrawImage = C.prototype.drawImage;
+          var guarded = function (image) {
+            try {
+              if (image) {
+                if (typeof image.naturalWidth === 'number') {
+                  if (image.naturalWidth === 0) {
+                    try { drawImageGuardSkippedTotal++; } catch (e) {}
+                    try { maybeReloadClearedImage(image); } catch (e) {}
+                    return;
+                  }
+                } else if (typeof image.width === 'number' && typeof image.height === 'number') {
+                  if (image.width === 0 || image.height === 0) {
+                    try { drawImageGuardSkippedTotal++; } catch (e) {}
+                    return;
+                  }
+                }
+              }
+            } catch (e) {}
+            return origDrawImage.apply(this, arguments);
+          };
+          try { guarded.__iosrpgmDrawImageGuard = true; } catch (e) {}
+          C.prototype.drawImage = guarded;
+        } catch (e) {}
+      })();
+      window.__iosrpgmDrawImageGuardStats = function () {
+        try { return JSON.stringify({ skipped: drawImageGuardSkippedTotal, reloaded: imageReloadTotal, installed: drawImageGuardInstalled }); } catch (e) { return null; }
+      };
+
       // Cache stats for the heap poll (and the sweep log):
       // { items, pixels, reserved } — or null when the engine
       // has no image cache yet. Reads only, never mutates.
@@ -1096,6 +1183,21 @@ enum GameImageCache {
               }
             } catch (e) {}
           }
+          // Build 102 — refresh the registry touch of every
+          // live bitmap. The registry eviction frees oldest
+          // first by last-load touch, so a bitmap re-displayed
+          // long after loading (a looped action-sequence frame,
+          // a re-shown picture, a dialogue background) had an
+          // old touch and could be freed WHILE displayed — the
+          // black screen + drawImage crash. A displayed
+          // bitmap is now the newest entry, so eviction never
+          // picks it; when it stops being displayed its touch
+          // freezes and it ages out normally. The walk runs at
+          // most once per second (liveSetFresh cache), so this
+          // is a WeakMap set per live bitmap at most 1/s.
+          try {
+            live.forEach(function (b) { try { touchRegistryBitmap(b); } catch (e) {} });
+          } catch (e) {}
           walkOkTotal++;
           return live;
         } catch (e) { walkThrowTotal++; walkLastFail = 'throw'; return null; }
@@ -1216,6 +1318,19 @@ enum GameImageCache {
         } catch (e) {}
         try {
           if (bm._image) {
+            // Build 102 — tag the Image with its reload URL
+            // BEFORE clearing, so the drawImage guard can
+            // re-fetch it (see the guard at the top of this
+            // IIFE). bm._url is the cache key / relative URL
+            // (it resolves against the local server). Reset
+            // the reloading flag so a re-cleared image can
+            // reload again.
+            try {
+              if (typeof bm._url === 'string' && bm._url) {
+                bm._image.__iosrpgmReloadUrl = bm._url;
+                bm._image.__iosrpgmReloading = false;
+              }
+            } catch (e) {}
             if (typeof bm._clearImgInstance === 'function') bm._clearImgInstance();
             else { try { bm._image.src = ''; } catch (e2) {} }
             freed = true;
@@ -1832,7 +1947,9 @@ enum GameImageCache {
           // Build 96: retry the _truncateCache hook install
           // if it did not take at boot (ImageCache was not
           // defined yet) — a one-line flag check once it is.
+          // Build 102: same retry for the blt touch hook.
           try { tryInstallTruncateHook(); } catch (e) {}
+          try { tryInstallBltTouchHook(); } catch (e) {}
           var now = Date.now();
           var staleMs = 60000;
           var released = [];
@@ -1976,6 +2093,55 @@ enum GameImageCache {
             for (var k in OrigBitmap) { try { BitmapWrapper[k] = OrigBitmap[k]; } catch (e2) {} }
           } catch (e) {}
           window.Bitmap = BitmapWrapper;
+          // Build 102 — hook blt / bltImage so a bitmap being
+          // DRAWN refreshes its registry touch (see below).
+          try { tryInstallBltTouchHook(); } catch (e) {}
+        } catch (e) {}
+      }
+
+      // Build 102 — refresh the registry touch of the bitmaps
+      // a blt actually draws. Drill's animation plugins keep
+      // their frame bitmaps in plugin arrays, never in the
+      // scene tree, so the live walk above never sees them —
+      // and they draw through Bitmap.prototype.blt / bltImage
+      // (source -> destination canvas), not through a sprite's
+      // bitmap. Hooking both methods refreshes the touch of
+      // the destination (this) and the source on every draw,
+      // so a frame being actively drawn is the newest entry
+      // and the registry eviction (oldest-first) never frees
+      // it. A frame that stops being drawn ages out normally.
+      // Idempotent on the methods themselves (marker, like
+      // the truncate hook) so a second injection never
+      // double-wraps. Installed from tryInstallBitmapWrap
+      // (Bitmap exists by then) and retried by the sweep.
+      // Never throws; a failed install leaves the engine
+      // exactly as it was.
+      var bltTouchHookInstalled = false;
+      function tryInstallBltTouchHook() {
+        try {
+          if (bltTouchHookInstalled) return;
+          var B = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
+          if (!B || !B.prototype) return;
+          var names = ['blt', 'bltImage'];
+          var anyInstalled = false;
+          for (var i = 0; i < names.length; i++) {
+            var name = names[i];
+            var orig = B.prototype[name];
+            if (typeof orig !== 'function') continue;
+            if (orig.__iosrpgmBltTouchHook) { anyInstalled = true; continue; }
+            var wrapped = (function (origFn) {
+              var w = function (source) {
+                try { touchRegistryBitmap(this); } catch (e) {}
+                try { if (source) touchRegistryBitmap(source); } catch (e) {}
+                return origFn.apply(this, arguments);
+              };
+              try { w.__iosrpgmBltTouchHook = true; } catch (e) {}
+              return w;
+            })(orig);
+            B.prototype[name] = wrapped;
+            anyInstalled = true;
+          }
+          if (anyInstalled) bltTouchHookInstalled = true;
         } catch (e) {}
       }
 
@@ -2126,6 +2292,9 @@ enum GameImageCache {
           // if ImageCache was not defined yet.
           try { tryInstallTruncateHook(); } catch (e) {}
           window.__iosrpgmInstallBitmapWrap = tryInstallBitmapWrap;
+          // Build 102 — harness hook for the blt touch hook
+          // (the game never calls it).
+          window.__iosrpgmInstallBltTouchHook = tryInstallBltTouchHook;
           // Harness hook: register one bitmap in the WeakRef
           // registry (the reserve/load hooks and the Bitmap
           // wrapper call the same function). The game never

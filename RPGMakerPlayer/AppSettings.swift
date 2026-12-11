@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// App-wide settings, stored in UserDefaults and actually applied
 /// (build 16). Rule: never ship a dead toggle — every setting here
@@ -13,6 +14,9 @@ final class AppSettings: ObservableObject {
 
     private enum Key {
         static let layoutGrid = "settings.libraryLayoutGrid"
+        static let appearance = "settings.appearance"
+        // Old dark-mode Bool (builds 16–101), kept only so the
+        // first launch after build 102 can migrate it — see init.
         static let darkMode = "settings.darkMode"
         static let padSize = "settings.padSize"
         static let padOpacity = "settings.padOpacity"
@@ -39,13 +43,39 @@ final class AppSettings: ObservableObject {
         case fill
     }
 
+    /// Build 102: Dark / Light / System. The old Bool could only
+    /// force Dark or follow the system — with Jose's iPhone in
+    /// system Dark Mode, OFF still showed dark, so there was no
+    /// way to force Light at all. System = follow the phone.
+    enum Appearance: String, CaseIterable {
+        case system
+        case dark
+        case light
+
+        var name: String {
+            switch self {
+            case .system: return "System"
+            case .dark: return "Dark"
+            case .light: return "Light"
+            }
+        }
+
+        var colorScheme: ColorScheme? {
+            switch self {
+            case .system: return nil
+            case .dark: return .dark
+            case .light: return .light
+            }
+        }
+    }
+
     // MARK: - Appearance
 
     @Published var libraryLayoutGrid: Bool {
         didSet { UserDefaults.standard.set(libraryLayoutGrid, forKey: Key.layoutGrid) }
     }
-    @Published var darkMode: Bool {
-        didSet { UserDefaults.standard.set(darkMode, forKey: Key.darkMode) }
+    @Published var appearance: Appearance {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: Key.appearance) }
     }
 
     // MARK: - Controls
@@ -107,7 +137,20 @@ final class AppSettings: ObservableObject {
     init() {
         let d = UserDefaults.standard
         self.libraryLayoutGrid = d.object(forKey: Key.layoutGrid) as? Bool ?? true
-        self.darkMode = d.object(forKey: Key.darkMode) as? Bool ?? true
+        // Build 102 migration: the old darkMode Bool becomes the
+        // Appearance picker. A stored picker value wins; otherwise
+        // the old Bool migrates (ON -> Dark, OFF -> System, which
+        // preserves exactly what the user was seeing), and a fresh
+        // install defaults to Dark like the old Bool did.
+        self.appearance = {
+            if let raw = d.string(forKey: Key.appearance), let value = Appearance(rawValue: raw) {
+                return value
+            }
+            if let old = d.object(forKey: Key.darkMode) as? Bool {
+                return old ? .dark : .system
+            }
+            return .dark
+        }()
         self.padSize = d.object(forKey: Key.padSize) as? Double ?? 1.0
         self.padOpacity = d.object(forKey: Key.padOpacity) as? Double ?? 1.0
         self.autoActivatePad = d.object(forKey: Key.autoActivatePad) as? Bool ?? false
@@ -143,7 +186,7 @@ final class AppSettings: ObservableObject {
 
     func resetToDefaults() {
         libraryLayoutGrid = true
-        darkMode = true
+        appearance = .dark
         padSize = 1.0
         padOpacity = 1.0
         autoActivatePad = false

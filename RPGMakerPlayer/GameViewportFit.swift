@@ -250,4 +250,9 @@ enum GameViewportFit {
     // reaches the bottom, so WebKit is NOT clipping it; the
     // opaque (composited WebGL) canvas paints over the fixed
     // div. The injection in PlayerView.init is removed too.
+
+    // Build 102: Problem 4 (a message-window safe-area lift
+    // script) was WITHDRAWN — the text cut-off was Jose's own
+    // Fill scaling, not a bug, so no lift script lives here
+    // and Fill/Fit behaviour is unchanged.
 }

@@ -79,6 +79,13 @@ struct GamepadOverlay: View {
             // are wrong in portrait.
             let display = PadLayoutStore.resolved(layout, scale: scale, viewSize: geo.size, gameCanvasRect: gameCanvasRect)
             ZStack {
+                // Build 102: the miss logger is the bottom layer —
+                // the controls above it claim their own touches
+                // first, and a touch that falls through here
+                // missed every control. It always returns nil
+                // from hitTest, so it never swallows a touch.
+                PadMissView(rects: missRects(for: display, in: geo.size), opacity: opacity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 ForEach(display.buttons) { entry in
                     if entry.isDPad {
                         movementControl(entry: entry, in: geo.size)
@@ -91,7 +98,25 @@ struct GamepadOverlay: View {
                 }
             }
         }
-        .opacity(opacity)
+        // Build 102: NO .opacity() on this container. The old
+        // container opacity faded the whole overlay — and at 0.3
+        // the controls were nearly invisible, so taps landed
+        // outside the small shape-exact hit areas and the pad
+        // "stopped working". The opacity now lives on the drawing
+        // only (the Visuals below), so the touch layer is always
+        // full alpha and the controls stay aimable.
+    }
+
+    /// The control frames (centre + size) for the miss logger,
+    /// in overlay points.
+    private func missRects(for display: PadLayout, in size: CGSize) -> [(rect: CGRect, label: String)] {
+        display.buttons.map { entry in
+            let d = entry.style.size * scale
+            return (
+                rect: CGRect(x: size.width * entry.x - d / 2, y: size.height * entry.y - d / 2, width: d, height: d),
+                label: entry.isDPad ? (layout.controlStyle == .joystick ? "joystick" : "dpad") : entry.actionId
+            )
+        }
     }
 
     /// Build 100: every pad press/release is logged (one line per
@@ -109,9 +134,9 @@ struct GamepadOverlay: View {
         let diameter = entry.style.size * scale
         return ZStack {
             if layout.controlStyle == .joystick {
-                JoystickPad(entry: entry, scale: scale, hapticsEnabled: hapticsEnabled) { sendAndLog($0, $1) }
+                JoystickPad(entry: entry, scale: scale, hapticsEnabled: hapticsEnabled, opacity: opacity) { sendAndLog($0, $1) }
             } else {
-                CrossDPad(entry: entry, scale: scale, hapticsEnabled: hapticsEnabled) { sendAndLog($0, $1) }
+                CrossDPad(entry: entry, scale: scale, hapticsEnabled: hapticsEnabled, opacity: opacity) { sendAndLog($0, $1) }
             }
         }
         .frame(width: diameter, height: diameter)
@@ -124,7 +149,7 @@ struct GamepadOverlay: View {
         PadButton(
             size: entry.style.size * scale, style: entry.style,
             label: PadLayout.padLabel(for: action),
-            hapticsEnabled: hapticsEnabled
+            hapticsEnabled: hapticsEnabled, opacity: opacity
         ) { pressed in
             sendAndLog(action.gameAction, pressed)
         }
@@ -231,10 +256,21 @@ struct PlusShape: Shape {
 /// shows exactly what the game will show. Frosted glass cross
 /// in the app's dark-grey theme, chevrons on the four arms, the
 /// held arm(s) highlighted.
+///
+/// Build 102: `opacity` fades the DRAWING only (fill, tint,
+/// gradient, highlight, chevrons) — the touch layer is the
+/// TouchDownView overlay on the control, never part of this
+/// view, so it stays full alpha. The outline is NOT faded: it
+/// is the aiming cue at low opacity, and an extra white stroke
+/// grows as the opacity drops (0 at full opacity, 0.35 at the
+/// 0.3 minimum) so the plus stays visible when the fill is
+/// nearly transparent. At opacity 1.0 this renders exactly as
+/// before.
 struct CrossDPadVisual: View {
     var size: CGFloat
     var style: PadButtonStyle
     var active: Set<GameInputButton> = []
+    var opacity: Double = 1.0
 
     /// The arm's rect inside the size×size frame, for the
     /// held-arm highlight.
@@ -257,74 +293,87 @@ struct CrossDPadVisual: View {
 
     var body: some View {
         ZStack {
-            PlusShape()
-                .fill(.ultraThinMaterial)
-            if style.color != .default {
-                PlusShape().fill(style.color.tint.opacity(0.32))
-            }
-            if style.threeD {
-                PlusShape().fill(LinearGradient(
-                    colors: [.white.opacity(0.35), .white.opacity(0.05), .black.opacity(0.12)],
-                    startPoint: .top, endPoint: .bottom
-                ))
-            }
-            PlusShape().stroke(style.color.border, lineWidth: 1)
-            // Held-arm highlight.
-            ForEach([GameInputButton.up, .down, .left, .right], id: \.self) { button in
-                if active.contains(button) {
-                    RoundedRectangle(cornerRadius: size * 0.06)
-                        .fill(Color.white.opacity(0.28))
-                        .frame(width: size / 3, height: size / 3)
+            Group {
+                PlusShape()
+                    .fill(.ultraThinMaterial)
+                if style.color != .default {
+                    PlusShape().fill(style.color.tint.opacity(0.32))
+                }
+                if style.threeD {
+                    PlusShape().fill(LinearGradient(
+                        colors: [.white.opacity(0.35), .white.opacity(0.05), .black.opacity(0.12)],
+                        startPoint: .top, endPoint: .bottom
+                    ))
+                }
+                // Held-arm highlight.
+                ForEach([GameInputButton.up, .down, .left, .right], id: \.self) { button in
+                    if active.contains(button) {
+                        RoundedRectangle(cornerRadius: size * 0.06)
+                            .fill(Color.white.opacity(0.28))
+                            .frame(width: size / 3, height: size / 3)
+                            .position(Self.armCentre(button, size: size))
+                    }
+                }
+                // Chevrons on the four arms.
+                ForEach([GameInputButton.up, .down, .left, .right], id: \.self) { button in
+                    Image(systemName: "chevron." + (button == .up ? "up" : button == .down ? "down" : button == .left ? "left" : "right"))
+                        .font(.system(size: size * 0.13, weight: .semibold))
+                        .foregroundStyle(active.contains(button) ? .white : .white.opacity(0.9))
                         .position(Self.armCentre(button, size: size))
                 }
             }
-            // Chevrons on the four arms.
-            ForEach([GameInputButton.up, .down, .left, .right], id: \.self) { button in
-                Image(systemName: "chevron." + (button == .up ? "up" : button == .down ? "down" : button == .left ? "left" : "right"))
-                    .font(.system(size: size * 0.13, weight: .semibold))
-                    .foregroundStyle(active.contains(button) ? .white : .white.opacity(0.9))
-                    .position(Self.armCentre(button, size: size))
-            }
+            .opacity(opacity)
+            // The outline, never faded — the aiming cue.
+            PlusShape().stroke(style.color.border, lineWidth: 1)
+            PlusShape().stroke(.white, lineWidth: 1.5).opacity(0.5 * (1.0 - opacity))
         }
         .foregroundStyle(.white)
         .frame(width: size, height: size)
-        .shadow(color: .black.opacity(style.threeD ? 0.45 : 0.3), radius: style.threeD ? 8 : 5, y: 2)
+        .shadow(color: .black.opacity((style.threeD ? 0.45 : 0.3) * opacity), radius: style.threeD ? 8 : 5, y: 2)
     }
 }
 
 /// The look of the joystick, without any press handling —
 /// shared by the live pad and the visual editor. A frosted
 /// base ring with a thumb nub that follows the finger and
-/// springs back to centre on release.
+/// springs back to centre on release. Build 102: same opacity
+/// split as CrossDPadVisual — the drawing fades, the outline
+/// never does, with the same low-opacity boost.
 struct JoystickVisual: View {
     var size: CGFloat
     var style: PadButtonStyle
     var nubOffset: CGSize = .zero
+    var opacity: Double = 1.0
 
     var body: some View {
         ZStack {
-            Circle()
-                .fill(.ultraThinMaterial)
-            if style.color != .default {
-                Circle().fill(style.color.tint.opacity(0.32))
+            Group {
+                Circle()
+                    .fill(.ultraThinMaterial)
+                if style.color != .default {
+                    Circle().fill(style.color.tint.opacity(0.32))
+                }
+                if style.threeD {
+                    Circle().fill(LinearGradient(
+                        colors: [.white.opacity(0.35), .white.opacity(0.05), .black.opacity(0.12)],
+                        startPoint: .top, endPoint: .bottom
+                    ))
+                }
+                Circle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Circle().stroke(.white.opacity(0.45), lineWidth: 1))
+                    .frame(width: size * 0.42, height: size * 0.42)
+                    .shadow(color: .black.opacity(0.35 * opacity), radius: 4, y: 2)
+                    .offset(nubOffset)
             }
-            if style.threeD {
-                Circle().fill(LinearGradient(
-                    colors: [.white.opacity(0.35), .white.opacity(0.05), .black.opacity(0.12)],
-                    startPoint: .top, endPoint: .bottom
-                ))
-            }
+            .opacity(opacity)
+            // The outline, never faded — the aiming cue.
             Circle().stroke(style.color.border, lineWidth: 1)
-            Circle()
-                .fill(.ultraThinMaterial)
-                .overlay(Circle().stroke(.white.opacity(0.45), lineWidth: 1))
-                .frame(width: size * 0.42, height: size * 0.42)
-                .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
-                .offset(nubOffset)
+            Circle().stroke(.white, lineWidth: 1.5).opacity(0.5 * (1.0 - opacity))
         }
         .foregroundStyle(.white)
         .frame(width: size, height: size)
-        .shadow(color: .black.opacity(style.threeD ? 0.45 : 0.3), radius: style.threeD ? 8 : 5, y: 2)
+        .shadow(color: .black.opacity((style.threeD ? 0.45 : 0.3) * opacity), radius: style.threeD ? 8 : 5, y: 2)
     }
 }
 
@@ -359,6 +408,7 @@ private struct CrossDPad: View {
     let entry: PadButtonLayout
     let scale: CGFloat
     let hapticsEnabled: Bool
+    let opacity: Double
     let send: (GameAction, Bool) -> Void
 
     @State private var held: Set<GameInputButton> = []
@@ -370,7 +420,7 @@ private struct CrossDPad: View {
 
     var body: some View {
         let size = entry.style.size * scale
-        CrossDPadVisual(size: size, style: entry.style, active: held)
+        CrossDPadVisual(size: size, style: entry.style, active: held, opacity: opacity)
             .sensoryFeedback(.impact(weight: .light), trigger: hapticTrigger)
             .overlay(
                 TouchDownView(
@@ -443,6 +493,7 @@ private struct JoystickPad: View {
     let entry: PadButtonLayout
     let scale: CGFloat
     let hapticsEnabled: Bool
+    let opacity: Double
     let send: (GameAction, Bool) -> Void
 
     @State private var held: Set<GameInputButton> = []
@@ -456,7 +507,7 @@ private struct JoystickPad: View {
         // Max nub travel: the nub (0.42× the base) stays inside
         // the ring.
         let maxTravel = size / 2 - size * 0.21
-        JoystickVisual(size: size, style: entry.style, nubOffset: nubOffset)
+        JoystickVisual(size: size, style: entry.style, nubOffset: nubOffset, opacity: opacity)
             .sensoryFeedback(.impact(weight: .light), trigger: hapticTrigger)
             .overlay(
                 TouchDownView(
@@ -547,12 +598,16 @@ private struct JoystickPad: View {
 /// (PadEditOverlay), so edit mode shows exactly what the game
 /// will show. Frosted glass, the button's colour as a tint, the
 /// button's shape, and the raised 3D gradient when that is on.
+/// Build 102: same opacity split as CrossDPadVisual — the
+/// drawing fades (including the pressed dim), the outline never
+/// does, with the same low-opacity boost.
 struct PadButtonVisual: View {
     var size: CGFloat
     var style: PadButtonStyle
     var systemImage: String? = nil
     var label: String? = nil
     var isPressed: Bool = false
+    var opacity: Double = 1.0
 
     private var cornerRadius: CGFloat {
         style.shape == .circle ? size / 2 : size * 0.28
@@ -560,36 +615,41 @@ struct PadButtonVisual: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .fill(.ultraThinMaterial)
-            if style.color != .default {
+            Group {
                 RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(style.color.tint.opacity(0.32))
+                    .fill(.ultraThinMaterial)
+                if style.color != .default {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .fill(style.color.tint.opacity(0.32))
+                }
+                if style.threeD {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .fill(LinearGradient(
+                            colors: [.white.opacity(0.35), .white.opacity(0.05), .black.opacity(0.12)],
+                            startPoint: .top, endPoint: .bottom
+                        ))
+                }
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: size * 0.38, weight: .semibold))
+                } else if let label {
+                    Text(label)
+                        .font(.system(size: size * 0.4, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                        .padding(.horizontal, 2)
+                }
             }
-            if style.threeD {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(LinearGradient(
-                        colors: [.white.opacity(0.35), .white.opacity(0.05), .black.opacity(0.12)],
-                        startPoint: .top, endPoint: .bottom
-                    ))
-            }
+            .opacity(opacity * (isPressed ? 0.55 : 1))
+            // The outline, never faded — the aiming cue.
             RoundedRectangle(cornerRadius: cornerRadius)
                 .stroke(style.color.border, lineWidth: 1)
-            if let systemImage {
-                Image(systemName: systemImage)
-                    .font(.system(size: size * 0.38, weight: .semibold))
-            } else if let label {
-                Text(label)
-                    .font(.system(size: size * 0.4, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .padding(.horizontal, 2)
-            }
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .stroke(.white, lineWidth: 1.5).opacity(0.5 * (1.0 - opacity))
         }
         .foregroundStyle(.white)
         .frame(width: size, height: size)
-        .shadow(color: .black.opacity(style.threeD ? 0.45 : 0.3), radius: style.threeD ? 8 : 5, y: 2)
-        .opacity(isPressed ? 0.55 : 1)
+        .shadow(color: .black.opacity((style.threeD ? 0.45 : 0.3) * opacity), radius: style.threeD ? 8 : 5, y: 2)
     }
 }
 
@@ -616,6 +676,7 @@ private struct PadButton: View {
     let systemImage: String?
     let label: String?
     let hapticsEnabled: Bool
+    let opacity: Double
     let onPressChanged: (Bool) -> Void
 
     @State private var isPressed = false
@@ -628,13 +689,14 @@ private struct PadButton: View {
     init(
         size: CGFloat, style: PadButtonStyle = PadButtonStyle(),
         systemImage: String? = nil, label: String? = nil,
-        hapticsEnabled: Bool, onPressChanged: @escaping (Bool) -> Void
+        hapticsEnabled: Bool, opacity: Double = 1.0, onPressChanged: @escaping (Bool) -> Void
     ) {
         self.size = size
         self.style = style
         self.systemImage = systemImage
         self.label = label
         self.hapticsEnabled = hapticsEnabled
+        self.opacity = opacity
         self.onPressChanged = onPressChanged
     }
 
@@ -649,7 +711,7 @@ private struct PadButton: View {
     var body: some View {
         PadButtonVisual(
             size: size, style: style, systemImage: systemImage,
-            label: label, isPressed: isPressed
+            label: label, isPressed: isPressed, opacity: opacity
         )
         .sensoryFeedback(.impact(weight: .light), trigger: hapticTrigger)
         .overlay(
@@ -691,5 +753,75 @@ private struct PadButton: View {
         pressStartedAt = nil
         isPressed = false
         onPressChanged(false)
+    }
+}
+
+// MARK: - Pad miss logger (build 102)
+
+/// A transparent full-overlay layer that logs a touch that
+/// missed every control — the diagnosis for the low-opacity
+/// report ("controls stop working at low opacity"). It sits at
+/// the BOTTOM of the overlay ZStack, so the controls above it
+/// claim their own touches first; a touch that reaches this
+/// layer fell through every TouchDownView (outside the live
+/// shape — the D-pad's dead corners, or just off a small
+/// button). It logs only when the touch is near a control
+/// (inside a control's frame inflated by ~48pt, about a thumb
+/// width), so ordinary game taps elsewhere stay silent, and it
+/// ALWAYS returns nil from hitTest, so it never swallows a
+/// touch — the game still gets it.
+///
+/// What the log proves: "pad touch miss" lines with no
+/// matching "pad touch down" lines at low opacity = the taps
+/// are landing outside the live shapes (aiming/visibility),
+/// not a broken touch path. No miss lines at all = the
+/// touches never reached the overlay.
+struct PadMissView: UIViewRepresentable {
+    /// (control frame, label) in overlay points.
+    var rects: [(rect: CGRect, label: String)]
+    /// The opacity setting, for the log line (a miss at 0.3
+    /// means something different from a miss at 1.0).
+    var opacity: Double = 1.0
+    /// How far outside a control's frame still counts as a
+    /// near-miss (about a thumb width).
+    var inflation: CGFloat = 48
+
+    func makeUIView(context: Context) -> PadMissUIView {
+        let view = PadMissUIView()
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: PadMissUIView, context: Context) {
+        uiView.rects = rects
+        uiView.opacity = opacity
+        uiView.inflation = inflation
+    }
+
+    final class PadMissUIView: UIView {
+        var rects: [(rect: CGRect, label: String)] = []
+        var opacity: Double = 1.0
+        var inflation: CGFloat = 48
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            // The nearest control, if the touch is near one.
+            var nearest: (label: String, distance: CGFloat)?
+            for (rect, label) in rects {
+                let inflated = rect.insetBy(dx: -inflation, dy: -inflation)
+                guard inflated.contains(point) else { continue }
+                // Distance outside the (uninflated) frame.
+                let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+                let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+                let distance = (dx * dx + dy * dy).squareRoot()
+                if nearest == nil || distance < nearest!.distance {
+                    nearest = (label, distance)
+                }
+            }
+            if let nearest {
+                DebugLog.log("pad touch miss at (\(Int(point.x)),\(Int(point.y))) near \(nearest.label) (opacity \(Int(opacity * 100))%)")
+            }
+            // Never claim the touch — it falls through to the game.
+            return nil
+        }
     }
 }
