@@ -505,7 +505,7 @@ final class GamePlayer: ObservableObject {
             DebugLog.log("bisect warning: D/E active — memory unbounded, keep this run short (~60 s) or iOS may kill the game")
         }
         config.userContentController.addUserScript(WKUserScript(
-            source: "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough)};",
+            source: "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough),purgeFix:\(bisect.bisectPurgeStateFix)};",
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))

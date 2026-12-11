@@ -37,6 +37,7 @@ final class AppSettings: ObservableObject {
         static let bisectGuardOff = "settings.bisect.drawImageGuardOff"
         static let bisectSeqEvictOff = "settings.bisect.sequenceEvictionOff"
         static let bisectPassThrough = "settings.bisect.cachePassThrough"
+        static let bisectPurgeFix = "settings.bisect.purgeStateFix"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static let favorites = "favorites.folders"
         static let collections = "collections.list"
@@ -184,6 +185,19 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Build 111 switch F (Claude purge-state finding):
+    /// default OFF = current behaviour. ON sets
+    /// _loadingState='purged' before clearing a loaded
+    /// bitmap's image, so the engine re-requests it on next
+    /// loadBitmap/decode instead of drawing a dead element
+    /// from a poisoned 'loaded' cache entry.
+    @Published var bisectPurgeStateFix: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectPurgeStateFix, forKey: Key.bisectPurgeFix)
+            DebugLog.log("bisect switch F purge-state fix: \(bisectPurgeStateFix ? "ON" : "off") (applies next game launch)")
+        }
+    }
+
     /// One-line switch state for the launch log: feature state,
     /// so "A:on" means reserve deferral active (107 behaviour).
     var bisectStateText: String {
@@ -192,6 +206,7 @@ final class AppSettings: ObservableObject {
             + " C drawImageGuard=\(bisectDrawImageGuardOff ? "OFF" : "on")"
             + " D sequenceEviction=\(bisectSequenceEvictionOff ? "OFF" : "on")"
             + " E passThrough=\(bisectCachePassThrough ? "ON" : "off")"
+            + " F purgeFix=\(bisectPurgeStateFix ? "ON" : "off")"
     }
 
     init() {
@@ -237,6 +252,7 @@ final class AppSettings: ObservableObject {
         self.bisectDrawImageGuardOff = d.object(forKey: Key.bisectGuardOff) as? Bool ?? false
         self.bisectSequenceEvictionOff = d.object(forKey: Key.bisectSeqEvictOff) as? Bool ?? false
         self.bisectCachePassThrough = d.object(forKey: Key.bisectPassThrough) as? Bool ?? false
+        self.bisectPurgeStateFix = d.object(forKey: Key.bisectPurgeFix) as? Bool ?? false
         self.favoriteFolders = Set(d.object(forKey: Key.favorites) as? [String] ?? [])
         // Build 81: collections are JSON in UserDefaults (see
         // GameCollection in CollectionsView.swift). An unreadable
@@ -266,6 +282,7 @@ final class AppSettings: ObservableObject {
         bisectDrawImageGuardOff = false
         bisectSequenceEvictionOff = false
         bisectCachePassThrough = false
+        bisectPurgeStateFix = false
     }
 
     // MARK: - Favorites (build 77)

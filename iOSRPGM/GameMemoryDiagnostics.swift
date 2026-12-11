@@ -328,6 +328,10 @@ enum GameMemoryDiagnostics {
               if (typeof ps.laLoaded === 'number') out.laLoaded = ps.laLoaded;
               if (typeof ps.laSplitFail === 'number') out.laSplitFail = ps.laSplitFail;
               if (typeof ps.guardSkipFrame === 'number') out.guardSkipFrame = ps.guardSkipFrame;
+              // Build 111 F: purge-state counters.
+              if (typeof ps.purgeClears === 'number') out.purgeClears = ps.purgeClears;
+              if (typeof ps.purgeDecodes === 'number') out.purgeDecodes = ps.purgeDecodes;
+              if (typeof ps.purgeRepairs === 'number') out.purgeRepairs = ps.purgeRepairs;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -457,6 +461,10 @@ enum GameMemoryDiagnostics {
         let laLoaded: Int?
         let laSplitFail: Int?
         let guardSkipFrame: Int?
+        // Build 111 F: purge-state counters.
+        let purgeClears: Int?
+        let purgeDecodes: Int?
+        let purgeRepairs: Int?
         // Build 109: bisect state + instrumentation (nil when
         // the sweeper is not installed yet, or the page predates
         // build 109). snapAt is the JS snapshot timestamp (ms),
@@ -544,6 +552,9 @@ enum GameMemoryDiagnostics {
             laTriggers: count("laTriggers"), laLoaded: count("laLoaded"),
             laSplitFail: count("laSplitFail"),
             guardSkipFrame: count("guardSkipFrame"),
+            purgeClears: count("purgeClears"),
+            purgeDecodes: count("purgeDecodes"),
+            purgeRepairs: count("purgeRepairs"),
             snapAt: count("snapAt"),
             bisectState: str("bisect"),
             clearRegistry: count("clearRegistry"),
@@ -718,6 +729,9 @@ enum GameMemoryDiagnostics {
         if let laLoaded = reading.laLoaded { parts.append("laLoaded=\(laLoaded)") }
         if let laSplitFail = reading.laSplitFail { parts.append("laSplitFail=\(laSplitFail)") }
         if let guardSkipFrame = reading.guardSkipFrame { parts.append("guardSkipFrame=\(guardSkipFrame)") }
+        if let v = reading.purgeClears { parts.append("purgeClears=\(v)") }
+        if let v = reading.purgeDecodes { parts.append("purgeDecodes=\(v)") }
+        if let v = reading.purgeRepairs { parts.append("purgeRepairs=\(v)") }
         // Build 109: bisect + instrumentation, appended after
         // the build-107 group. bisect is the switch state
         // (feature on/OFF), snapAt the atomic snapshot time.

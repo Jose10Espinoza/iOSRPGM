@@ -240,10 +240,11 @@ struct SettingsView: View {
             Toggle("C: DrawImage guard OFF", isOn: $settings.bisectDrawImageGuardOff)
             Toggle("D: Sequence eviction OFF", isOn: $settings.bisectSequenceEvictionOff)
             Toggle("E: Cache pass-through", isOn: $settings.bisectCachePassThrough)
+            Toggle("F: Purge-state fix", isOn: $settings.bisectPurgeStateFix)
         } header: {
             Text("Animation Bisect (Debug)")
         } footer: {
-            Text("For the black-screen animation test. All switches off is the normal behaviour. Turn ONE on, reopen the game, run the scene about 60 seconds, and note black or not — the switch state is written to the debug log at launch and on every change. D and E leave memory unbounded, so keep those runs short or iOS may kill the game. C can bring back the drawImage crash. Changes apply when the game is next opened.")
+            Text("For the black-screen animation test. All switches off is the normal behaviour. Turn ONE on, reopen the game, run the scene about 60 seconds, and note black or not — the switch state is written to the debug log at launch and on every change. D and E leave memory unbounded, so keep those runs short or iOS may kill the game. C can bring back the drawImage crash. F is the purge-state fix: cleared frames are marked purged so the engine reloads them instead of drawing them black. Changes apply when the game is next opened.")
         }
     }
 

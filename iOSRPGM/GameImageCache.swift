@@ -485,6 +485,20 @@ enum GameImageCache {
       var bisectGuardOff = !!BISECT.guardOff;
       var bisectSeqEvictOff = !!BISECT.seqEvictOff;
       var bisectPass = !!BISECT.passThrough;
+      // Build 111 switch F (Claude purge-state finding):
+      // default off = current behaviour. On: clearing a
+      // loaded bitmap sets _loadingState='purged' BEFORE
+      // _clearImgInstance, so isReady() goes false and the
+      // engine re-requests the image on next loadBitmap /
+      // decode instead of drawing a dead element from a
+      // poisoned 'loaded' cache entry (loadBitmap cache hit
+      // + isReady true = no reload, ever). Tag/guard
+      // re-fetch recovery is inert under F; lookahead
+      // decode()s purged targets.
+      var bisectPurgeFix = !!BISECT.purgeFix && !bisectPass;
+      var purgeClearsTotal = 0;
+      var purgeDecodesTotal = 0;
+      var purgeRepairsTotal = 0;
       var deferActive = !bisectReserveOff && !bisectPass;
       var lookaheadActive = !bisectLookaheadOff && !bisectPass;
       var guardActive = !bisectGuardOff && !bisectPass;
@@ -493,7 +507,8 @@ enum GameImageCache {
           ',B:' + (lookaheadActive ? 'on' : 'OFF') +
           ',C:' + (guardActive ? 'on' : 'OFF') +
           ',D:' + ((!bisectSeqEvictOff && !bisectPass) ? 'on' : 'OFF') +
-          ',E:' + (bisectPass ? 'ON' : 'off');
+          ',E:' + (bisectPass ? 'ON' : 'off') +
+          ',F:' + (bisectPurgeFix ? 'ON' : 'off');
       }
       function isSeqUrl(url) {
         try { return typeof url === 'string' && url.indexOf('Special__actionSeq') !== -1; } catch (e) { return false; }
@@ -868,6 +883,9 @@ enum GameImageCache {
       // never a filename.
       var guardSkipFrame = -1;
       function maybeReloadClearedImage(image) {
+        // Build 111 F: tag recovery inert — the engine
+        // re-requests purged bitmaps itself.
+        if (bisectPurgeFix) return;
         try {
           var url = null;
           try { url = image.__iosrpgmReloadUrl || null; } catch (e) { url = null; }
@@ -1986,7 +2004,7 @@ enum GameImageCache {
             // the reloading flag so a re-cleared image can
             // reload again.
             try {
-              if (typeof bm._url === 'string' && bm._url) {
+              if (!bisectPurgeFix && typeof bm._url === 'string' && bm._url) {
                 bm._image.__iosrpgmReloadUrl = bm._url;
                 bm._image.__iosrpgmReloading = false;
                 // Build 103 C — remember the owner, so a
@@ -1996,6 +2014,17 @@ enum GameImageCache {
                 try {
                   if (typeof WeakRef !== 'undefined') bm._image.__iosrpgmOwnerRef = new WeakRef(bm);
                 } catch (e) {}
+              }
+            } catch (e) {}
+            // Build 111 F: mark purged BEFORE clearing, only
+            // for a loaded bitmap with an image and no canvas
+            // of its own (canvas bitmaps keep their pixels
+            // path; engine's own purge does exactly this
+            // state-then-clear in _onLoad).
+            try {
+              if (bisectPurgeFix && bm._loadingState === 'loaded' && bm._image && !bm.__canvas) {
+                bm._loadingState = 'purged';
+                purgeClearsTotal++;
               }
             } catch (e) {}
             if (typeof bm._clearImgInstance === 'function') {
@@ -2384,6 +2413,10 @@ enum GameImageCache {
           try { out.laLoaded = laLoadedTotal; } catch (e) {}
           try { out.laSplitFail = laSplitFailTotal; } catch (e) {}
           try { out.guardSkipFrame = guardSkipFrame; } catch (e) {}
+          // Build 111 F: purge-state counters.
+          try { out.purgeClears = purgeClearsTotal; } catch (e) {}
+          try { out.purgeDecodes = purgeDecodesTotal; } catch (e) {}
+          try { out.purgeRepairs = purgeRepairsTotal; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
           // heap line never mixes sampling instants (Claude
@@ -2721,6 +2754,9 @@ enum GameImageCache {
       // initiated (src set); false for null _image / non-empty
       // src no-ops (build 107 honest accounting).
       function reloadClearedHeldBitmap(bm, url) {
+        // Build 111 F: held-bitmap tag recovery inert;
+        // lookahead decode()s purged targets instead.
+        if (bisectPurgeFix) return false;
         try {
           var image = null;
           try { image = bm._image || null; } catch (e) { image = null; }
@@ -2765,7 +2801,28 @@ enum GameImageCache {
           } catch (e) { heldBm = null; }
           var loadedBm = null;
           var code = 'failed';
-          if (cacheBm && bitmapHoldingData(cacheBm) && bitmapPx(cacheBm) > 0) {
+          // Build 111 F: a purged cache target is decoded
+          // (engine re-requests from WebKit cache), never
+          // counted as a held cache hit. A 'loaded' target
+          // holding no data is poisoned (cleared by a path
+          // that bypassed the purge) — repair it the same
+          // way and count it.
+          if (bisectPurgeFix && cacheBm && typeof cacheBm.decode === 'function' &&
+              (cacheBm._loadingState === 'purged' ||
+               (cacheBm._loadingState === 'loaded' && !bitmapHoldingData(cacheBm) && !cacheBm.__canvas))) {
+            try {
+              if (cacheBm._loadingState === 'loaded') {
+                cacheBm._loadingState = 'purged';
+                purgeRepairsTotal++;
+              }
+              cacheBm.decode();
+              purgeDecodesTotal++;
+              loadedBm = cacheBm;
+              code = 'loaded';
+              noteKnownFrameUrl(targetUrl, cacheBm);
+              trackLookaheadInFlight(cacheBm);
+            } catch (e) { loadedBm = null; code = 'failed'; }
+          } else if (cacheBm && bitmapHoldingData(cacheBm) && bitmapPx(cacheBm) > 0) {
             loadedBm = cacheBm;
             code = 'held';
           } else if (im && typeof im.loadBitmap === 'function') {
@@ -2788,7 +2845,19 @@ enum GameImageCache {
             reserveLookaheadEntry(im, key, loadedBm, targetUrl, prefix, num);
           }
           if (heldBm && heldBm !== loadedBm) {
-            if (bitmapHoldingData(heldBm)) {
+            if (bisectPurgeFix && typeof heldBm.decode === 'function' &&
+                (heldBm._loadingState === 'purged' ||
+                 (heldBm._loadingState === 'loaded' && !bitmapHoldingData(heldBm) && !heldBm.__canvas))) {
+              try {
+                if (heldBm._loadingState === 'loaded') {
+                  heldBm._loadingState = 'purged';
+                  purgeRepairsTotal++;
+                }
+                heldBm.decode();
+                purgeDecodesTotal++;
+                if (code === 'failed' || code === 'held') code = 'held-reloaded';
+              } catch (e) {}
+            } else if (bitmapHoldingData(heldBm)) {
               protectBitmapElement(heldBm, LOOKAHEAD_PROTECT_MS);
               if (code === 'failed') code = 'held';
             } else if (reloadClearedHeldBitmap(heldBm, targetUrl)) {
