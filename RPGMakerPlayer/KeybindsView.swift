@@ -3,7 +3,7 @@ import GameController
 
 /// The keybind editor (build 26): every bindable game action, with
 /// no fixed limit — the standard RPG Maker set plus the game's
-/// custom letter keys (SAO: A/W/P/T, and any other letter, added
+/// custom letter keys (e.g. A/W/P/T, and any other letter, added
 /// here). Tap an action, then press a keyboard key or a controller
 /// button: that becomes the binding. A key or button already bound
 /// to another action moves to the new one — one input, one action.
@@ -307,7 +307,7 @@ struct KeybindsView: View {
     /// only one scene still gets a button, and keys hidden inside
     /// obfuscated plugin code can't be found (add those by hand).
     private var customKeysFooter: String {
-        var text = "Custom keys send a letter key to the game — what each does depends on the game. In SAO, A is auto-dialogue, P toggles the UI, and T opens the phone. Turn “Pad” on to show a button for the key on the on-screen gamepad. Swipe a key to delete it."
+        var text = "Custom keys send a letter key to the game — what each does depends on the game. For example, A can be auto-dialogue, P can toggle the UI, and T can open the phone. Turn “Pad” on to show a button for the key on the on-screen gamepad. Swipe a key to delete it."
         if model.bindings.customKeys.contains(where: { $0.sourcePlugin != nil }) {
             text += "\n\nKeys found in this game's plugins — edit or remove them here. A key used in only one scene still gets a button, and keys hidden in obfuscated plugin code can't be found — add those by hand."
         }

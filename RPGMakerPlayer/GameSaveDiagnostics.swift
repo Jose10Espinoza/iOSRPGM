@@ -35,7 +35,7 @@ import Foundation
 /// proves the fix with. It never writes anything.
 ///
 /// Build 42: the boolean lied (log
-/// workspace/user/files/iOSRPGM-debug-e92c246e.log, SAO session
+/// workspace/user/files/iOSRPGM-debug-e92c246e.log, a game session
 /// 2026-12-08T17:34:44–17:35:56Z). The video proves Continue
 /// works on device — Continue is bright (measured: the brightest
 /// text on the title screen), taps through to chapter/volume

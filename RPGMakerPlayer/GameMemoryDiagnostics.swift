@@ -2,7 +2,7 @@ import Foundation
 
 /// Memory diagnostics (build 38).
 ///
-/// The event: Jose played SAO for ~4.5 minutes (session
+/// The event: a game was played for ~4.5 minutes (session
 /// 2026-12-08T06:29:48–06:33:59Z, Dec 7 22:29–22:33 PST) and the
 /// web content process was killed —
 /// `webContentProcessDidTerminate — game process stopped (often

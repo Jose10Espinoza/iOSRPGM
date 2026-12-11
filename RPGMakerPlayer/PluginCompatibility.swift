@@ -22,7 +22,7 @@ import Foundation
 ///      when the session ends, that plugin is turned off and the
 ///      record keeps the REAL error text — so a broken plugin config
 ///      is labelled "crashed at load: <error>", never "incompatible
-///      with iOS". (The SAO case: the four plugins Jose turned off
+///      with iOS". (One case: the four plugins Jose turned off
 ///      in build 14 throw JSON Parse errors because they JSON.parse
 ///      plain text — dead on PC too, not an iOS problem.)
 ///
@@ -1307,7 +1307,7 @@ enum PluginCompatibilityChecker {
     /// Scan every ON plugin in a game and auto-off the incompatible
     /// ones. Only ON plugins are considered — one that is already
     /// off (by the user, or by an earlier scan) is left exactly as
-    /// it is, so the SAO four Jose turned off in build 14 are never
+    /// it is, so the four Jose turned off in build 14 are never
     /// re-labelled by the scan. A plugin the user turned back on
     /// after an auto-off (`userOverridden`) is never turned off
     /// again; its finding is refreshed in place so the Plugins

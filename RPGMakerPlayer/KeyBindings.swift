@@ -6,7 +6,7 @@ import Foundation
 /// plus the `Input._currentState` write); custom letter keys go
 /// through `__rpgKey` (raw keydown/keyup only, because letters are
 /// not RPG Maker Input buttons — the game listens for the key
-/// itself, e.g. SAO's plugins listen for T to open the phone).
+/// itself, e.g. a game's plugins listen for T to open the phone).
 enum GameAction: Hashable {
     case button(GameInputButton)
     case key(Int)
@@ -53,7 +53,7 @@ enum ControllerButton: String, CaseIterable, Codable {
 /// One row in the keybind editor: a game action the user can bind
 /// a keyboard key and/or a controller button to. Standard actions
 /// are the RPG Maker defaults; custom actions are letter keys a
-/// game listens for directly (SAO: A auto-dialogue, W skip
+/// game listens for directly (e.g. A auto-dialogue, W skip
 /// dialogue, P toggle UI, T phone — and any other letter, added
 /// from the editor).
 struct BindableAction: Identifiable, Equatable {
@@ -174,8 +174,8 @@ struct KeyBindings: Codable, Equatable {
     }
 
     /// No hardcoded custom keys. Build 87: the four defaults
-    /// (A/W/P/T — the letters SAO uses) used to be merged into
-    /// EVERY game's bindings, so every game showed SAO's keys on
+    /// (A/W/P/T — the letters one game uses) used to be merged into
+    /// EVERY game's bindings, so every game showed those keys on
     /// the pad. A game's custom keys now come only from its own
     /// plugins (the build-85 detector, saved at import and by the
     /// one-time migration) or from the user adding them by hand.
@@ -354,7 +354,7 @@ enum KeyBindingsStore {
             // actions) instead of dropping the user's saved
             // bindings. Build 87: custom keys are NOT merged in —
             // the old merge appended the four hardcoded defaults
-            // (A/W/P/T) to every game, so every game showed SAO's
+            // (A/W/P/T) to every game, so every game showed those
             // keys. A game's custom keys are exactly its saved
             // ones (detected from its own plugins, or added by
             // hand).

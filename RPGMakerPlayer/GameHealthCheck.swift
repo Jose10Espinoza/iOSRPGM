@@ -18,7 +18,7 @@ import Foundation
 ///   1. Engine + boot structure: MV vs MZ (rpg_core.js vs
 ///      rmmz_core.js), index.html found, data/ and the core js
 ///      present. If it cannot boot, it says so plainly.
-///   2. Missing referenced files (the Boy Hero Ken class): the
+///   2. Missing referenced files (a game's class): the
 ///      picture and audio names the game's own data references
 ///      (System.json, data/Map*.json, data/CommonEvents.json —
 ///      Show Picture, Play BGM/BGS/ME/SE, map BGM/BGS, parallax,

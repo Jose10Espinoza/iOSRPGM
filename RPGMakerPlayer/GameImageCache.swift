@@ -61,7 +61,7 @@ import Foundation
 /// thrash the working set at a 5 s cadence). `lastLoad` entries
 /// older than 5 min are pruned so the tracker itself does not
 /// grow unbounded. An MZ Map-shaped cache is capped by
-/// insertion order (best-effort; SAO is MV, the proven path
+/// insertion order (best-effort; one game is MV, the proven path
 /// is MV's _items).
 ///
 /// Build 63: the OOM kill RECURRED in a ~7.4-minute session

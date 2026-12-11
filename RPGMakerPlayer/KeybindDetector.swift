@@ -4,7 +4,7 @@ import Foundation
 /// (build 85).
 ///
 /// The gamepad buttons come from the keybinds the user sets by
-/// hand; the extra keys a game uses (A/W/P/T in SAO) are defined
+/// hand; the extra keys a game uses (A/W/P/T in one game) are defined
 /// in its plugins, so this detector reads them and the app adds
 /// them as custom keys with showOnPad = true — the first time the
 /// user turns on the gamepad the game's keys are already there.
@@ -255,7 +255,7 @@ enum KeybindDetector {
         // Build 87: compare against the SAVED custom keys only —
         // never against merged defaults. Under build 85 the merge
         // made every detected key look already present, so keys
-        // were never saved for games like SAO.
+        // were never saved for games like this one.
         let savedCodes = KeyBindingsStore.savedCustomKeyCodes(for: game.folderName)
         for key in report.detected {
             if savedCodes.contains(key.keyCode) {

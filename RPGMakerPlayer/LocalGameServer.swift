@@ -111,7 +111,7 @@ final class LocalGameServer {
             self.notFoundCounts.removeAll()
             // Build 57: how many .png paths were really JPEG
             // content (served as-is — see sniffImage). One line,
-            // not one per path: SAO has 819 of them.
+            // not one per path: one game has 819 of them.
             if !self.jpegAsPngPaths.isEmpty {
                 DebugLog.log("sniff: \(self.jpegAsPngPaths.count) .png path(s) are JPEG content — served as-is (browsers decode by magic number)")
             }
@@ -165,7 +165,7 @@ final class LocalGameServer {
     /// per image per server lifetime, not once per request.
     /// The verdict is what the log line names. Build 57: the
     /// verdict carries the DETECTED format, because the game
-    /// ships JPEG bytes under .png names (819 files in SAO) —
+    /// ships JPEG bytes under .png names (819 files in one game) —
     /// the format is content, not extension, and the stop()
     /// summary counts how many .png paths were really JPEG.
     /// Build 71: the valid case also carries the image
@@ -895,7 +895,7 @@ final class LocalGameServer {
     /// Build 57: sniff by CONTENT, not extension. Build 56
     /// branched on the extension first (`if ext == "png"`),
     /// so JPEG bytes under a .png name were rejected as "bad
-    /// PNG signature" — 819 real images in SAO (head
+    /// PNG signature" — 819 real images in one game (head
     /// ffd8ffe0: SOI + JFIF APP0) got the placeholder and the
     /// CG scenes went missing/green. The format is decided by
     /// the magic bytes: FFD8 -> JPEG (needs EOI at the end),
