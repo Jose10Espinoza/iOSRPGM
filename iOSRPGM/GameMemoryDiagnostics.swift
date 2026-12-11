@@ -332,6 +332,9 @@ enum GameMemoryDiagnostics {
               if (typeof ps.purgeClears === 'number') out.purgeClears = ps.purgeClears;
               if (typeof ps.purgeDecodes === 'number') out.purgeDecodes = ps.purgeDecodes;
               if (typeof ps.purgeRepairs === 'number') out.purgeRepairs = ps.purgeRepairs;
+              if (typeof ps.purgeReadyOverrides === 'number') out.purgeReadyOverrides = ps.purgeReadyOverrides;
+              if (typeof ps.ringSize === 'number') out.ringSize = ps.ringSize;
+              if (typeof ps.ringClears === 'number') out.ringClears = ps.ringClears;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -465,6 +468,9 @@ enum GameMemoryDiagnostics {
         let purgeClears: Int?
         let purgeDecodes: Int?
         let purgeRepairs: Int?
+        let purgeReadyOverrides: Int?
+        let ringSize: Int?
+        let ringClears: Int?
         // Build 109: bisect state + instrumentation (nil when
         // the sweeper is not installed yet, or the page predates
         // build 109). snapAt is the JS snapshot timestamp (ms),
@@ -555,6 +561,9 @@ enum GameMemoryDiagnostics {
             purgeClears: count("purgeClears"),
             purgeDecodes: count("purgeDecodes"),
             purgeRepairs: count("purgeRepairs"),
+            purgeReadyOverrides: count("purgeReadyOverrides"),
+            ringSize: count("ringSize"),
+            ringClears: count("ringClears"),
             snapAt: count("snapAt"),
             bisectState: str("bisect"),
             clearRegistry: count("clearRegistry"),
@@ -732,6 +741,9 @@ enum GameMemoryDiagnostics {
         if let v = reading.purgeClears { parts.append("purgeClears=\(v)") }
         if let v = reading.purgeDecodes { parts.append("purgeDecodes=\(v)") }
         if let v = reading.purgeRepairs { parts.append("purgeRepairs=\(v)") }
+        if let v = reading.purgeReadyOverrides { parts.append("purgeReadyOverrides=\(v)") }
+        if let v = reading.ringSize { parts.append("ringSize=\(v)") }
+        if let v = reading.ringClears { parts.append("ringClears=\(v)") }
         // Build 109: bisect + instrumentation, appended after
         // the build-107 group. bisect is the switch state
         // (feature on/OFF), snapAt the atomic snapshot time.

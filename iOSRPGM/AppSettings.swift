@@ -38,6 +38,7 @@ final class AppSettings: ObservableObject {
         static let bisectSeqEvictOff = "settings.bisect.sequenceEvictionOff"
         static let bisectPassThrough = "settings.bisect.cachePassThrough"
         static let bisectPurgeFix = "settings.bisect.purgeStateFix"
+        static let bisectRingOff = "settings.bisect.sequenceRingOff"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static let favorites = "favorites.folders"
         static let collections = "collections.list"
@@ -198,6 +199,18 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Build 113 switch G (Claude sequence-ring design):
+    /// default OFF = ring ON. The ring owns action-sequence
+    /// frames in a bounded K=32 set exempt from general
+    /// eviction/purge; turning G ON disables the ring so F
+    /// and the ring can be isolated on device.
+    @Published var bisectSequenceRingOff: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectSequenceRingOff, forKey: Key.bisectRingOff)
+            DebugLog.log("bisect switch G sequence ring: \(bisectSequenceRingOff ? "OFF" : "on") (applies next game launch)")
+        }
+    }
+
     /// One-line switch state for the launch log: feature state,
     /// so "A:on" means reserve deferral active (107 behaviour).
     var bisectStateText: String {
@@ -207,6 +220,7 @@ final class AppSettings: ObservableObject {
             + " D sequenceEviction=\(bisectSequenceEvictionOff ? "OFF" : "on")"
             + " E passThrough=\(bisectCachePassThrough ? "ON" : "off")"
             + " F purgeFix=\(bisectPurgeStateFix ? "ON" : "off")"
+            + " G sequenceRing=\(bisectSequenceRingOff ? "OFF" : "on")"
     }
 
     init() {
@@ -253,6 +267,7 @@ final class AppSettings: ObservableObject {
         self.bisectSequenceEvictionOff = d.object(forKey: Key.bisectSeqEvictOff) as? Bool ?? false
         self.bisectCachePassThrough = d.object(forKey: Key.bisectPassThrough) as? Bool ?? false
         self.bisectPurgeStateFix = d.object(forKey: Key.bisectPurgeFix) as? Bool ?? false
+        self.bisectSequenceRingOff = d.object(forKey: Key.bisectRingOff) as? Bool ?? false
         self.favoriteFolders = Set(d.object(forKey: Key.favorites) as? [String] ?? [])
         // Build 81: collections are JSON in UserDefaults (see
         // GameCollection in CollectionsView.swift). An unreadable
@@ -283,6 +298,7 @@ final class AppSettings: ObservableObject {
         bisectSequenceEvictionOff = false
         bisectCachePassThrough = false
         bisectPurgeStateFix = false
+        bisectSequenceRingOff = false
     }
 
     // MARK: - Favorites (build 77)

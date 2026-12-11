@@ -1207,7 +1207,38 @@ enum GameCrashDiagnostics {
           var origIsReady = ImageManager.isReady;
           var wrappedIsReady = function () {
             try {
-              return origIsReady.apply(this, arguments);
+              var readyResult = origIsReady.apply(this, arguments);
+              // Build 113: a bitmap the sweeper purged (state
+              // 'purged', no pixels) must not veto the scene.
+              // Nothing is waiting on it: whoever needs it calls
+              // ImageManager.loadBitmap, which decode()s a
+              // purged bitmap back to 'requesting'. Only when
+              // EVERY unready cache item is purged do we
+              // override the false.
+              if (readyResult === false) {
+                try {
+                  var pcache = ImageManager.cache || null;
+                  var pinner = pcache ? (pcache._inner || pcache._items || null) : null;
+                  if (pinner) {
+                    var anyBlocking = false;
+                    var anyPurged = false;
+                    for (var pk in pinner) {
+                      var pent = pinner[pk];
+                      var pbm = pent ? (pent.item || pent.bitmap || null) : null;
+                      if (!pbm || typeof pbm.isReady !== 'function') continue;
+                      if (pbm.isReady()) continue;
+                      if (pbm._loadingState === 'purged') { anyPurged = true; continue; }
+                      anyBlocking = true;
+                      break;
+                    }
+                    if (!anyBlocking && anyPurged) {
+                      try { window.__iosrpgmPurgeReadyOverrides = (window.__iosrpgmPurgeReadyOverrides || 0) + 1; } catch (e3) {}
+                      return true;
+                    }
+                  }
+                } catch (e3) {}
+              }
+              return readyResult;
             } catch (e) {
               var msg = (e && e.message) ? String(e.message) : String(e);
               var m = msg.match(/Failed to load:\\s*(.+)$/);

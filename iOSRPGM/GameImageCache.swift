@@ -499,6 +499,20 @@ enum GameImageCache {
       var purgeClearsTotal = 0;
       var purgeDecodesTotal = 0;
       var purgeRepairsTotal = 0;
+      // Build 113 switch G (Claude sequence ring): default
+      // ring ON. Sequence frames admitted on loadBitmap are
+      // owned by a bounded ring (K=32) exempt from general
+      // eviction/purge/truncate-freeing; when full, the ring
+      // clears the oldest frame not drawn for >500 ms
+      // (pin/draw-recency guard retained) with purge-state,
+      // so a later loadBitmap re-requests it. G ON disables
+      // the ring for F/G isolation. E overrides both.
+      var bisectRingOff = !!BISECT.ringOff;
+      var ringActive = !bisectRingOff && !bisectPass;
+      var RING_MAX = 32;
+      var RING_DRAW_GUARD_MS = 500;
+      var seqRing = [];
+      var ringClearsTotal = 0;
       var deferActive = !bisectReserveOff && !bisectPass;
       var lookaheadActive = !bisectLookaheadOff && !bisectPass;
       var guardActive = !bisectGuardOff && !bisectPass;
@@ -508,10 +522,81 @@ enum GameImageCache {
           ',C:' + (guardActive ? 'on' : 'OFF') +
           ',D:' + ((!bisectSeqEvictOff && !bisectPass) ? 'on' : 'OFF') +
           ',E:' + (bisectPass ? 'ON' : 'off') +
-          ',F:' + (bisectPurgeFix ? 'ON' : 'off');
+          ',F:' + (bisectPurgeFix ? 'ON' : 'off') +
+          ',G:' + (ringActive ? 'on' : 'OFF');
       }
       function isSeqUrl(url) {
         try { return typeof url === 'string' && url.indexOf('Special__actionSeq') !== -1; } catch (e) { return false; }
+      }
+      // Build 113: current scene name for purge gating.
+      function currentSceneName() {
+        try {
+          var sm = (typeof SceneManager !== 'undefined') ? SceneManager : null;
+          var sc = sm ? (sm._scene || sm._nextScene || null) : null;
+          if (sc && sc.constructor && typeof sc.constructor.name === 'string') return sc.constructor.name;
+        } catch (e) {}
+        return '';
+      }
+      function purgeSceneGated() {
+        var n = currentSceneName();
+        return n === 'Scene_Boot' || n === 'Scene_Title' || n === 'Scene_Load';
+      }
+      // Build 113 ring: last-draw age via element stamp /
+      // presented stamp; null = never drawn.
+      function ringDrawAgeMs(bm, now) {
+        try {
+          var el = bm._image || bm.__canvas || null;
+          if (el && typeof el.__iosrpgmDrawnAt === 'number') return now - el.__iosrpgmDrawnAt;
+        } catch (e) {}
+        try {
+          var pa = presentedAtOf(bm);
+          if (typeof pa === 'number') return Date.now() - pa;
+        } catch (e) {}
+        return null;
+      }
+      function ringEnforce() {
+        try {
+          if (!ringActive || bisectSeqEvictOff) return;
+          var guard = 0;
+          while (seqRing.length > RING_MAX && guard++ < 256) {
+            var now = drawNow();
+            var idx = -1;
+            for (var i = 0; i < seqRing.length; i++) {
+              var cand = seqRing[i];
+              if (!cand) continue;
+              try { if (isBitmapPinned(cand, now)) continue; } catch (e) {}
+              var age = ringDrawAgeMs(cand, now);
+              if (age !== null && age <= RING_DRAW_GUARD_MS) continue;
+              idx = i;
+              break;
+            }
+            if (idx < 0) return; // all recently drawn/pinned: exceed briefly
+            var victim = seqRing[idx];
+            seqRing.splice(idx, 1);
+            // Ring-owned clear: purge-state first (sequence-
+            // only by construction, scene-gated, never a
+            // loading bitmap) so loadBitmap re-requests.
+            try {
+              if (!purgeSceneGated() && victim._loadingState === 'loaded' && victim._image && !victim.__canvas) {
+                victim._loadingState = 'purged';
+                purgeClearsTotal++;
+              }
+            } catch (e) {}
+            var freed = false;
+            try { freed = clearImageAndCanvas(victim, 'ring'); } catch (e) { freed = false; }
+            if (freed) ringClearsTotal++;
+          }
+        } catch (e) {}
+      }
+      function ringAdmit(bm) {
+        try {
+          if (!ringActive || !bm || typeof bm !== 'object') return;
+          if (!isSeqUrl(bm._url)) return;
+          var at = seqRing.indexOf(bm);
+          if (at >= 0) seqRing.splice(at, 1);
+          seqRing.push(bm);
+          ringEnforce();
+        } catch (e) {}
       }
 
       // Build 109 — instrumentation counters (observation
@@ -519,7 +604,7 @@ enum GameImageCache {
       // position). Clear paths: which deleter cleared the
       // bitmap; engine = Bitmap._clearImgInstance invoked
       // outside our own clearImageAndCanvas.
-      var clearPathCounts = { registry: 0, cache: 0, truncate: 0, engine: 0, other: 0 };
+      var clearPathCounts = { registry: 0, cache: 0, truncate: 0, engine: 0, ring: 0, other: 0 };
       var clearImgCallsTotal = 0;
       var inOurClear = false;
       var poolPushTotal = 0;
@@ -1947,6 +2032,10 @@ enum GameImageCache {
         try {
           if (bisectPass) return false;
           if (bisectSeqEvictOff && bm && isSeqUrl(bm._url)) return false;
+          // Build 113 ring: sequence frames are exempt from
+          // general clearing; only the ring itself clears
+          // them (path 'ring', bounded K=32).
+          if (ringActive && path !== 'ring' && bm && isSeqUrl(bm._url)) return false;
         } catch (e) {}
         // Build 103 B — pin: do not clear a bitmap drawn
         // within the last 300 ms (or with a live PinUntil).
@@ -2021,8 +2110,14 @@ enum GameImageCache {
             // of its own (canvas bitmaps keep their pixels
             // path; engine's own purge does exactly this
             // state-then-clear in _onLoad).
+            // Build 113 scope (Claude): sequence-only and
+            // scene-gated — never Boot/Title/Load, never a
+            // still-loading bitmap (loaded check). Non-
+            // sequence purge caused the Continue hang (F+D).
+            // Ring clears set purge-state in ringEnforce.
             try {
-              if (bisectPurgeFix && bm._loadingState === 'loaded' && bm._image && !bm.__canvas) {
+              if (bisectPurgeFix && path !== 'ring' && isSeqUrl(bm._url) && !purgeSceneGated() &&
+                  bm._loadingState === 'loaded' && bm._image && !bm.__canvas) {
                 bm._loadingState = 'purged';
                 purgeClearsTotal++;
               }
@@ -2417,6 +2512,11 @@ enum GameImageCache {
           try { out.purgeClears = purgeClearsTotal; } catch (e) {}
           try { out.purgeDecodes = purgeDecodesTotal; } catch (e) {}
           try { out.purgeRepairs = purgeRepairsTotal; } catch (e) {}
+          // Build 113: times the isReady wrap overrode a purged-only veto.
+          try { out.purgeReadyOverrides = window.__iosrpgmPurgeReadyOverrides || 0; } catch (e) {}
+          // Build 113 ring counters.
+          try { out.ringSize = seqRing.length; } catch (e) {}
+          try { out.ringClears = ringClearsTotal; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
           // heap line never mixes sampling instants (Claude
@@ -3036,7 +3136,7 @@ enum GameImageCache {
               if (hotSet[k]) continue;
               // Build 109 D: sequence entries are never
               // eviction victims (entry kept, image kept).
-              if (bisectSeqEvictOff && isSeqUrl(k)) continue;
+              if ((bisectSeqEvictOff || ringActive) && isSeqUrl(k)) continue; // Build 113 ring exempt.
               var bm = it.bitmap || null;
               var ready = true;
               try { ready = bm && typeof bm.isReady === 'function' ? bm.isReady() : true; } catch (e) { ready = false; }
@@ -3080,7 +3180,7 @@ enum GameImageCache {
             var mzList = [];
             cache.forEach(function (v, kk) {
               if (hotSet[kk]) return;
-              if (bisectSeqEvictOff && isSeqUrl(kk)) return; // Build 109 D.
+              if ((bisectSeqEvictOff || ringActive) && isSeqUrl(kk)) return; // Build 109 D / 113 ring.
               var bm2 = (v && v.bitmap) ? v.bitmap : v;
               var rdy2 = true;
               try { rdy2 = bm2 && typeof bm2.isReady === 'function' ? bm2.isReady() : true; } catch (e) { rdy2 = false; }
@@ -3206,7 +3306,7 @@ enum GameImageCache {
             }
             if (hot) continue;
             // Build 109 D: sequence bitmaps are never victims.
-            if (bisectSeqEvictOff && isSeqUrl(b._url)) continue;
+            if ((bisectSeqEvictOff || ringActive) && isSeqUrl(b._url)) continue; // Build 113 ring exempt.
             var px = 0;
             try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
             var touch = 0;
@@ -3301,6 +3401,9 @@ enum GameImageCache {
           // release stale lookahead reservations, so neither
           // registry can linger past its bound.
           try { pruneProtection(); } catch (e) {}
+          // Build 113: ring bound also enforced on sweep
+          // (frames drawn at admission age past the guard).
+          try { ringEnforce(); } catch (e) {}
           try { releaseExpiredLookaheadReservations(); } catch (e) {}
           // Build 96: retry the _truncateCache hook install
           // if it did not take at boot (ImageCache was not
@@ -3323,7 +3426,7 @@ enum GameImageCache {
             // sequence files (release would expose them to the
             // engine truncate; D means sequence eviction off).
             var hasSeq = false;
-            if (bisectSeqEvictOff) {
+            if (bisectSeqEvictOff || ringActive) {
               for (var si = 0; si < rec.files.length; si++) {
                 if (String(rec.files[si]).indexOf('Special__actionSeq') !== -1) { hasSeq = true; break; }
               }
@@ -3610,7 +3713,7 @@ enum GameImageCache {
                 try {
                   if (cacheHasKey(this, key)) continue;
                   if (hotSet[key]) continue;
-                  if (bisectSeqEvictOff && isSeqUrl(key)) continue; // Build 109 D.
+                  if ((bisectSeqEvictOff || ringActive) && isSeqUrl(key)) continue; // Build 109 D / 113 ring.
                   var bm = before[key];
                   if (!bm) continue;
                   if (canvasMode) {
@@ -3702,6 +3805,10 @@ enum GameImageCache {
             var rl = origLoad.apply(this, arguments);
             // Build 71: register the bitmap (WeakRef).
             try { registerBitmap(rl); } catch (e) {}
+            // Build 113 ring: admit sequence frames on load
+            // (presentation + lookahead loads; reserve preload
+            // does not flood the ring).
+            try { if (rl && isActionSeqFolder(folder)) ringAdmit(rl); } catch (e) {}
             // Build 96: refresh the registry last-load touch
             // (the registry eviction frees oldest first).
             try { touchRegistryBitmap(rl); } catch (e) {}
