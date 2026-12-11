@@ -8,6 +8,13 @@ import SwiftUI
 /// Mods (builds 77/79) and Favorite + Report Issue (build 81).
 /// Top bar: close (X) and a settings gear.
 ///
+/// Build 105 (Jose approved the mockup): bigger action icons
+/// (27pt grid, 20pt Report Issue), Play above the Health card,
+/// the Save Profile row in one card matching Health, and even
+/// 14pt spacing between every section with the portrait stack
+/// centred (leftover height split above/below). Layout only —
+/// same buttons, sheets, actions and labels.
+///
 /// Build 101: the page is STATIC — it fits on one screen with NO
 /// scrolling, in portrait AND landscape on the smallest iPhone
 /// (SE, 375x667 / 667x375). The cover is a compact thumbnail in
@@ -213,59 +220,63 @@ struct GameDetailView: View {
     }
 
     /// Build 101: the page content, STATIC — no ScrollView. The
-    /// whole page fits on one screen in both orientations on
-    /// the smallest iPhone (SE), so there is nothing to scroll.
-    /// Portrait stacks header, info (Save Profile + Health)
-    /// and actions (Play + grid + Report Issue). Landscape
-    /// keeps the header full-width on top and puts info and
-    /// actions side by side below it, so neither column is
-    /// taller than the short landscape screen. The content is
-    /// still keyed by orientation with .id() (build 90), so
-    /// SwiftUI destroys and recreates it on every flip and the
-    /// cover re-computes its frame for the new width.
+    /// whole page fits on one screen in both orientations, so
+    /// there is nothing to scroll. The content is still keyed by
+    /// orientation with .id() (build 90), so SwiftUI destroys and
+    /// recreates it on every flip and the cover re-computes its
+    /// frame for the new width.
     ///
-    /// Build 102: portrait distributed the vertical slack with
-    /// Spacers between the three sections instead of leaving
-    /// it pooled at the bottom (the page was 482pt in a 600pt
-    /// screen, so ~40% of the bottom was empty black). The
-    /// spacers grew to fill the screen in every state (the
-    /// shorter "health not checked" page stretches the same
-    /// way), so the content always reaches the bottom padding
-    /// with no scrolling. Landscape keeps the tight layout but
-    /// breathes a little wider (16pt between the columns, 10pt
-    /// card padding) and the theme background covers the strip
-    /// below the content.
+    /// Build 105 (approved mockup): portrait order is header,
+    /// Profile card, Play, Health, action grid, Report Issue,
+    /// with even 14pt gaps between every section and the stack
+    /// centred — a centred frame splits the leftover
+    /// height above/below, so there is no empty band pooled at the bottom
+    /// (build 103) and no stretched gaps (build 102). Page
+    /// padding is 14 to match the gap.
     ///
-    /// Build 103: the Spacers spread the sections too far
-    /// apart (the gaps grew to ~57pt and the page looked
-    /// stretched, with a big empty band between the Health
-    /// card and Play). Portrait now groups the sections with
-    /// moderate fixed 16pt spacing and puts a single flexible
-    /// Spacer at the BOTTOM only, so the leftover space sits
-    /// below the content instead of stretching the gaps
-    /// between sections. The page still fills the screen with
-    /// no scrolling (the bottom Spacer absorbs the slack).
+    /// Landscape: header full-width, Play full-width directly
+    /// under it (still above Health), then two columns —
+    /// Profile card + Health on the left, action grid + Report
+    /// Issue on the right — with 14pt gaps throughout and 14pt
+    /// between the columns. The alternative (Profile + Play +
+    /// Health stacked in the left column, ~288pt) plus the
+    /// header overflows the short landscape screen, so Play
+    /// sits full-width and the columns stay balanced. Vertical
+    /// page padding is 10 in landscape to keep the page inside
+    /// the short screen; horizontal padding stays 14.
     private func detailContent(isLandscape: Bool, width: CGFloat) -> some View {
         Group {
             if isLandscape {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 14) {
                     detailHeader
-                    HStack(alignment: .top, spacing: 16) {
-                        detailInfo
-                            .frame(maxWidth: .infinity, alignment: .top)
-                        detailActions
-                            .frame(maxWidth: .infinity, alignment: .top)
+                    playButton
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            profileCard
+                            healthSection
+                        }
+                        .frame(maxWidth: .infinity, alignment: .top)
+                        VStack(alignment: .leading, spacing: 14) {
+                            actionGrid
+                            reportIssueButton
+                        }
+                        .frame(maxWidth: .infinity, alignment: .top)
                     }
                 }
-                .padding(12)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     detailHeader
-                    detailInfo
-                    detailActions
-                    Spacer()
+                    profileCard
+                    playButton
+                    healthSection
+                    actionGrid
+                    reportIssueButton
                 }
-                .padding(12)
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             }
         }
         .sheet(item: $healthDetailSheet) { sheet in
@@ -333,139 +344,152 @@ struct GameDetailView: View {
         }
     }
 
-    /// Build 101: Save Profile + Health — the info column.
-    /// In portrait this stacks under the header; in landscape
-    /// it is the left column beside the actions. The Save
-    /// Profile is ONE compact row now (not a tall card): the
-    /// profile menu and "N saves · last saved" on the left,
-    /// New Profile on the right. A message (e.g. after creating
-    /// a profile) replaces the caption line, one line, so it
-    /// never grows the row or the page.
-    private var detailInfo: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Menu {
-                        ForEach(profiles, id: \.self) { name in
-                            Button {
-                                switchProfile(to: name)
-                            } label: {
-                                Label(name, systemImage: name == profile ? "checkmark" : "person.crop.circle")
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(profile)
-                                .font(.subheadline.weight(.semibold))
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption)
+    /// Build 105: the Save Profile row in one rounded-rectangle
+    /// card matching the Health card exactly (.padding(10) +
+    /// .quaternary background, cornerRadius 12). Inside,
+    /// unchanged: the profile menu and "N saves · last saved"
+    /// on the left, New Profile on the right. The New Profile
+    /// pill uses a .tertiary capsule so it reads slightly
+    /// lighter than the .quaternary card in both appearances.
+    /// A message (e.g. after creating a profile) replaces the
+    /// caption line, one line, so the card height never changes.
+    private var profileCard: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Menu {
+                    ForEach(profiles, id: \.self) { name in
+                        Button {
+                            switchProfile(to: name)
+                        } label: {
+                            Label(name, systemImage: name == profile ? "checkmark" : "person.crop.circle")
                         }
                     }
-                    Text(message ?? "\(saveCount) \(saveCount == 1 ? "save" : "saves") · last saved \(lastModified.map { dateFormatter.string(from: $0) } ?? "—")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(profile)
+                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption)
+                    }
                 }
-                Spacer()
-                Button("New Profile") { showNewProfile = true }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                Text(message ?? "\(saveCount) \(saveCount == 1 ? "save" : "saves") · last saved \(lastModified.map { dateFormatter.string(from: $0) } ?? "—")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+            Spacer()
+            Button { showNewProfile = true } label: {
+                Text("New Profile")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.tertiary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
 
-            // Build 93: the import health check, between the
-            // Save Profile row and Play so it's visible without
-            // scrolling.
-            healthSection
+    /// Build 105: Play sits above the Health card (approved
+    /// mockup). The passcode flow and the fullScreenCover
+    /// player presentation travel with the button unchanged:
+    /// a locked game asks for its passcode first, and a correct
+    /// passcode opens the game for this session only (the game
+    /// stays locked and asks again next time).
+    private var playButton: some View {
+        Button {
+            if isLocked {
+                showPasscodePrompt = true
+            } else {
+                showPlayer = true
+            }
+        } label: {
+            Label("Play", systemImage: "play.fill")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(Color(red: 0.227, green: 0.227, blue: 0.235), in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// The six actions in a 3-column grid (2 rows), same six
+    /// buttons, same order. Build 82: Plugins and Game Settings
+    /// are two separate buttons now (the old combined sheet is
+    /// split). The sheets are attached to the grid, not the
+    /// NavigationStack, so the big body expression does not
+    /// grow (build 78's type-checker lesson). Build 105: grid
+    /// row/column spacing is 14 to match the section gaps.
+    private var actionGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 14) {
+            gridButton(title: "Manage Saves", systemImage: "square.and.arrow.down") { showSaves = true }
+            gridButton(title: "Plugins", systemImage: "puzzlepiece") { showPlugins = true }
+            gridButton(title: "Game Settings", systemImage: "slider.horizontal.3") { showGameSettings = true }
+            gridButton(title: "Gallery", systemImage: "photo.on.rectangle") { showGallery = true }
+            gridButton(title: "Mods", systemImage: "puzzlepiece.extension") { showMods = true }
+            gridButton(
+                title: settings.isFavorite(game.folderName) ? "Favorited" : "Favorite",
+                systemImage: settings.isFavorite(game.folderName) ? "star.fill" : "star"
+            ) { settings.toggleFavorite(game.folderName) }
+        }
+        .sheet(isPresented: $showPlugins) {
+            PluginsSheet(game: game)
+        }
+        .sheet(isPresented: $showGameSettings) {
+            GameSettingsSheet(game: game)
         }
     }
 
-    /// Build 101: Play + the action grid + Report Issue — the
-    /// actions column. In portrait this stacks under the info;
-    /// in landscape it is the right column beside the info.
-    /// No button, card or row is removed, reordered or
-    /// relabelled — the row-level sheets travel with their
-    /// rows, as before (build 78's type-checker lesson). The
-    /// six actions are a 3-column grid (2 rows) now, not three
-    /// rows of two, so they take two rows instead of three.
-    private var detailActions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Build 80: a locked game asks for its
-            // passcode first; a correct passcode opens the
-            // game for this session only (the game stays
-            // locked and asks again next time).
-            Button {
-                if isLocked {
-                    showPasscodePrompt = true
-                } else {
-                    showPlayer = true
-                }
-            } label: {
-                Label("Play", systemImage: "play.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color(red: 0.227, green: 0.227, blue: 0.235), in: RoundedRectangle(cornerRadius: 12))
-                    .foregroundStyle(.white)
-            }
-            .buttonStyle(.plain)
-
-            // Build 101: the six actions in a 3-column grid
-            // (2 rows), not three rows of two — two rows
-            // instead of three, same six buttons, same order.
-            // Build 82: Plugins and Game Settings are two
-            // separate buttons now (the old combined sheet
-            // is split). The sheets are attached to the grid,
-            // not the NavigationStack, so the big body
-            // expression does not grow (build 78's
-            // type-checker lesson).
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                gridButton(title: "Manage Saves", systemImage: "square.and.arrow.down") { showSaves = true }
-                gridButton(title: "Plugins", systemImage: "puzzlepiece") { showPlugins = true }
-                gridButton(title: "Game Settings", systemImage: "slider.horizontal.3") { showGameSettings = true }
-                gridButton(title: "Gallery", systemImage: "photo.on.rectangle") { showGallery = true }
-                gridButton(title: "Mods", systemImage: "puzzlepiece.extension") { showMods = true }
-                gridButton(
-                    title: settings.isFavorite(game.folderName) ? "Favorited" : "Favorite",
-                    systemImage: settings.isFavorite(game.folderName) ? "star.fill" : "star"
-                ) { settings.toggleFavorite(game.folderName) }
-            }
-            .sheet(isPresented: $showPlugins) {
-                PluginsSheet(game: game)
-            }
-            .sheet(isPresented: $showGameSettings) {
-                GameSettingsSheet(game: game)
-            }
-
-            // Build 81: Report Issue opens the report sheet.
-            // The sheet is attached to this row, not the
-            // NavigationStack, so the big body expression
-            // does not grow (build 78's type-checker lesson).
-            Button { showReportIssue = true } label: {
-                Label("Report Issue", systemImage: "exclamationmark.bubble")
+    /// Build 81: Report Issue opens the report sheet. The sheet
+    /// is attached to this button, not the NavigationStack, so
+    /// the big body expression does not grow (build 78's
+    /// type-checker lesson). Build 105: the icon is 20pt, the
+    /// label stays .subheadline semibold.
+    private var reportIssueButton: some View {
+        Button { showReportIssue = true } label: {
+            Label {
+                Text("Report Issue")
                     .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            } icon: {
+                Image(systemName: "exclamationmark.bubble")
+                    .font(.system(size: 20))
             }
-            .buttonStyle(.plain)
-            .sheet(isPresented: $showReportIssue) {
-                ReportIssueView(game: game)
-            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showReportIssue) {
+            ReportIssueView(game: game)
         }
     }
 
-    /// One button in the 3-column action grid. Caption text so
-    /// the longest labels ("Manage Saves", "Game Settings") fit
-    /// in a ~100pt column in landscape without truncating, and
-    /// one line so a long label never wraps the button taller.
+    /// One button in the 3-column action grid. Build 105: the
+    /// icon is 27pt (was caption-sized, ~12pt — the small icons
+    /// Jose flagged) with the caption label kept readable,
+    /// horizontal icon+label as in the approved mockup.
+    /// minimumScaleFactor lets the longest labels ("Manage
+    /// Saves", "Game Settings") shrink slightly rather than
+    /// truncate in a ~110pt portrait column; one line so a long
+    /// label never wraps the button taller. Vertical padding
+    /// is 10 so the 27pt icon is not cramped — the button
+    /// height is driven by the icon.
     private func gridButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            Label {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            } icon: {
+                Image(systemName: systemImage)
+                    .font(.system(size: 27))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
     }
