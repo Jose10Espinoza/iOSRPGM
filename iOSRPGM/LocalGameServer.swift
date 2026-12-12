@@ -1056,7 +1056,7 @@ final class LocalGameServer {
     private func serveData(_ data: Data, contentType: String, method: String, headers: [String: String], on connection: NWConnection) {
         let fileSize = UInt64(data.count)
         if fileSize == 0 {
-            let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
             sendBytes(connection, Data(header.utf8)) { connection.cancel() }
             return
         }
@@ -1085,7 +1085,7 @@ final class LocalGameServer {
         let start = range?.start ?? 0
         let end = range?.end ?? (fileSize - 1)
         let length = end - start + 1
-        var header = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(length)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+        var header = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(length)\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n"
         if let range {
             header += "Content-Range: bytes \(range.start)-\(range.end)/\(fileSize)\r\n"
         }
@@ -1114,7 +1114,7 @@ final class LocalGameServer {
         // Empty file: headers only, no body math (avoids UInt64
         // underflow on fileSize - 1 below).
         if fileSize == 0 {
-            let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: 0\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
             sendBytes(connection, Data(header.utf8)) { connection.cancel() }
             return
         }
@@ -1146,7 +1146,7 @@ final class LocalGameServer {
         let start = range?.start ?? 0
         let end = range?.end ?? (fileSize - 1)
         let length = fileSize == 0 ? 0 : (end - start + 1)
-        var header = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(length)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+        var header = "HTTP/1.1 \(statusLine)\r\nContent-Type: \(contentType)\r\nContent-Length: \(length)\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n"
         if let range {
             header += "Content-Range: bytes \(range.start)-\(range.end)/\(fileSize)\r\n"
         }

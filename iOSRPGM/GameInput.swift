@@ -72,6 +72,59 @@ enum GameConsole {
           });
         } catch (e) {}
       }
+      // Build 125: last-fetched-URL ring + masked-error context.
+      // The masked "Script error." (build 124 log, errors line 98)
+      // carries no message/file/line/stack — the browser masks it
+      // and MV's own onError only prints e.message — so the event
+      // itself can never name the cause. What CAN name it is the
+      // context at the moment it fires: scene, recent fetches,
+      // input state, timestamp. The ring below records every XHR
+      // and fetch URL (last 10); the reporter posts them on kind
+      // 'errprobe', which has its own reserved Swift quota so the
+      // 150-message cap (spent by boot crashdiag dumps) cannot
+      // eat them. Diagnostic only: no request/response is touched.
+      var __iosrpgmLastUrls = [];
+      function __iosrpgmNoteUrl(u) {
+        try {
+          if (!u) return;
+          __iosrpgmLastUrls.push(String(u));
+          if (__iosrpgmLastUrls.length > 10) __iosrpgmLastUrls.shift();
+        } catch (e) {}
+      }
+      function __iosrpgmErrContext(tag, ev) {
+        try {
+          var scene = '(none)';
+          try {
+            var sc = (typeof SceneManager !== 'undefined' && SceneManager) ? SceneManager._scene : null;
+            if (sc) scene = sc.constructor ? sc.constructor.name : String(sc);
+          } catch (e) {}
+          var keys = '';
+          try {
+            if (typeof Input !== 'undefined' && Input && Input._currentState) {
+              var ks = [];
+              for (var k in Input._currentState) { if (Input._currentState[k]) ks.push(k); }
+              keys = ks.join(',');
+            }
+          } catch (e) {}
+          var touch = '';
+          try {
+            if (typeof TouchInput !== 'undefined' && TouchInput) {
+              touch = 'mouse=' + !!TouchInput._mousePressed + ' x=' + (TouchInput._x || 0) + ' y=' + (TouchInput._y || 0);
+            }
+          } catch (e) {}
+          var where = '';
+          var stack = '';
+          try {
+            if (ev) {
+              where = ' file=' + (ev.filename || '') + ' line=' + (ev.lineno || 0) + ' col=' + (ev.colno || 0);
+              if (ev.error && ev.error.stack) stack = ' stack: ' + String(ev.error.stack).split('\\n').slice(0, 8).join(' | ');
+            }
+          } catch (e) {}
+          var msg = 'errctx ' + tag + ' scene=' + scene + ' t=' + Math.round(performance.now()) + 'ms keys=[' + keys + '] touch[' + touch + '] urls=[' + __iosrpgmLastUrls.join(' | ') + ']' + where + stack;
+          if (msg.length > 2000) msg = msg.slice(0, 2000);
+          send('errprobe', msg, '', 0);
+        } catch (e) {}
+      }
       window.addEventListener('error', function (ev) {
         var msg = ev.message || 'unknown error';
         if (ev.error && ev.error.stack) {
@@ -102,6 +155,11 @@ enum GameConsole {
           send('error', msg, ev.filename || '', ev.lineno || 0);
           try { window.__iosrpgmErrorPostedKey = ev.message || 'unknown error'; window.__iosrpgmErrorPostedAt = Date.now(); } catch (e) {}
         }
+        // Build 125: masked errors carry no stack, so log the
+        // context at the moment it fires (scene, recent URLs,
+        // input state) on the reserved 'errprobe' quota — even
+        // when the error line itself was deduped above.
+        try { __iosrpgmErrContext('window-error', ev); } catch (e) {}
         // Build 51: uncaught errors never reach
         // SceneManager.catchException, so fire the on-error
         // file-lines fetch + drill state here too (the crash
@@ -125,6 +183,8 @@ enum GameConsole {
         try { msg += (typeof reason === 'string') ? reason : JSON.stringify(reason); }
         catch (e) { msg += String(reason); }
         send('error', msg, '', 0);
+        // Build 125: context for the rejection, same as errors.
+        try { __iosrpgmErrContext('unhandledrejection', null); } catch (e) {}
       });
       function wrap(name, kind) {
         var orig = console[name];
@@ -165,6 +225,10 @@ enum GameConsole {
             // JS), so a message-only dedupe can never lose the
             // lines. The lines arrive as kind 'crashdiag' (ring).
             if (kind === 'console.error') {
+              // Build 125: MV's onError prints a masked error as
+              // console.error('Script error.') — the only trace
+              // the error leaves. Log the context for it.
+              try { if (joined === 'Script error.' || joined.indexOf('Script error.') === 0) __iosrpgmErrContext('console-error', null); } catch (e) {}
               try {
                 var stackText = '';
                 if (/\\.js:\\d+:/.test(joined)) stackText = joined;
@@ -239,6 +303,7 @@ enum GameConsole {
         var _open = XMLHttpRequest.prototype.open;
         XMLHttpRequest.prototype.open = function (method, url) {
           try { this._iosrpgmMethod = String(method); this._iosrpgmUrl = String(url); } catch (e) {}
+          try { __iosrpgmNoteUrl(url); } catch (e) {} // Build 125: last-URL ring.
           return _open.apply(this, arguments);
         };
         var _send = XMLHttpRequest.prototype.send;
@@ -265,6 +330,7 @@ enum GameConsole {
           window.fetch = function () {
             var url = '';
             try { url = (typeof arguments[0] === 'string') ? arguments[0] : (arguments[0] && arguments[0].url ? String(arguments[0].url) : ''); } catch (e) {}
+            try { __iosrpgmNoteUrl(url); } catch (e) {} // Build 125: last-URL ring.
             return _fetch.apply(this, arguments).then(function (resp) {
               try {
                 if (resp && !resp.ok) send('error', 'load failed: fetch ' + url + ' -> HTTP ' + resp.status, '', 0);
@@ -304,6 +370,13 @@ enum GameConsole {
     /// the scenedump quota: the two probe lines fire minutes
     /// after boot, long after the 150-message cap is spent.
     static let ttgProbeMessageQuota = 20
+    /// Build 125: reserved quota for kind "errprobe" (masked-error
+    /// context: scene, last URLs, input state, timestamp). The
+    /// masked "Script error." fires minutes after boot, long after
+    /// the 150-message cap is spent — without this, the context
+    /// lines would never reach the log. Same floor-not-second-cap
+    /// semantics as the scenedump/ttgprobe quotas.
+    static let errProbeMessageQuota = 40
     /// Build 122: total budget for kind "crashdiag" source-code
     /// dumps in the MAIN log. The build 121 log proved ~130 of
     /// the 150-message session cap was spent by crashdiag file
@@ -329,6 +402,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     private var choiceForwarded = 0
     private var sceneDumpForwarded = 0
     private var ttgProbeForwarded = 0
+    private var errProbeForwarded = 0
     private var crashdiagForwarded = 0
     /// Called for every JS error whose source is a plugin file
     /// (js/plugins/<Name>.js), with the plugin file name and the
@@ -554,6 +628,11 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
                 DebugLog.log(logLine)
                 return
             }
+            if kind == "errprobe" && errProbeForwarded < GameConsole.errProbeMessageQuota {
+                errProbeForwarded += 1
+                DebugLog.log(logLine)
+                return
+            }
             if kind == "choice" && choiceForwarded < GameConsole.choiceMessageQuota {
                 choiceForwarded += 1
                 DebugLog.log(logLine)
@@ -568,6 +647,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         forwarded += 1
         if kind == "choice" { choiceForwarded += 1 }
         if kind == "ttgprobe" { ttgProbeForwarded += 1 }
+        if kind == "errprobe" { errProbeForwarded += 1 }
         DebugLog.log(logLine)
     }
 }
