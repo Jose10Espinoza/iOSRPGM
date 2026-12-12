@@ -4101,6 +4101,10 @@ enum GameImageCache {
               try { clearInterval(ttgProbeTimer); } catch (e) {}
               window.__iosrpgmTTGInstalled = true;
               var _ttgOrig = ST.prototype.drill_TTG_update;
+              // Build 123: remember the previous canvas pattern so the
+              // probe can report whether it changed between t=120/360.
+              var _ttgPrevPattern = null;
+              var _ttgPrevPatternSeen = false;
               ST.prototype.drill_TTG_update = function () {
                 _ttgOrig.call(this);
                 try {
@@ -4111,12 +4115,39 @@ enum GameImageCache {
                   if (t === 120 || t === 360) {
                     var i = Math.floor(t / d.interval) % d.src_bitmaps.length;
                     var b = d.src_bitmaps[i];
+                    // Build 123 extended probe (handoff build122):
+                    // is the swapped bitmap actually reaching the
+                    // texture the canvas renders from, and is the
+                    // cached TilingSprite pattern stale? Each field
+                    // guarded so a missing field logs '?' instead of
+                    // breaking the probe. NO fix applied here —
+                    // probe only; the _canvasPattern=null experiment
+                    // would confound it.
+                    var webgl = '?';
+                    try { webgl = (typeof Graphics !== 'undefined' && Graphics && typeof Graphics.isWebGL === 'function') ? Graphics.isWebGL() : '?'; } catch (e) {}
+                    var texFollows = '?';
+                    try { texFollows = (s.texture && s.texture.baseTexture && b.baseTexture) ? (s.texture.baseTexture === b.baseTexture) : '?'; } catch (e) {}
+                    var srcFollows = '?';
+                    try { srcFollows = (s.texture && s.texture.baseTexture) ? (s.texture.baseTexture.source === (b._canvas || b._image)) : '?'; } catch (e) {}
+                    var frameW = '?';
+                    try { frameW = (s.texture && s.texture.frame) ? s.texture.frame.width : '?'; } catch (e) {}
+                    var pat = null;
+                    try { pat = s._canvasPattern; } catch (e) { pat = null; }
+                    var patChanged = _ttgPrevPatternSeen ? (pat !== _ttgPrevPattern) : '?';
+                    _ttgPrevPattern = pat;
+                    _ttgPrevPatternSeen = true;
                     send('ttgprobe', 'TTG t=' + t + ' idx=' + i +
                       ' same=' + (s.bitmap === b) +
                       ' ready=' + b.isReady() +
                       ' url=' + (b._url || b.url) +
                       ' w=' + b.width +
-                      ' distinct=' + new Set(d.src_bitmaps).size);
+                      ' distinct=' + new Set(d.src_bitmaps).size +
+                      ' webgl=' + webgl +
+                      ' texFollows=' + texFollows +
+                      ' srcFollows=' + srcFollows +
+                      ' frameW=' + frameW +
+                      ' hasPattern=' + (!!pat) +
+                      ' patChanged=' + patChanged);
                   }
                 } catch (e) {}
               };
