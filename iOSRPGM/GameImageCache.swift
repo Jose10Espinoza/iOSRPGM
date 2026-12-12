@@ -509,13 +509,20 @@ enum GameImageCache {
       // the ring for F/G isolation. E overrides both.
       var bisectRingOff = !!BISECT.ringOff;
       var ringActive = !bisectRingOff && !bisectPass;
-      var RING_MAX = 32;
+      // Build 114c: Drill preloads whole sequences (~1,950 frames in
+      // one 7 s burst in the build-114 log) into its own arrays and
+      // plays them by index without re-requesting. A ring of 32 emptied
+      // frames that were still to be shown (static image, no
+      // purgeDecodes). 2400 keeps the preload resident (build-111 E run:
+      // 3,455 cached images = footMB 208) yet stays under the ~3,450
+      // image count where builds 65/67 died. WATCH footMB/ringSize.
+      var RING_MAX = 2400;
       var RING_DRAW_GUARD_MS = 500;
       var seqRing = [];
       // Build 114: never-drawn ring frames are protected for
       // this long after admission / scene start (held frames
       // get drawn within seconds; unused preloads age out).
-      var RING_NEVER_DRAWN_GRACE_MS = 20000;
+      var RING_NEVER_DRAWN_GRACE_MS = 120000;
       var ringSceneStartAt = 0;
       var ringClearsTotal = 0;
       var deferActive = !bisectReserveOff && !bisectPass;
