@@ -4112,6 +4112,18 @@ enum GameImageCache {
                   var d = this._drill_TTG_dataTank && this._drill_TTG_dataTank[0];
                   if (!s || !d || !d.src_bitmaps || !d.src_bitmaps.length || !d.interval) return;
                   var t = s._time;
+                  // Build 124 (handoff build123): canvas TilingSprite
+                  // keeps a cached _canvasPattern built from frame 0
+                  // and never rebuilds it on bitmap swap, so the title
+                  // stays frozen (build 123 probe: hasPattern=true,
+                  // patChanged=false). Invalidate the pattern on every
+                  // frame change so the next render rebuilds it from
+                  // the current bitmap. Guarded: a missing field must
+                  // never throw out of the game's update.
+                  try {
+                    var _idx = Math.floor(t / d.interval) % d.src_bitmaps.length;
+                    if (s._ttgIdx !== _idx) { s._ttgIdx = _idx; s._canvasPattern = null; }
+                  } catch (e) {}
                   if (t === 120 || t === 360) {
                     var i = Math.floor(t / d.interval) % d.src_bitmaps.length;
                     var b = d.src_bitmaps[i];
@@ -4120,9 +4132,9 @@ enum GameImageCache {
                     // texture the canvas renders from, and is the
                     // cached TilingSprite pattern stale? Each field
                     // guarded so a missing field logs '?' instead of
-                    // breaking the probe. NO fix applied here —
-                    // probe only; the _canvasPattern=null experiment
-                    // would confound it.
+                    // breaking the probe. Build 124 adds the pattern
+                    // invalidation above, so patChanged should now
+                    // read true at t=360.
                     var webgl = '?';
                     try { webgl = (typeof Graphics !== 'undefined' && Graphics && typeof Graphics.isWebGL === 'function') ? Graphics.isWebGL() : '?'; } catch (e) {}
                     var texFollows = '?';
