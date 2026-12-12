@@ -578,8 +578,61 @@ enum GameImageCache {
         } catch (e) {}
         return null;
       }
+      // Build 116b diagnostic (observation only): on every scene
+      // change, 2 s and 6 s after the new scene is current, log the
+      // scene's live bitmaps that are empty/not ready (url, state,
+      // size), so a missing menu animation names the exact bitmaps.
+      var sceneDumpTimer = null;
+      var sceneDumpLastName = '';
+      var sceneDumpDue = [];
+      function dumpSceneBitmaps(label) {
+        try {
+          var ls = null;
+          try { ls = liveSetFresh(); } catch (e) { ls = null; }
+          if (!ls || typeof ls.forEach !== 'function') { send('memory', 'scene dump ' + label + ': no live set'); return; }
+          var total = 0, bad = 0, lines = [];
+          ls.forEach(function (b) {
+            try {
+              total++;
+              var hasImg = !!(b._image && b._image.src);
+              var hasCv = !!(b.__canvas && b.__canvas.width > 1);
+              var st = b._loadingState;
+              var rdy = (typeof b.isReady === 'function') ? b.isReady() : null;
+              if ((!hasImg && !hasCv) || st !== 'loaded' || rdy === false) {
+                bad++;
+                if (lines.length < 25) lines.push((b._url || '(no url)') + ' state=' + st + ' ready=' + rdy + ' img=' + hasImg + ' cv=' + hasCv + ' ' + b.width + 'x' + b.height);
+              }
+            } catch (e) {}
+          });
+          send('memory', 'scene dump ' + label + ': live=' + total + ' empty/notready=' + bad);
+          for (var i = 0; i < lines.length; i++) send('memory', 'scene dump ' + label + ' #' + i + ': ' + lines[i]);
+        } catch (e) {}
+      }
+      function startSceneDumpPoller() {
+        try {
+          if (sceneDumpTimer) return;
+          sceneDumpTimer = setInterval(function () {
+            try {
+              var n = currentSceneName();
+              var now = Date.now();
+              if (n && n !== sceneDumpLastName) {
+                sceneDumpLastName = n;
+                sceneDumpDue.push({ at: now + 2000, label: n + '+2s' });
+                sceneDumpDue.push({ at: now + 6000, label: n + '+6s' });
+              }
+              for (var i = sceneDumpDue.length - 1; i >= 0; i--) {
+                if (sceneDumpDue[i].at <= now) {
+                  var d = sceneDumpDue.splice(i, 1)[0];
+                  dumpSceneBitmaps(d.label);
+                }
+              }
+            } catch (e) {}
+          }, 500);
+        } catch (e) {}
+      }
       function ringEnforce() {
         try {
+          startSceneDumpPoller();
           if (!ringActive || bisectSeqEvictOff) return;
           // Build 114: no ring clears while the scene is loading.
           if (!sceneStartedNow()) { ringSceneStartAt = 0; return; }
