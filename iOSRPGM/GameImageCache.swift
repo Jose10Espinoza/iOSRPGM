@@ -512,6 +512,11 @@ enum GameImageCache {
       var RING_MAX = 32;
       var RING_DRAW_GUARD_MS = 500;
       var seqRing = [];
+      // Build 114: never-drawn ring frames are protected for
+      // this long after admission / scene start (held frames
+      // get drawn within seconds; unused preloads age out).
+      var RING_NEVER_DRAWN_GRACE_MS = 20000;
+      var ringSceneStartAt = 0;
       var ringClearsTotal = 0;
       var deferActive = !bisectReserveOff && !bisectPass;
       var lookaheadActive = !bisectLookaheadOff && !bisectPass;
@@ -537,9 +542,21 @@ enum GameImageCache {
         } catch (e) {}
         return '';
       }
+      // Build 114: true while the current scene has not started
+      // (Now Loading). Nothing may be cleared/purged then: the
+      // scene's held bitmaps are loaded but undrawn for seconds
+      // and Drill never re-requests them once the scene runs.
+      function sceneStartedNow() {
+        try {
+          var sm = (typeof SceneManager !== 'undefined') ? SceneManager : null;
+          if (sm && typeof sm.isCurrentSceneStarted === 'function') return !!sm.isCurrentSceneStarted();
+        } catch (e) {}
+        return true;
+      }
       function purgeSceneGated() {
         var n = currentSceneName();
-        return n === 'Scene_Boot' || n === 'Scene_Title' || n === 'Scene_Load';
+        if (n === 'Scene_Boot' || n === 'Scene_Title' || n === 'Scene_Load') return true;
+        return !sceneStartedNow();
       }
       // Build 113 ring: last-draw age via element stamp /
       // presented stamp; null = never drawn.
@@ -557,6 +574,9 @@ enum GameImageCache {
       function ringEnforce() {
         try {
           if (!ringActive || bisectSeqEvictOff) return;
+          // Build 114: no ring clears while the scene is loading.
+          if (!sceneStartedNow()) { ringSceneStartAt = 0; return; }
+          if (!ringSceneStartAt) ringSceneStartAt = Date.now();
           var guard = 0;
           while (seqRing.length > RING_MAX && guard++ < 256) {
             var now = drawNow();
@@ -567,6 +587,14 @@ enum GameImageCache {
               try { if (isBitmapPinned(cand, now)) continue; } catch (e) {}
               var age = ringDrawAgeMs(cand, now);
               if (age !== null && age <= RING_DRAW_GUARD_MS) continue;
+              if (age === null) {
+                // Build 114: never drawn yet — a frame the scene
+                // holds but has not rendered. Keep it for a grace
+                // period measured from admission or scene start.
+                var baseT = 0;
+                try { baseT = Math.max(cand.__iosrpgmRingAt || 0, ringSceneStartAt || 0); } catch (e) { baseT = 0; }
+                if (Date.now() - baseT < RING_NEVER_DRAWN_GRACE_MS) continue;
+              }
               idx = i;
               break;
             }
@@ -592,6 +620,7 @@ enum GameImageCache {
         try {
           if (!ringActive || !bm || typeof bm !== 'object') return;
           if (!isSeqUrl(bm._url)) return;
+          try { if (!bm.__iosrpgmRingAt) bm.__iosrpgmRingAt = Date.now(); } catch (e) {}
           var at = seqRing.indexOf(bm);
           if (at >= 0) seqRing.splice(at, 1);
           seqRing.push(bm);
@@ -967,6 +996,9 @@ enum GameImageCache {
       // (-1 when none) for the heap line. Frame number only,
       // never a filename.
       var guardSkipFrame = -1;
+      // Build 114: log URL of first 20 guard skips per session
+      // (Claude diagnostic: which bitmaps are empty), then stop.
+      var guardSkipUrlLogs = 0;
       function maybeReloadClearedImage(image) {
         // Build 111 F: tag recovery inert — the engine
         // re-requests purged bitmaps itself.
@@ -1139,6 +1171,10 @@ enum GameImageCache {
                         if (imgAt2 > 0) skipUrl = skipUrl.slice(imgAt2);
                         var skipParsed = parseSequenceUrl(skipUrl);
                         if (skipParsed) guardSkipFrame = skipParsed.num;
+                        if (guardSkipUrlLogs < 20) {
+                          guardSkipUrlLogs++;
+                          send('memory', 'guard skip #' + guardSkipUrlLogs + ' url=' + skipUrl);
+                        }
                       }
                     } catch (e) {}
                     try { maybeReloadClearedImage(image); } catch (e) {}
@@ -1147,6 +1183,13 @@ enum GameImageCache {
                 } else if (typeof image.width === 'number' && typeof image.height === 'number') {
                   if (image.width === 0 || image.height === 0) {
                     try { drawImageGuardSkippedTotal++; } catch (e) {}
+                    try {
+                      if (guardSkipUrlLogs < 20) {
+                        guardSkipUrlLogs++;
+                        var skipUrl2 = image.__iosrpgmReloadUrl || image.src || '(no url)';
+                        send('memory', 'guard skip #' + guardSkipUrlLogs + ' url=' + skipUrl2);
+                      }
+                    } catch (e) {}
                     return;
                   }
                 }
