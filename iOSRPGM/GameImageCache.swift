@@ -3330,6 +3330,13 @@ enum GameImageCache {
               }
             }
           } catch (e) { bitmapToKeys = null; }
+          // Build 115: px held by ring-/D-exempt sequence frames. They
+          // can never be victims, so they must not count toward the
+          // cap target (build 115 log: regPx 2.37B, all of it sequence
+          // frames; the loop freed every non-sequence bitmap and
+          // emptied the ImageCache, so dialogue/menu bitmaps went
+          // empty).
+          var exemptPx = 0;
           var list = [];
           for (var i = 0; i < bitmapRegistry.length; i++) {
             var b = null;
@@ -3356,7 +3363,10 @@ enum GameImageCache {
             }
             if (hot) continue;
             // Build 109 D: sequence bitmaps are never victims.
-            if ((bisectSeqEvictOff || ringActive) && isSeqUrl(b._url)) continue; // Build 113 ring exempt.
+            if ((bisectSeqEvictOff || ringActive) && isSeqUrl(b._url)) {
+              try { exemptPx += (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) {}
+              continue; // Build 113 ring exempt.
+            }
             var px = 0;
             try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
             var touch = 0;
@@ -3372,7 +3382,7 @@ enum GameImageCache {
           // protected victims are skipped in the loop with
           // their cache keys kept.
           list.sort(compareVictims);
-          var p = rs.px;
+          var p = rs.px - exemptPx;
           for (var j = 0; j < list.length && p > MAX_PX; j++) {
             var victim = list[j];
             // Build 103 B — pin: a bitmap drawn within the last
