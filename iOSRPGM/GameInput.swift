@@ -299,6 +299,22 @@ enum GameConsole {
     /// never reached the log. Same floor-not-second-cap semantics as
     /// choice lines.
     static let sceneDumpMessageQuota = 60
+    /// Build 122: reserved quota for kind "ttgprobe" (Drill title
+    /// animation probe). Same floor-not-second-cap semantics as
+    /// the scenedump quota: the two probe lines fire minutes
+    /// after boot, long after the 150-message cap is spent.
+    static let ttgProbeMessageQuota = 20
+    /// Build 122: total budget for kind "crashdiag" source-code
+    /// dumps in the MAIN log. The build 121 log proved ~130 of
+    /// the 150-message session cap was spent by crashdiag file
+    /// lines (MOG function bodies, per-error stack lines, Drill
+    /// state) before the title scene — starving every later
+    /// diagnostic. Crashdiag lines still ride the 100-line error
+    /// ring (written before this cap), so the first error's
+    /// lines survive there; the main log keeps only the first
+    /// 20. Crashdiag never counts toward `forwarded`, so it
+    /// can no longer eat the session budget.
+    static let crashdiagMessageQuota = 20
 }
 
 final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
@@ -312,6 +328,8 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// GameConsole.choiceMessageQuota.
     private var choiceForwarded = 0
     private var sceneDumpForwarded = 0
+    private var ttgProbeForwarded = 0
+    private var crashdiagForwarded = 0
     /// Called for every JS error whose source is a plugin file
     /// (js/plugins/<Name>.js), with the plugin file name and the
     /// error text — build 27's runtime detection. The player
@@ -497,6 +515,18 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
                 if firstErrorLine == nil { firstErrorLine = logLine }
             }
         }
+        // Build 122: crashdiag source dumps get their own small
+        // main-log budget and never count toward `forwarded`
+        // (see GameConsole.crashdiagMessageQuota). The ring write
+        // above already preserved them; this only bounds what
+        // the main log carries.
+        if kind == "crashdiag" {
+            if crashdiagForwarded < GameConsole.crashdiagMessageQuota {
+                crashdiagForwarded += 1
+                DebugLog.log(logLine)
+            }
+            return
+        }
         if forwarded >= GameConsole.maxMessagesPerSession {
             // Build 62: per-category quota for choice
             // diagnostics. The 150-message session cap is
@@ -519,6 +549,11 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
                 DebugLog.log(logLine)
                 return
             }
+            if kind == "ttgprobe" && ttgProbeForwarded < GameConsole.ttgProbeMessageQuota {
+                ttgProbeForwarded += 1
+                DebugLog.log(logLine)
+                return
+            }
             if kind == "choice" && choiceForwarded < GameConsole.choiceMessageQuota {
                 choiceForwarded += 1
                 DebugLog.log(logLine)
@@ -532,6 +567,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         }
         forwarded += 1
         if kind == "choice" { choiceForwarded += 1 }
+        if kind == "ttgprobe" { ttgProbeForwarded += 1 }
         DebugLog.log(logLine)
     }
 }

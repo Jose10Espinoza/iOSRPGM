@@ -4071,6 +4071,59 @@ enum GameImageCache {
           // for the harness; the game never calls it.
           window.__iosrpgmWarmHotSet = tryWarmup;
           if (!bisectPass) setTimeout(tryWarmup, 2000);
+          // Build 122: Drill_TitleTiledGif probe (handoff build121).
+          // The title image is resident but static: create ran, then
+          // either drill_TTG_update stops being called, the swapped
+          // bitmap never repaints, or later frames are empty. Wrap
+          // Scene_Title.prototype.drill_TTG_update and log at t=120
+          // and t=360 (frame ~2 s / ~6 s at 60 fps). NOTE: the handoff
+          // spells console.log, but the bridge wraps only
+          // console.error/warn — a console.log would never reach the
+          // Swift log — so the probe posts kind 'ttgprobe' via send(),
+          // which has its own reserved quota (GameInput.swift).
+          // The cache script runs at document start, before the game
+          // scripts define Scene_Title, so poll until the method
+          // exists; stop after 60 s if the game has no Drill title
+          // animation. All guarded: a probe failure never breaks
+          // the game's own update. Placed here (init tail) rather
+          // than beside the scene-dump poller so the 118/119
+          // harness extraction regions stay intact.
+          var ttgProbeTimer = null;
+          var ttgProbeTries = 0;
+          function installTTGProbe() {
+            try {
+              if (window.__iosrpgmTTGInstalled) return;
+              var ST = (typeof Scene_Title !== 'undefined') ? Scene_Title : null;
+              if (!ST || !ST.prototype || typeof ST.prototype.drill_TTG_update !== 'function') {
+                if (++ttgProbeTries > 120) { try { clearInterval(ttgProbeTimer); } catch (e) {} }
+                return;
+              }
+              try { clearInterval(ttgProbeTimer); } catch (e) {}
+              window.__iosrpgmTTGInstalled = true;
+              var _ttgOrig = ST.prototype.drill_TTG_update;
+              ST.prototype.drill_TTG_update = function () {
+                _ttgOrig.call(this);
+                try {
+                  var s = this._drill_TTG_spriteTank && this._drill_TTG_spriteTank[0];
+                  var d = this._drill_TTG_dataTank && this._drill_TTG_dataTank[0];
+                  if (!s || !d || !d.src_bitmaps || !d.src_bitmaps.length || !d.interval) return;
+                  var t = s._time;
+                  if (t === 120 || t === 360) {
+                    var i = Math.floor(t / d.interval) % d.src_bitmaps.length;
+                    var b = d.src_bitmaps[i];
+                    send('ttgprobe', 'TTG t=' + t + ' idx=' + i +
+                      ' same=' + (s.bitmap === b) +
+                      ' ready=' + b.isReady() +
+                      ' url=' + (b._url || b.url) +
+                      ' w=' + b.width +
+                      ' distinct=' + new Set(d.src_bitmaps).size);
+                  }
+                } catch (e) {}
+              };
+            } catch (e) {}
+          }
+          try { ttgProbeTimer = setInterval(installTTGProbe, 500); } catch (e) {}
+          try { installTTGProbe(); } catch (e) {}
           // Harness hook: run one sweep on demand and return
           // the stats. The game never calls it.
           window.__iosrpgmSweepNow = function () {
