@@ -589,7 +589,7 @@ enum GameImageCache {
         try {
           var ls = null;
           try { ls = liveSetFresh(); } catch (e) { ls = null; }
-          if (!ls || typeof ls.forEach !== 'function') { send('memory', 'scene dump ' + label + ': no live set'); return; }
+          if (!ls || typeof ls.forEach !== 'function') { send('scenedump', 'scene dump ' + label + ': no live set'); return; }
           var total = 0, bad = 0, lines = [];
           ls.forEach(function (b) {
             try {
@@ -604,8 +604,8 @@ enum GameImageCache {
               }
             } catch (e) {}
           });
-          send('memory', 'scene dump ' + label + ': live=' + total + ' empty/notready=' + bad);
-          for (var i = 0; i < lines.length; i++) send('memory', 'scene dump ' + label + ' #' + i + ': ' + lines[i]);
+          send('scenedump', 'scene dump ' + label + ': live=' + total + ' empty/notready=' + bad);
+          for (var i = 0; i < lines.length; i++) send('scenedump', 'scene dump ' + label + ' #' + i + ': ' + lines[i]);
         } catch (e) {}
       }
       function startSceneDumpPoller() {
@@ -617,6 +617,7 @@ enum GameImageCache {
               var now = Date.now();
               if (n && n !== sceneDumpLastName) {
                 sceneDumpLastName = n;
+                send('scenedump', 'scene change -> ' + n);
                 sceneDumpDue.push({ at: now + 2000, label: n + '+2s' });
                 sceneDumpDue.push({ at: now + 6000, label: n + '+6s' });
               }
@@ -637,6 +638,7 @@ enum GameImageCache {
       // needed. The ringEnforce call stays as a harmless
       // idempotent no-op (sceneDumpTimer guard).
       startSceneDumpPoller();
+      try { setTimeout(startSceneDumpPoller, 1000); } catch (e) {}
       function ringEnforce() {
         try {
           startSceneDumpPoller();

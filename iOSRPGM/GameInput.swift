@@ -293,6 +293,12 @@ enum GameConsole {
     /// RPGConsoleHandler.userContentController.
     static let maxMessagesPerSession = 150
     static let choiceMessageQuota = 40
+    /// Build 118b: reserved quota for kind "scenedump" (scene bitmap
+    /// diagnostic). The 150-message cap is spent by boot-time crash
+    /// dumps before the title scene, so the build 117/118 dump lines
+    /// never reached the log. Same floor-not-second-cap semantics as
+    /// choice lines.
+    static let sceneDumpMessageQuota = 60
 }
 
 final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
@@ -305,6 +311,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// flowing after the 150-message cap until this reaches
     /// GameConsole.choiceMessageQuota.
     private var choiceForwarded = 0
+    private var sceneDumpForwarded = 0
     /// Called for every JS error whose source is a plugin file
     /// (js/plugins/<Name>.js), with the plugin file name and the
     /// error text — build 27's runtime detection. The player
@@ -507,6 +514,11 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
             // (at least 40 choice lines per session), not a
             // second cap — the session total can reach
             // 150 + 40 lines, well inside the 2000-line log.
+            if kind == "scenedump" && sceneDumpForwarded < GameConsole.sceneDumpMessageQuota {
+                sceneDumpForwarded += 1
+                DebugLog.log(logLine)
+                return
+            }
             if kind == "choice" && choiceForwarded < GameConsole.choiceMessageQuota {
                 choiceForwarded += 1
                 DebugLog.log(logLine)
