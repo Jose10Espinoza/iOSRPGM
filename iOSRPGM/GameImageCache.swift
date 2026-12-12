@@ -584,6 +584,15 @@ enum GameImageCache {
       // size), so a missing menu animation names the exact bitmaps.
       var sceneDumpTimer = null;
       var nonSeqClearLogs = 0;
+      // Build 120b: scene-scoped ownership. Bitmaps loaded/touched since
+      // the current scene (or map) was entered are the scene's working
+      // set (Drill title/menu frames, layer masks): registry eviction
+      // must not clear them while the scene is current, or they stay
+      // empty (build 120 log: 80 title frames cleared 2 s after the
+      // title started). Bounded by SCENE_OWNED_MAX_PX nominal px.
+      var sceneEnterAt = 0;
+      var sceneEnterKey = '';
+      var SCENE_OWNED_MAX_PX = 800000000;
       var sceneDumpLastName = '';
       var sceneDumpDue = [];
       function dumpSceneBitmaps(label) {
@@ -618,6 +627,11 @@ enum GameImageCache {
             try {
               var n = currentSceneName();
               var now = Date.now();
+              try {
+                var mid = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : 0;
+                var ek = n + ':' + mid;
+                if (ek !== sceneEnterKey) { sceneEnterKey = ek; sceneEnterAt = now - 1500; }
+              } catch (e) {}
               if (n && n !== sceneDumpLastName) {
                 sceneDumpLastName = n;
                 send('scenedump', 'scene change -> ' + n);
@@ -3414,6 +3428,7 @@ enum GameImageCache {
           // emptied the ImageCache, so dialogue/menu bitmaps went
           // empty).
           var exemptPx = 0;
+          var sceneOwnedPx = 0;
           var list = [];
           for (var i = 0; i < bitmapRegistry.length; i++) {
             var b = null;
@@ -3448,6 +3463,12 @@ enum GameImageCache {
             try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
             var touch = 0;
             try { touch = registryTouchOf(b); } catch (e) { touch = 0; }
+            // Build 120b: scene-owned working set is not a victim.
+            if (sceneEnterAt && touch >= sceneEnterAt && (sceneOwnedPx + px) <= SCENE_OWNED_MAX_PX) {
+              sceneOwnedPx += px;
+              exemptPx += px;
+              continue;
+            }
             var presentedAt = presentedAtOf(b);
             list.push({ bm: b, keys: keys, px: px, touch: touch, presentedAt: presentedAt, tier: victimTier(px, presentedAt) });
           }
