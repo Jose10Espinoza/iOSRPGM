@@ -583,6 +583,7 @@ enum GameImageCache {
       // scene's live bitmaps that are empty/not ready (url, state,
       // size), so a missing menu animation names the exact bitmaps.
       var sceneDumpTimer = null;
+      var nonSeqClearLogs = 0;
       var sceneDumpLastName = '';
       var sceneDumpDue = [];
       function dumpSceneBitmaps(label) {
@@ -598,7 +599,9 @@ enum GameImageCache {
               var hasCv = !!(b.__canvas && b.__canvas.width > 1);
               var st = b._loadingState;
               var rdy = (typeof b.isReady === 'function') ? b.isReady() : null;
-              if ((!hasImg && !hasCv) || st !== 'loaded' || rdy === false) {
+              // Build 119b: only URL-backed bitmaps can be the missing picture;
+              // `new Bitmap(w,h)` ones (state 'none', no url) are window/sprite canvases.
+              if (b._url && ((!hasImg && !hasCv) || st !== 'loaded' || rdy === false)) {
                 bad++;
                 if (lines.length < 25) lines.push((b._url || '(no url)') + ' state=' + st + ' ready=' + rdy + ' img=' + hasImg + ' cv=' + hasCv + ' ' + b.width + 'x' + b.height);
               }
@@ -2242,6 +2245,13 @@ enum GameImageCache {
             freed = true;
           }
         } catch (e) {}
+        // Build 119b: name the first 15 non-sequence clears (url, path, scene).
+        try {
+          if (freed && !isSeqUrl(bm._url) && nonSeqClearLogs < 15) {
+            nonSeqClearLogs++;
+            send('scenedump', 'non-seq clear: ' + (bm._url || '(no url)') + ' path=' + path + ' scene=' + currentSceneName() + ' started=' + sceneStartedNow());
+          }
+        } catch (e) {}
         // Build 103 D — count the clear against its URL.
         try {
           if (freed && typeof bm._url === 'string' && bm._url) noteClearForUrl(bm._url);
@@ -3355,6 +3365,11 @@ enum GameImageCache {
       // counts for the log line, and regFreedTotal /
       // regEvictedTotal the cumulative ones. Never throws.
       function evictRegistryToCap(im) {
+          // Build 119b: no registry eviction while the current scene has not
+          // started (Boot/Now Loading). The title picture (titles1/*.png) was found
+          // loaded-but-imageless in the 119 dump: non-sequence bitmaps are cleared
+          // without a purge marker, so nothing ever reloads them.
+          if (!sceneStartedNow()) return 0;
         var evicted = 0;
         sweepRegFreed = 0;
         sweepRegEvicted = 0;
