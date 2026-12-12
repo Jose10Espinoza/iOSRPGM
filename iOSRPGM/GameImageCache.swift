@@ -630,6 +630,13 @@ enum GameImageCache {
           }, 500);
         } catch (e) {}
       }
+      // Build 118: start unconditionally at script init. Build
+      // 117 only started it from ringEnforce, which never runs
+      // on the title/main menu (no sequence loads), so the
+      // diagnostic produced zero lines exactly where it was
+      // needed. The ringEnforce call stays as a harmless
+      // idempotent no-op (sceneDumpTimer guard).
+      startSceneDumpPoller();
       function ringEnforce() {
         try {
           startSceneDumpPoller();
