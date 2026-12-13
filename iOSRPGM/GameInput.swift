@@ -495,6 +495,16 @@ enum GameConsole {
     /// floor-not-second-cap semantics as the other diagnostic
     /// kinds.
     static let tilesetMessageQuota = 40
+    /// Build 134: reserved quota for kind "scenehook"
+    /// (scene-transition + menu-load hook lines: before/
+    /// after push/goto/pop, burst end, menu create/start/
+    /// terminate begin/end, install line). The build-133
+    /// hooks rode kind "memory" and never survived — only
+    /// the exit-flush repeat summary of `menu create begin`
+    /// x16 appeared, with no end, no before/after-push, no
+    /// burst end. Same floor-not-second-cap semantics as
+    /// the other diagnostic kinds.
+    static let sceneHookMessageQuota = 60
     /// Build 122: total budget for kind "crashdiag" source-code
     /// dumps in the MAIN log. The build 121 log proved ~130 of
     /// the 150-message session cap was spent by crashdiag file
@@ -530,6 +540,10 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     private var evictForwarded = 0
     private var tilesetForwarded = 0
     private var crashdiagForwarded = 0
+    /// Build 134: how many kind 'scenehook' messages have
+    /// been forwarded (same floor semantics as the other
+    /// reserved quotas above).
+    private var sceneHookForwarded = 0
     /// Build 127: first-occurrence errprobe lines this session
     /// (post-dedupe, so one entry per distinct line), capped at
     /// the errprobe quota. Re-emitted into the main log at exit
@@ -719,7 +733,10 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         // can never eat them; the dedupe above already ensures
         // only first occurrences land here. Errprobe lines are
         // also stored for the exit replay (flushErrprobeReplay).
-        if kind == "errprobe" || kind == "evictlog" || kind == "tileset" {
+        // Build 134: kind "scenehook" joins them — the
+        // build-133 hook lines proved the main log alone
+        // cannot be trusted for transition evidence.
+        if kind == "errprobe" || kind == "evictlog" || kind == "tileset" || kind == "scenehook" {
             DebugLog.logDiag(logLine)
         }
         if kind == "errprobe", errprobeLines.count < GameConsole.errProbeMessageQuota {
@@ -827,6 +844,11 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
                 DebugLog.log(logLine)
                 return
             }
+            if kind == "scenehook" && sceneHookForwarded < GameConsole.sceneHookMessageQuota {
+                sceneHookForwarded += 1
+                DebugLog.log(logLine)
+                return
+            }
             if kind == "choice" && choiceForwarded < GameConsole.choiceMessageQuota {
                 choiceForwarded += 1
                 DebugLog.log(logLine)
@@ -844,6 +866,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         if kind == "errprobe" { errProbeForwarded += 1 }
         if kind == "evictlog" { evictForwarded += 1 }
         if kind == "tileset" { tilesetForwarded += 1 }
+        if kind == "scenehook" { sceneHookForwarded += 1 }
         DebugLog.log(logLine)
     }
 }

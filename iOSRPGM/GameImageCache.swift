@@ -58,6 +58,23 @@ import Foundation
 /// switches, default OFF: H keeps Menu__* resident for
 /// the whole session; I caps registry sweeps at 40 clears
 /// per sweep. No fd-exhaustion changes (retracted).
+///
+/// Build 134 (Claude build-137 handoff, Q1+Q2): the
+/// build-133 session ran liveDecodedMB 5.0–6.2 G for 9
+/// clean minutes, so the single sum is a worst-case
+/// ceiling, not resident memory — split it into canvasMB
+/// (real, non-purgeable canvas backing stores, ~0.54–0.57
+/// G sustained) and imageNominalMB (ceiling, loaded Image
+/// nominal px), plus recentlyDrawnMB (the working set:
+/// nominal px of Images drawn in the last ~10 s, hooked
+/// into the drawImage guard stamp), reported on every heap
+/// line. And the build-133 scene hooks fired but their
+/// lines never survived (16 begins, 0 ends): they now ride
+/// kind 'scenehook' with its own reserved Swift quota (60)
+/// + persistent-diagnostics write, a monotonic seq number,
+/// performance.now() timestamps, try/finally end logging,
+/// a Scene_Menu.terminate wrap, and a one-shot install
+/// line. H/I stay as bisect switches, default OFF.
 /// The heap poll now also reports the cache size (see
 /// GameMemoryDiagnostics), so the next log proves whether the
 /// growth is bounded.
@@ -1022,25 +1039,17 @@ enum GameImageCache {
       // idempotent no-op (sceneDumpTimer guard).
       startSceneDumpPoller();
       try { setTimeout(startSceneDumpPoller, 1000); } catch (e) {}
-      // Build 133 (Claude build-136 handoff, items 2-3):
-      // scene-transition + menu-load instrumentation. The
-      // build-132 kill came 92 ms after an Escape press with
-      // no JS/http line in the last 3 s, so the heap poll
-      // (movement-gated, ~30 s cadence) cannot see what a
-      // menu open does. These hooks log synchronously through
-      // the native bridge (send() posts immediately, no timer
-      // batching — see item 4) immediately before and after
-      // every SceneManager.push/goto/pop, plus
-      // Scene_Menu.create/start begin/end with the
-      // ImageManager.loadBitmap count inside create, plus a
-      // per-scene burst summary (loadBitmap calls, peak
-      // images/s in a rolling 1 s window, live decoded MB at
-      // the transition). Kind 'memory' for the scene lines
-      // (full-text dedupe, so before/after never collapse);
-      // the native 50-line ring buffer (item 4) keeps the
-      // last lines even when the 150-message session cap has
-      // been spent. Read-only except for the counters; the
-      // wraps call through to the originals and never throw.
+      // Build 134 (Claude Q2, build-137 handoff): the
+      // build-133 hook lines rode kind 'memory' through
+      // the capped/deduplicated JS path and never
+      // survived (16 `menu create begin` with 0 `end`).
+      // They now ride kind 'scenehook' with its own
+      // reserved Swift quota (60) + persistent
+      // diagnostics write (see GameInput.swift), a
+      // monotonic seq number, performance.now()
+      // timestamps, try/finally end logging, and a
+      // one-shot install line. See sceneHookSend /
+      // tryInstallSceneChangeHooks below.
       var burstLoads = 0;
       var burstWindow = [];
       var burstPeakPerSec = 0;
@@ -1056,20 +1065,86 @@ enum GameImageCache {
           if (burstWindow.length > burstPeakPerSec) burstPeakPerSec = burstWindow.length;
         } catch (e) {}
       }
-      function burstSummaryText() {
+      // Build 134 (Claude Q2, build-137 handoff): the
+      // build-133 hooks fired but their lines never
+      // survived — only the exit-flush repeat summary of
+      // `menu create begin` x16 appeared, with no `end`,
+      // no before/after-push, no burst end. The 133 lines
+      // rode kind 'memory' through the capped/deduplicated
+      // JS path (150-message session cap, first-occurrence
+      // dedupe). The 134 lines ride a NEW kind
+      // 'scenehook' with its own reserved Swift quota
+      // (60) and persistent-diagnostics write, the same
+      // mechanism that makes errprobe/tileset lines appear
+      // reliably. Every hook line carries a monotonic
+      // ring sequence number (seq=) and a performance.now()
+      // timestamp (t=...ms), so create→start→first-frame
+      // latency is visible and every occurrence is
+      // distinct to the Swift dedupe (seq is early in the
+      // message, inside the 120-char dedupe prefix).
+      var sceneHookSeq = 0;
+      function sceneHookSend(msg) {
+        try {
+          var tms = -1;
+          try { if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') tms = Math.round(performance.now()); } catch (e) {}
+          sceneHookSeq++;
+          send('scenehook', 'seq=' + sceneHookSeq + ' t=' + tms + 'ms ' + msg);
+        } catch (e) {}
+      }
+      // Build 134: one metric fragment for the hook lines
+      // and the burst summary — canvasMB (real, canvas
+      // backing stores), imageNominalMB (ceiling, loaded
+      // Image nominal px), recentlyDrawnMB (working set,
+      // drawn in the last ~10 s). Each field is read
+      // defensively on its own so one bad read degrades
+      // to '?' instead of losing the whole line (the
+      // build-133 burst fallback proved a single throw
+      // hides the scene name). liveDecodedMB is kept for
+      // continuity (it is canvasMB + imageNominalMB).
+      function memoryMetricText() {
+        var cMB = '?', iMB = '?', rMB = '?', dMB = '?';
         try {
           var dm = decodedMemoryStats();
+          dMB = String(Math.round(dm.px / 104857.6) / 10);
+          if (typeof dm.canvasPx === 'number') cMB = String(Math.round(dm.canvasPx / 104857.6) / 10);
+          if (typeof dm.imagePx === 'number') iMB = String(Math.round(dm.imagePx / 104857.6) / 10);
+        } catch (e) {}
+        try { rMB = String(recentlyDrawnMB()); } catch (e) {}
+        return 'liveDecodedMB=' + dMB + ' canvasMB=' + cMB + ' imageNominalMB=' + iMB + ' recentlyDrawnMB=' + rMB;
+      }
+      function burstSummaryText() {
+        try {
           return 'scene=' + (burstScene || currentSceneName() || '?') +
             ' loads=' + burstLoads + ' peakPerSec=' + burstPeakPerSec +
-            ' liveDecodedMB=' + (Math.round(dm.px / 104857.6) / 10);
+            ' ' + memoryMetricText();
         } catch (e) { return 'scene=? loads=' + burstLoads; }
       }
       function sceneTransitionSnapshot(tag, name) {
         try {
-          var dm = decodedMemoryStats();
-          send('memory', 'scene ' + tag + ' ' + (name || '?') +
-            ' liveDecodedMB=' + (Math.round(dm.px / 104857.6) / 10) +
-            ' imgAlive=' + dm.imgs + ' created=' + bitmapsCreatedSinceLast);
+          sceneHookSend('scene ' + tag + ' ' + (name || '?') +
+            ' ' + memoryMetricText() +
+            ' imgAlive=' + (function () { try { return decodedMemoryStats().imgs; } catch (e) { return '?'; } })() + ' created=' + bitmapsCreatedSinceLast);
+        } catch (e) {}
+      }
+      // Build 134: install-state flags for the one-shot
+      // install line. The sig is re-emitted only when the
+      // installed set changes (the poller calls this
+      // repeatedly; in practice one line, at the moment
+      // SceneManager + Scene_Menu are both present).
+      var sceneHookInstallLoggedSig = '';
+      function sceneHookInstallLine() {
+        try {
+          var sm = (typeof window.SceneManager !== 'undefined') ? SceneManager : null;
+          var push = !!(sm && sm.push && sm.push.__iosrpgmScene133);
+          var go = !!(sm && sm.goto && sm.goto.__iosrpgmScene133);
+          var pop = !!(sm && sm.pop && sm.pop.__iosrpgmScene133);
+          var create = !!(typeof window.Scene_Menu !== 'undefined' && Scene_Menu && Scene_Menu.prototype && Scene_Menu.prototype.create && Scene_Menu.prototype.create.__iosrpgmMenu133);
+          var start = !!(typeof window.Scene_Menu !== 'undefined' && Scene_Menu && Scene_Menu.prototype && Scene_Menu.prototype.start && Scene_Menu.prototype.start.__iosrpgmMenu133);
+          var term = !!(typeof window.Scene_Menu !== 'undefined' && Scene_Menu && Scene_Menu.prototype && Scene_Menu.prototype.terminate && Scene_Menu.prototype.terminate.__iosrpgmMenu133);
+          var sig = [push, go, pop, create, start, term].join(',');
+          if (sig === sceneHookInstallLoggedSig) return;
+          sceneHookInstallLoggedSig = sig;
+          sceneHookSend('scene hooks installed: push=' + push + ' goto=' + go + ' pop=' + pop + ' create=' + create + ' start=' + start + ' terminate=' + term);
         } catch (e) {}
       }
       function tryInstallSceneChangeHooks() {
@@ -1082,7 +1157,9 @@ enum GameImageCache {
           // Each wrap installs once (marker on the function,
           // like the crash-diagnostics goto wrap, which may
           // already wrap goto — wrapping a wrapper is fine
-          // as long as each calls through).
+          // as long as each calls through). Build 134: the
+          // after-logs run in a finally, so they fire even
+          // when the original transition throws.
           var methods = ['push', 'goto', 'pop'];
           for (var mi = 0; mi < methods.length; mi++) {
             (function (m) {
@@ -1099,14 +1176,18 @@ enum GameImageCache {
                   var beforeScene = '';
                   try { beforeScene = currentSceneName(); } catch (e) {}
                   try { sceneTransitionSnapshot('before-' + m, argName || beforeScene); } catch (e) {}
-                  var r = orig.apply(this, arguments);
+                  var r;
                   try {
-                    burstScene = beforeScene;
-                    send('memory', 'burst end ' + burstSummaryText());
-                    burstLoads = 0; burstWindow = []; burstPeakPerSec = 0;
-                    try { burstScene = currentSceneName(); } catch (e) { burstScene = ''; }
-                    sceneTransitionSnapshot('after-' + m, argName || currentSceneName());
-                  } catch (e) {}
+                    r = orig.apply(this, arguments);
+                  } finally {
+                    try {
+                      burstScene = beforeScene;
+                      sceneHookSend('burst end ' + burstSummaryText());
+                      burstLoads = 0; burstWindow = []; burstPeakPerSec = 0;
+                      try { burstScene = currentSceneName(); } catch (e) { burstScene = ''; }
+                      sceneTransitionSnapshot('after-' + m, argName || currentSceneName());
+                    } catch (e) {}
+                  }
                   return r;
                 };
                 wrapped.__iosrpgmScene133 = true;
@@ -1114,8 +1195,12 @@ enum GameImageCache {
               } catch (e) {}
             })(methods[mi]);
           }
-          // Scene_Menu.create/start: begin/end with the
-          // loadBitmap count inside create. Installed once.
+          // Scene_Menu.create/start/terminate: begin/end
+          // with the loadBitmap count inside create.
+          // Installed once. Build 134: the end log runs in
+          // a finally, so a throw inside create/start/
+          // terminate still produces its end line (the
+          // build-133 log had 16 begins and 0 ends).
           try {
             if (typeof window.Scene_Menu !== 'undefined' && Scene_Menu && Scene_Menu.prototype &&
                 typeof Scene_Menu.prototype.create === 'function' &&
@@ -1124,10 +1209,14 @@ enum GameImageCache {
               var wrappedCreate = function () {
                 menuCreateLoads = 0;
                 menuCreateActive = true;
-                send('memory', 'menu create begin scene=' + currentSceneName());
+                sceneHookSend('menu create begin scene=' + currentSceneName());
                 var r;
-                try { r = origCreate.apply(this, arguments); } finally { menuCreateActive = false; }
-                send('memory', 'menu create end loadBitmapCalls=' + menuCreateLoads + ' ' + burstSummaryText());
+                try {
+                  r = origCreate.apply(this, arguments);
+                } finally {
+                  menuCreateActive = false;
+                  try { sceneHookSend('menu create end loadBitmapCalls=' + menuCreateLoads + ' ' + burstSummaryText()); } catch (e) {}
+                }
                 return r;
               };
               wrappedCreate.__iosrpgmMenu133 = true;
@@ -1140,15 +1229,42 @@ enum GameImageCache {
                 !Scene_Menu.prototype.start.__iosrpgmMenu133) {
               var origStart = Scene_Menu.prototype.start;
               var wrappedStart = function () {
-                send('memory', 'menu start begin');
-                var r = origStart.apply(this, arguments);
-                send('memory', 'menu start end');
+                sceneHookSend('menu start begin');
+                var r;
+                try {
+                  r = origStart.apply(this, arguments);
+                } finally {
+                  try { sceneHookSend('menu start end'); } catch (e) {}
+                }
                 return r;
               };
               wrappedStart.__iosrpgmMenu133 = true;
               Scene_Menu.prototype.start = wrappedStart;
             }
           } catch (e) {}
+          try {
+            if (typeof window.Scene_Menu !== 'undefined' && Scene_Menu && Scene_Menu.prototype &&
+                typeof Scene_Menu.prototype.terminate === 'function' &&
+                !Scene_Menu.prototype.terminate.__iosrpgmMenu133) {
+              var origTerminate = Scene_Menu.prototype.terminate;
+              var wrappedTerminate = function () {
+                sceneHookSend('menu terminate begin scene=' + currentSceneName());
+                var r;
+                try {
+                  r = origTerminate.apply(this, arguments);
+                } finally {
+                  try { sceneHookSend('menu terminate end'); } catch (e) {}
+                }
+                return r;
+              };
+              wrappedTerminate.__iosrpgmMenu133 = true;
+              Scene_Menu.prototype.terminate = wrappedTerminate;
+            }
+          } catch (e) {}
+          // Build 134: one-shot install line (re-emitted
+          // only if the installed set changes — see
+          // sceneHookInstallLine).
+          try { sceneHookInstallLine(); } catch (e) {}
         } catch (e) {}
       }
       function ringEnforce() {
@@ -1887,6 +2003,9 @@ enum GameImageCache {
                 if (image && typeof image === 'object' && !bisectPass) {
                   image.__iosrpgmDrawnAt = drawNow();
                   noteDrawnElement(image);
+                  // Build 134: refresh the recently-drawn
+                  // working-set entry (see noteRecentDraw).
+                  try { noteRecentDraw(image); } catch (e) {}
                   // Build 106: a drawn element tagged with a
                   // sequence-frame reload URL is a presentation
                   // signal — stream ahead (throttled inside).
@@ -2371,7 +2490,18 @@ enum GameImageCache {
       // small, the kill is not image memory. Read-only;
       // one registry pass, same cost as registryStats().
       function decodedMemoryStats() {
-        var px = 0, imgs = 0;
+        // Build 134: split the old single px sum (kept as
+        // `px` for continuity) into imagePx — the nominal
+        // px of every loaded Image element still referenced
+        // (a worst-case CEILING: WebKit decodes lazily and
+        // keeps decoded surfaces purgeable) — and canvasPx —
+        // canvas backing stores, which are NON-purgeable and
+        // therefore the one number in this metric worth
+        // trusting. Claude Q1 (build-137 handoff): the 9-min
+        // build-133 session ran liveDecodedMB 5.0–6.2 G
+        // throughout, so the sum is an overcount for
+        // resident memory; ~0.54–0.57 G of it was canvas.
+        var px = 0, imgs = 0, imagePx = 0, canvasPx = 0;
         try {
           for (var i = 0; i < bitmapRegistry.length; i++) {
             var b = null;
@@ -2384,16 +2514,54 @@ enum GameImageCache {
               try {
                 var nw = (typeof im.naturalWidth === 'number' && im.naturalWidth > 0) ? im.naturalWidth : 0;
                 var nh = (typeof im.naturalHeight === 'number' && im.naturalHeight > 0) ? im.naturalHeight : 0;
-                px += nw * nh * 4;
+                imagePx += nw * nh * 4;
               } catch (e) {}
             }
             try {
               var cv = b.__canvas || null;
-              if (cv && typeof cv.width === 'number' && cv.width > 1) px += cv.width * cv.height * 4;
+              if (cv && typeof cv.width === 'number' && cv.width > 1) canvasPx += cv.width * cv.height * 4;
             } catch (e) {}
           }
         } catch (e) {}
-        return { px: px, imgs: imgs };
+        px = imagePx + canvasPx;
+        return { px: px, imgs: imgs, imagePx: imagePx, canvasPx: canvasPx };
+      }
+
+      // Build 134 (Claude Q1, build-137 handoff): the
+      // actually-decoded working set, approximated as the
+      // nominal px of Image elements drawn in the last
+      // ~10 s. Hooked into the drawImage guard's stamp
+      // (noteRecentDraw, called next to noteDrawnElement),
+      // so every presented Image refreshes its entry;
+      // entries older than the window are pruned on read.
+      // Canvas draws are excluded — their backing stores
+      // are already counted in canvasPx above. One Map
+      // entry per distinct Image (re-draws refresh the
+      // timestamp instead of double-counting). Never throws.
+      var RECENT_DRAW_WINDOW_MS = 10000;
+      var recentDrawnMap = new Map();
+      function noteRecentDraw(image) {
+        try {
+          if (!image || typeof image !== 'object') return;
+          // HTMLImageElement only: canvases have no
+          // naturalWidth, and their memory is canvasPx.
+          if (typeof image.naturalWidth !== 'number' || image.naturalWidth <= 0) return;
+          if (typeof image.naturalHeight !== 'number' || image.naturalHeight <= 0) return;
+          recentDrawnMap.set(image, { px: image.naturalWidth * image.naturalHeight * 4, t: drawNow() });
+        } catch (e) {}
+      }
+      function recentlyDrawnMB() {
+        try {
+          var now = drawNow();
+          var px = 0;
+          recentDrawnMap.forEach(function (v, k) {
+            try {
+              if (now - v.t > RECENT_DRAW_WINDOW_MS) recentDrawnMap.delete(k);
+              else px += v.px;
+            } catch (e) {}
+          });
+          return Math.round(px / 104857.6) / 10;
+        } catch (e) { return -1; }
       }
 
       // Build 66 — pin the hot set: stop the first-open
@@ -4076,7 +4244,13 @@ enum GameImageCache {
           // last read. The delta resets here, so the heap
           // line's bitmapsCreated covers exactly one poll
           // interval; liveDecodedMB is rounded to 0.1 MB.
-          try { var dm133 = decodedMemoryStats(); out.liveDecodedMB = Math.round(dm133.px / 104857.6) / 10; out.imageElementsAlive = dm133.imgs; } catch (e) {}
+          // Build 134: split liveDecodedMB into canvasMB
+          // (real, canvas backing stores) and
+          // imageNominalMB (ceiling, loaded Image nominal
+          // px), plus recentlyDrawnMB (working set drawn
+          // in the last ~10 s). liveDecodedMB is kept as
+          // their sum for continuity.
+          try { var dm133 = decodedMemoryStats(); out.liveDecodedMB = Math.round(dm133.px / 104857.6) / 10; out.canvasMB = Math.round(dm133.canvasPx / 104857.6) / 10; out.imageNominalMB = Math.round(dm133.imagePx / 104857.6) / 10; out.recentlyDrawnMB = recentlyDrawnMB(); out.imageElementsAlive = dm133.imgs; } catch (e) {}
           try { out.bitmapsCreated = bitmapsCreatedSinceLast; bitmapsCreatedSinceLast = 0; } catch (e) {}
           try { out.sweepCapHits = sweepCapTotal; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
