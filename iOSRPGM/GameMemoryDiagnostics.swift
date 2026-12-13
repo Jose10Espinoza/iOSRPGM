@@ -360,6 +360,18 @@ enum GameMemoryDiagnostics {
               if (typeof ps.imageElementsAlive === 'number') out.imageElementsAlive = ps.imageElementsAlive;
               if (typeof ps.bitmapsCreated === 'number') out.bitmapsCreated = ps.bitmapsCreated;
               if (typeof ps.sweepCapHits === 'number') out.sweepCapHits = ps.sweepCapHits;
+              // Build 135: registry breakdown (who holds the
+              // px, by folder and eligibility class), why the
+              // last registry sweep stopped, the hard-ceiling
+              // state, and retained encoded size + timing
+              // coverage.
+              if (typeof ps.regBreakdown === 'string') out.regBreakdown = ps.regBreakdown;
+              if (typeof ps.sweepStop === 'string') out.sweepStop = ps.sweepStop;
+              if (typeof ps.ceilingStop === 'string') out.ceilingStop = ps.ceilingStop;
+              if (typeof ps.ceilingFreed === 'number') out.ceilingFreed = ps.ceilingFreed;
+              if (typeof ps.ceilingRuns === 'number') out.ceilingRuns = ps.ceilingRuns;
+              if (typeof ps.aliveEncodedMB === 'number') out.aliveEncodedMB = ps.aliveEncodedMB;
+              if (typeof ps.encCovered === 'string') out.encCovered = ps.encCovered;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -553,6 +565,19 @@ enum GameMemoryDiagnostics {
         let imageElementsAlive: Int?
         let bitmapsCreated: Int?
         let sweepCapHits: Int?
+        // Build 135: registry breakdown by folder/class,
+        // why the last registry sweep stopped, the hard-
+        // ceiling state (bitmaps freed, enforcement runs,
+        // last stop reason), and retained encoded size +
+        // timing coverage. Nil when the page predates
+        // build 135.
+        let regBreakdown: String?
+        let sweepStop: String?
+        let ceilingStop: String?
+        let ceilingFreed: Int?
+        let ceilingRuns: Int?
+        let aliveEncodedMB: Double?
+        let encCovered: String?
         /// Build 109: app-process memory at poll time, set by
         /// the caller (os_proc_available_memory + mach
         /// footprint) so the heap line carries measured
@@ -660,6 +685,13 @@ enum GameMemoryDiagnostics {
             imageElementsAlive: count("imageElementsAlive"),
             bitmapsCreated: count("bitmapsCreated"),
             sweepCapHits: count("sweepCapHits"),
+            regBreakdown: str("regBreakdown"),
+            sweepStop: str("sweepStop"),
+            ceilingStop: str("ceilingStop"),
+            ceilingFreed: count("ceilingFreed"),
+            ceilingRuns: count("ceilingRuns"),
+            aliveEncodedMB: dbl("aliveEncodedMB"),
+            encCovered: str("encCovered"),
             at: date
         )
     }
@@ -719,7 +751,14 @@ enum GameMemoryDiagnostics {
         let decodedDelta = abs((reading.liveDecodedMB ?? 0) - (last.liveDecodedMB ?? 0))
         let canvasDelta = abs((reading.canvasMB ?? 0) - (last.canvasMB ?? 0))
         let drawnDelta = abs((reading.recentlyDrawnMB ?? 0) - (last.recentlyDrawnMB ?? 0))
-        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || hotDelta >= 5 || hotPxDelta >= 5_000_000 || gcIdleChanged || guardSkippedDelta >= 10 || decodedDelta >= 10 || canvasDelta >= 10 || drawnDelta >= 10 { return true }
+        // Build 135: the registry-ceiling experiment must
+        // never go silent — a 50M+ px move in regPx, a
+        // ceiling run, or a change in either stop reason is
+        // worth a line on its own.
+        let regPxDelta = abs((reading.registryPx ?? 0) - (last.registryPx ?? 0))
+        let ceilingRan = (reading.ceilingRuns ?? 0) != (last.ceilingRuns ?? 0)
+        let stopChanged = reading.sweepStop != last.sweepStop || reading.ceilingStop != last.ceilingStop
+        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || hotDelta >= 5 || hotPxDelta >= 5_000_000 || gcIdleChanged || guardSkippedDelta >= 10 || decodedDelta >= 10 || canvasDelta >= 10 || drawnDelta >= 10 || regPxDelta >= 50_000_000 || ceilingRan || stopChanged { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -877,6 +916,16 @@ enum GameMemoryDiagnostics {
         if let v = reading.imageElementsAlive { parts.append("imgAlive=\(v)") }
         if let v = reading.bitmapsCreated { parts.append("bmCreated=\(v)") }
         if let v = reading.sweepCapHits { parts.append("sweepCapHits=\(v)") }
+        // Build 135: the registry breakdown (who holds the
+        // px), why the last registry sweep stopped, the
+        // hard-ceiling state, and retained encoded size.
+        if let v = reading.regBreakdown { parts.append(v) }
+        if let v = reading.sweepStop { parts.append("sweepStop=\(v)") }
+        if let v = reading.ceilingStop { parts.append("ceilingStop=\(v)") }
+        if let v = reading.ceilingFreed { parts.append("ceilingFreed=\(v)") }
+        if let v = reading.ceilingRuns { parts.append("ceilingRuns=\(v)") }
+        if let v = reading.aliveEncodedMB { parts.append("aliveEncodedMB=\(formatMB(v))") }
+        if let v = reading.encCovered { parts.append("encCovered=\(v)") }
         if let avail = reading.availMB { parts.append("availMB=\(formatMB(avail))") }
         if let foot = reading.footMB { parts.append("footMB=\(formatMB(foot))") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }

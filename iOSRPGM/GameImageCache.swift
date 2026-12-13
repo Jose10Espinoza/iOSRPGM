@@ -576,6 +576,21 @@ enum GameImageCache {
       // line.
       var bisectSweepCap = !!BISECT.sweepCap;
       var sweepCapTotal = 0;
+      // Build 135 (Claude test 4, build-138 handoff):
+      // retained encoded size — PerformanceResourceTiming
+      // keeps only the most recent ~150 resource entries
+      // by default, so a 4,000-image session would lose
+      // almost every encodedBodySize before the heap line
+      // reads it. Widen the buffer at install (document
+      // start, before the game loads) so aliveEncodedMB()
+      // can match most alive image URLs. Defensive: the
+      // API may not exist, and the buffer only grows from
+      // here — entries already evicted stay evicted, so
+      // the estimate is a lower bound when coverage is
+      // partial (see encCovered on the heap line).
+      try {
+        if (typeof performance !== 'undefined' && performance && typeof performance.setResourceTimingBufferSize === 'function') performance.setResourceTimingBufferSize(20000);
+      } catch (e) {}
       // Build 114c: Drill preloads whole sequences (~1,950 frames in
       // one 7 s burst in the build-114 log) into its own arrays and
       // plays them by index without re-requesting. A ring of 32 emptied
@@ -2470,6 +2485,200 @@ enum GameImageCache {
         } catch (e) { return 'registry=?'; }
       }
 
+      // Build 135 (Claude test 1, build-138 handoff): WHO
+      // holds the 2.5–3.1 G px. One registry pass, reported
+      // on every heap line as regBreakdown: by folder (px
+      // and count, top 8 by px, rest folded into other) and
+      // by eligibility class (first match wins):
+      //   live — in the live set (currently displayed);
+      //   hot — a cache key in the hot set (reused UI);
+      //   pinned — drawn within the last 300 ms / PinUntil;
+      //   lookahead — a lookahead reservation holds it
+      //     (reservationId '__iosrpgmLA:*', or the URL is
+      //     in lookaheadReservations);
+      //   reserved — a cache entry holds a reservationId
+      //     (engine/Drill reserve preloads included);
+      //   drill — an action-sequence URL held outside the
+      //     cache (Drill decorator/preload arrays keep the
+      //     Bitmap objects directly — no cache entry, no
+      //     reservation, which is exactly why the build-96
+      //     cap could not find victims);
+      //   old — holding data but in none of the above
+      //     (unclassified, aged out of every exemption).
+      // Folder comes from bm._url ('img/<folder>/...'):
+      // no URL (canvas-only bitmap) reads as 'canvas',
+      // anything else without an img/ prefix as 'other'.
+      // Read-only; one registry pass plus the 1 s-cached
+      // live/tilemap walks and a cache-items scan (the
+      // cache is ~40–120 items, the registry ~4 k).
+      // Never throws.
+      function registryBreakdown() {
+        try {
+          var folders = {};
+          var classes = { live: 0, hot: 0, pinned: 0, lookahead: 0, reserved: 0, drill: 0, old: 0 };
+          var classPx = { live: 0, hot: 0, pinned: 0, lookahead: 0, reserved: 0, drill: 0, old: 0 };
+          var canvasMode = false;
+          try { canvasMode = !isTextureGCReadable(); } catch (e) {}
+          var liveSet = null;
+          if (canvasMode) { try { liveSet = liveSetFresh(); } catch (e) { liveSet = null; } }
+          var now = 0;
+          try { now = drawNow(); } catch (e) { now = Date.now(); }
+          // Bitmap -> cache keys + reservation flags, from
+          // one scan of the engine cache items (Map or
+          // plain object, MV _items or MZ Map).
+          var keyMap = null;
+          try {
+            if (typeof Map !== 'undefined') keyMap = new Map();
+          } catch (e) { keyMap = null; }
+          try {
+            var im135 = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+            var cache135 = im135 ? (im135._imageCache || im135._cache || null) : null;
+            var items135 = cache135 ? (cache135._items || null) : null;
+            var putKey = function (k, b, rid) {
+              try {
+                if (!b || typeof b !== 'object' || !keyMap) return;
+                var rec = keyMap.get(b);
+                if (!rec) { rec = { keys: [], reserved: false, la: false }; keyMap.set(b, rec); }
+                rec.keys.push(k);
+                if (rid) {
+                  rec.reserved = true;
+                  if (typeof rid === 'string' && rid.indexOf('__iosrpgmLA:') === 0) rec.la = true;
+                }
+              } catch (e) {}
+            };
+            if (items135) {
+              if (typeof Map !== 'undefined' && items135 instanceof Map) {
+                items135.forEach(function (it, k) {
+                  try { var b = (it && it.bitmap) ? it.bitmap : it; putKey(k, b, it ? it.reservationId : null); } catch (e) {}
+                });
+              } else {
+                for (var k135 in items135) {
+                  try { var it2 = items135[k135]; var b2 = (it2 && it2.bitmap) ? it2.bitmap : null; putKey(k135, b2, it2 ? it2.reservationId : null); } catch (e) {}
+                }
+              }
+            }
+          } catch (e) {}
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (!b) continue;
+            var holding = false;
+            try { if (b._image && b._image.src) holding = true; } catch (e) {}
+            try { if (b.__canvas && typeof b.__canvas.width === 'number' && b.__canvas.width > 1) holding = true; } catch (e) {}
+            if (!holding) continue;
+            var px = 0;
+            try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
+            var url = '';
+            try { url = (typeof b._url === 'string') ? b._url : ''; } catch (e) {}
+            // Folder.
+            var folder = 'other';
+            try {
+              if (!url) folder = 'canvas';
+              else {
+                var du = url;
+                try { du = decodeURIComponent(du); } catch (e) {}
+                var m = /img\/([^\/]+)\//.exec(du);
+                if (m) folder = m[1];
+              }
+            } catch (e) {}
+            var f = folders[folder];
+            if (!f) { f = { n: 0, px: 0 }; folders[folder] = f; }
+            f.n++; f.px += px;
+            // Eligibility class, first match wins.
+            var cls = 'old';
+            var rec = null;
+            try { rec = keyMap ? keyMap.get(b) : null; } catch (e) { rec = null; }
+            if (liveSet && liveSet.has(b)) cls = 'live';
+            else if (rec && rec.keys.length) {
+              var isHot = false;
+              for (var hi = 0; hi < rec.keys.length; hi++) { if (hotSet[rec.keys[hi]]) { isHot = true; break; } }
+              if (isHot) cls = 'hot';
+            }
+            if (cls === 'old') {
+              var pinnedNow = false;
+              try { pinnedNow = isBitmapPinned(b, now); } catch (e) { pinnedNow = false; }
+              if (pinnedNow) cls = 'pinned';
+              else if (rec && rec.la) cls = 'lookahead';
+              else if (url && lookaheadReservations) {
+                var laHit = false;
+                try { laHit = lookaheadReservations.has(url); } catch (e) {}
+                if (!laHit) { try { laHit = lookaheadReservations.has(decodeURIComponent(url)); } catch (e) {} }
+                if (laHit) cls = 'lookahead';
+              }
+              if (cls === 'old' && rec && rec.reserved) cls = 'reserved';
+              if (cls === 'old' && isSeqUrl(url)) cls = 'drill';
+            }
+            classes[cls]++; classPx[cls] += px;
+          }
+          var names = [];
+          for (var fn in folders) names.push(fn);
+          names.sort(function (a, c) { return folders[c].px - folders[a].px; });
+          var top = names.slice(0, 8);
+          var otherN = 0, otherPx = 0;
+          for (var oi = 8; oi < names.length; oi++) { otherN += folders[names[oi]].n; otherPx += folders[names[oi]].px; }
+          var parts = [];
+          for (var ti = 0; ti < top.length; ti++) {
+            var fr = folders[top[ti]];
+            parts.push(top[ti] + ':' + fr.n + '/' + Math.round(fr.px / 1000000) + 'M');
+          }
+          if (otherN > 0) parts.push('other:' + otherN + '/' + Math.round(otherPx / 1000000) + 'M');
+          var order = ['live', 'hot', 'pinned', 'lookahead', 'reserved', 'drill', 'old'];
+          var cparts = [];
+          for (var ci = 0; ci < order.length; ci++) {
+            var cn = order[ci];
+            cparts.push(cn + ':' + classes[cn] + '/' + Math.round(classPx[cn] / 1000000) + 'M');
+          }
+          return 'regBy=' + parts.join(',') + ' regClass=' + cparts.join(',');
+        } catch (e) { return 'regBy=?'; }
+      }
+
+      // Build 135 (Claude test 4, build-138 handoff):
+      // retained ENCODED size — the number the nominal-px
+      // ceiling cannot see. Sums PerformanceResourceTiming
+      // encodedBodySize over the resource entries whose URL
+      // matches a live registry Image's src (deduped by
+      // URL). Same-origin (localhost) so encodedBodySize is
+      // populated; cross-origin would read 0. Coverage is
+      // reported as covered/alive: entries evicted from
+      // the timing buffer (widened to 20,000 at install)
+      // cannot be recovered, so a partial coverage makes
+      // this a LOWER bound on retained encoded bytes.
+      // Never throws.
+      function aliveEncodedMB() {
+        var out = { mb: 0, covered: 0, alive: 0 };
+        try {
+          var urls = {};
+          var alive = 0;
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (!b) continue;
+            var src = '';
+            try { src = (b._image && b._image.src) ? String(b._image.src) : ''; } catch (e) { src = ''; }
+            if (!src) continue;
+            if (!urls[src]) { urls[src] = 1; alive++; }
+          }
+          out.alive = alive;
+          if (alive > 0 && typeof performance !== 'undefined' && performance && typeof performance.getEntriesByType === 'function') {
+            var entries = performance.getEntriesByType('resource');
+            var bytes = 0, covered = 0;
+            for (var j = 0; j < entries.length; j++) {
+              var e = entries[j];
+              try {
+                if (e && e.name && urls[e.name] === 1 && typeof e.encodedBodySize === 'number' && e.encodedBodySize > 0) {
+                  bytes += e.encodedBodySize;
+                  urls[e.name] = 2;
+                  covered++;
+                }
+              } catch (e2) {}
+            }
+            out.mb = Math.round(bytes / 104857.6) / 10;
+            out.covered = covered;
+          }
+        } catch (e) {}
+        return out;
+      }
+
       // Build 133 (Claude build-136 handoff, item 2): the
       // JS-side decoded-memory estimate — the number the
       // app-process footprint cannot see. Sums over the
@@ -4182,6 +4391,18 @@ enum GameImageCache {
             out.regPx = rs.px;
           } catch (e) {}
           try { out.regSupported = registrySupported ? 'yes' : 'no'; } catch (e) {}
+          // Build 135 (Claude tests 1/2/4, build-138
+          // handoff): registry breakdown (who holds the px,
+          // by folder and eligibility class), why the last
+          // registry sweep stopped, the hard-ceiling state,
+          // and retained encoded size (next to
+          // imageNominalMB in the Swift fragment).
+          try { out.regBreakdown = registryBreakdown(); } catch (e) {}
+          try { out.sweepStop = sweepStopReason; } catch (e) {}
+          try { out.ceilingStop = ceilingLastStop; } catch (e) {}
+          try { out.ceilingFreed = ceilingFreedTotal; } catch (e) {}
+          try { out.ceilingRuns = ceilingRunsTotal; } catch (e) {}
+          try { var ae135 = aliveEncodedMB(); out.aliveEncodedMB = ae135.mb; out.encCovered = ae135.covered + '/' + ae135.alive; } catch (e) {}
           // Build 96 — per-deleter freeing totals, so the
           // log shows which deleter was active: bitmaps the
           // registry path cleared (regFreed), cache entries
@@ -5015,18 +5236,54 @@ enum GameImageCache {
       // sweepRegFreed / sweepRegEvicted are the per-eviction
       // counts for the log line, and regFreedTotal /
       // regEvictedTotal the cumulative ones. Never throws.
+      // Build 135 (Claude test 1, build-138 handoff):
+      // why the last registry sweep stopped — forwarded
+      // to the heap line. Values: 'not-over-cap' (regPx
+      // already under the 100M MAX_PX), 'scene-not-started'
+      // (119b gate), 'under-cap' (loop freed to the cap),
+      // 'no-victims' (candidate list exhausted while still
+      // over — every remaining bitmap is exempt/pinned/
+      // not-ready), 'pass-limit-40' (switch I stopped it).
+      var sweepStopReason = 'never';
+      // Build 135 (Claude test 2, build-138 handoff):
+      // HARD registry ceiling. The build-96 cap (100M px)
+      // never holds: regPx runs 1.3–3.1 G because the
+      // 100M loop exempts every sequence frame (ring/D),
+      // tilesets, menu-recent and scene-owned bitmaps, so
+      // its candidate list is empty while the registry
+      // grows 13–31x over cap (sweepCapHits=0 all session,
+      // loads outpacing frees ~12:1). The ceiling enforces
+      // regPx <= 1.2 G — the clean-session ceiling — by
+      // freeing the OLDEST non-displayed bitmaps regardless
+      // of Drill/lookahead-held status, in bounded passes
+      // of at most 300 per sweep until under. Exempt:
+      // on-screen sprites (live set), the live tilemap,
+      // current-map tilesets, hot set, pinned (drawn
+      // <300 ms), and bitmaps still loading (not ready).
+      // Freed Drill-held frames re-decode on demand via
+      // the build-111 purge state + build-128 draw guard.
+      // This is the experiment testing the memory
+      // hypothesis: if crashes stop with regPx held
+      // <= 1.2 G, memory is the cause.
+      var REG_CEILING_PX = 1200000000;
+      var REG_CEILING_PASS_MAX = 300;
+      var ceilingFreedTotal = 0;
+      var ceilingRunsTotal = 0;
+      var ceilingLastStop = 'never';
+      var ceilingLastBeforePx = 0;
+      var ceilingLastAfterPx = 0;
       function evictRegistryToCap(im) {
           // Build 119b: no registry eviction while the current scene has not
           // started (Boot/Now Loading). The title picture (titles1/*.png) was found
           // loaded-but-imageless in the 119 dump: non-sequence bitmaps are cleared
           // without a purge marker, so nothing ever reloads them.
-          if (!sceneStartedNow()) return 0;
+          if (!sceneStartedNow()) { try { sweepStopReason = 'scene-not-started'; } catch (e) {} return 0; }
         var evicted = 0;
         sweepRegFreed = 0;
         sweepRegEvicted = 0;
         try {
           var rs = registryStats();
-          if (!rs || rs.px <= MAX_PX) return 0;
+          if (!rs || rs.px <= MAX_PX) { try { sweepStopReason = 'not-over-cap'; } catch (e) {} return 0; }
           // Build 126: name the eviction (scene/map/tilesets)
           // on the reserved quota before any victim is picked.
           try { var __rctx = evictContextLine(); if (__rctx) send('evictlog', 'evict-registry ' + __rctx); } catch (e) {}
@@ -5192,6 +5449,7 @@ enum GameImageCache {
           // not count, so the cap never protects a bitmap
           // that was never going to be cleared.
           var clearedThisSweep = 0;
+          var sweepStoppedByCap = false;
           for (var j = 0; j < list.length && p > MAX_PX; j++) {
             var victim = list[j];
             var clearedVictim = false;
@@ -5245,13 +5503,191 @@ enum GameImageCache {
               clearedThisSweep++;
               if (bisectSweepCap && clearedThisSweep >= 40) {
                 try { sweepCapTotal++; } catch (e) {}
+                sweepStoppedByCap = true;
                 break;
               }
             }
           }
+          // Build 135: name why the sweep stopped, for the
+          // heap line (test 1). The loop ends only three
+          // ways: p reached the cap, the list ran out, or
+          // switch I stopped it.
+          try {
+            if (sweepStoppedByCap) sweepStopReason = 'pass-limit-40';
+            else if (p <= MAX_PX) sweepStopReason = 'under-cap';
+            else sweepStopReason = 'no-victims';
+          } catch (e) {}
+          // Build 135: hard registry ceiling (test 2) — runs
+          // after the 100M loop on every eviction, so both
+          // the 5 s sweep and the sync hook enforce it.
+          try { enforceRegistryCeiling(im); } catch (e) {}
           return evicted;
         } catch (e) { noteEvictCaught('evictRegistryToCap', e); }
         return evicted;
+      }
+
+      // Build 135 (Claude test 2, build-138 handoff): hard
+      // registry ceiling — regPx <= 1.2 G (the clean-session
+      // ceiling). Called at the end of evictRegistryToCap,
+      // so both the 5 s sweep and the sync hook enforce it.
+      // Frees the OLDEST non-displayed bitmaps (oldest
+      // last-load touch first) regardless of Drill/lookahead
+      // held status, in bounded passes of at most
+      // REG_CEILING_PASS_MAX (300) victims per call until
+      // under the ceiling; a later sweep continues where
+      // it stopped. Exempt, in order: not holding data,
+      // on-screen sprites (live set), the live tilemap,
+      // current-map tilesets (isTilesetUrl, incl. the
+      // transfer window), hot set, bitmaps still loading
+      // (not ready — freeing a mid-load bitmap would break
+      // the load), pinned (drawn <300 ms / PinUntil).
+      // Deliberately NOT exempt: sequence/ring frames,
+      // menu-recent art, scene-owned working set, engine
+      // or lookahead reservations — those exemptions are
+      // exactly what let regPx grow 13–31x over the 100M
+      // cap. A freed lookahead-reserved bitmap has its
+      // reservation released first (releaseLookahead-
+      // Reservation), so the cache entry can go. Each freed
+      // bitmap has its cache keys deleted first (so a later
+      // loadBitmap re-fetches instead of returning the
+      // cleared bitmap blank) and its image/canvas cleared
+      // via destroyBitmap — the same two steps as the 100M
+      // loop, with the same live/tilemap/pin guards inside
+      // destroyBitmap as a second line of defence. On
+      // Canvas with a null live set the ceiling fails
+      // closed (nothing freed — the live set is the only
+      // guard there). Logs before/after regPx plus the
+      // stop reason on the 'memory' kind; counters and the
+      // last stop ride the heap line. Never throws.
+      function enforceRegistryCeiling(im) {
+        try {
+          var before = registryStats();
+          if (!before) { try { ceilingLastStop = 'no-stats'; } catch (e) {} return 0; }
+          if (before.px <= REG_CEILING_PX) { try { ceilingLastStop = 'not-over'; } catch (e) {} return 0; }
+          if (!sceneStartedNow()) { try { ceilingLastStop = 'scene-not-started'; } catch (e) {} return 0; }
+          try { ceilingRunsTotal++; } catch (e) {}
+          try { ceilingLastBeforePx = before.px; } catch (e) {}
+          var canvasMode = !isTextureGCReadable();
+          var liveSet = null;
+          if (canvasMode) {
+            try { liveSet = liveSetFresh(); } catch (e) { liveSet = null; }
+            if (!liveSet) {
+              // Canvas without a live set cannot tell a
+              // displayed bitmap from a held one: fail
+              // closed, like destroyBitmap does.
+              try { ceilingLastStop = 'live-set-null'; ceilingLastAfterPx = before.px; } catch (e) {}
+              try { send('memory', 'registry ceiling: regPx ' + before.px + ' ABOVE ' + REG_CEILING_PX + ' but live set is null — nothing freed (stop=live-set-null)'); } catch (e) {}
+              return 0;
+            }
+          }
+          var tilemapSet = null;
+          try { tilemapSet = tilemapSetFresh(); } catch (e) { tilemapSet = null; }
+          var cache = im._imageCache || im._cache || null;
+          var bitmapToKeys = null;
+          try {
+            if (typeof Map !== 'undefined') {
+              bitmapToKeys = new Map();
+              var snap = snapshotCacheEntries(cache);
+              for (var sk in snap) {
+                try {
+                  var arr = bitmapToKeys.get(snap[sk]);
+                  if (!arr) { arr = []; bitmapToKeys.set(snap[sk], arr); }
+                  arr.push(sk);
+                } catch (e) {}
+              }
+            }
+          } catch (e) { bitmapToKeys = null; }
+          var list = [];
+          var exLive = 0, exTilemap = 0, exTileset = 0, exHot = 0, exNotReady = 0, exPinned = 0;
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (!b) continue;
+            var holding = false;
+            try { if (b._image && b._image.src) holding = true; } catch (e) {}
+            try { if (b.__canvas && typeof b.__canvas.width === 'number' && b.__canvas.width > 1) holding = true; } catch (e) {}
+            if (!holding) continue;
+            if (canvasMode && liveSet && liveSet.has(b)) { exLive++; continue; }
+            if (tilemapSet && tilemapSet.has(b)) { exTilemap++; continue; }
+            if (isTilesetUrl(b._url)) { exTileset++; continue; }
+            var keys = null;
+            if (bitmapToKeys) { try { keys = bitmapToKeys.get(b) || null; } catch (e) { keys = null; } }
+            var hot = false;
+            if (keys) {
+              for (var hi = 0; hi < keys.length; hi++) { if (hotSet[keys[hi]]) { hot = true; break; } }
+            }
+            if (hot) { exHot++; continue; }
+            var ready = false;
+            try { ready = (typeof b.isReady === 'function') ? b.isReady() : true; } catch (e) { ready = false; }
+            if (!ready) { exNotReady++; continue; }
+            var pinnedNow = false;
+            try { pinnedNow = isBitmapPinned(b, drawNow()); } catch (e) { pinnedNow = false; }
+            if (pinnedNow) { exPinned++; continue; }
+            var px = 0;
+            try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
+            var touch = 0;
+            try { touch = registryTouchOf(b); } catch (e) { touch = 0; }
+            list.push({ bm: b, keys: keys, px: px, touch: touch });
+          }
+          // Oldest touch first (registry creation order on
+          // ties — Array.sort is stable).
+          list.sort(function (a, c) { return a.touch - c.touch; });
+          var p = before.px;
+          var freed = 0, cleared = 0;
+          var stop = 'under-cap';
+          for (var j = 0; j < list.length && p > REG_CEILING_PX; j++) {
+            var victim = list[j];
+            var clearedVictim = false;
+            // A lookahead reservation pins the cache entry:
+            // release it so the key delete below can land.
+            try {
+              var vurl = (typeof victim.bm._url === 'string') ? victim.bm._url : '';
+              if (vurl && lookaheadReservations && lookaheadReservations.has(vurl)) releaseLookaheadReservation(vurl);
+            } catch (e) {}
+            if (victim.keys && cache) {
+              for (var k = 0; k < victim.keys.length; k++) {
+                try {
+                  if (cacheDeleteKey(cache, victim.keys[k])) {
+                    sweepRegEvicted++;
+                    clearedVictim = true;
+                    try { regEvictedTotal++; } catch (e) {}
+                    try { cacheKeyDeletedTotal++; } catch (e) {}
+                  }
+                } catch (e) {}
+              }
+            }
+            var dr = null;
+            try { dr = destroyBitmap(victim.bm, liveSet, canvasMode, 'ceiling'); } catch (e) { dr = null; }
+            if (dr) {
+              clearedVictim = true;
+              sweepRegFreed++;
+              try { regFreedTotal++; } catch (e) {}
+              if (dr === 'texture') sweepDestroyed++;
+              else if (dr === 'canvas') sweepCanvasFreed++;
+              else if (dr === 'image') sweepImagesFreed++;
+              p -= victim.px;
+              freed++;
+            }
+            if (clearedVictim) {
+              cleared++;
+              if (cleared >= REG_CEILING_PASS_MAX) { stop = 'pass-limit-300'; break; }
+            }
+          }
+          if (p > REG_CEILING_PX && stop === 'under-cap') {
+            // The candidate list ran out while still over:
+            // everything left is exempt (or was already
+            // freed and the remainder is exempt px).
+            stop = (list.length === 0) ? 'no-victims' : 'exempt-remainder';
+          }
+          var after = registryStats();
+          try { ceilingLastAfterPx = after ? after.px : -1; } catch (e) {}
+          try { ceilingLastStop = stop; } catch (e) {}
+          try { ceilingFreedTotal += freed; } catch (e) {}
+          try {
+            send('memory', 'registry ceiling: regPx ' + before.px + ' -> ' + (after ? after.px : '?') + ' freed ' + freed + ' bitmap(s) cleared ' + cleared + ' (stop=' + stop + ', exempt live=' + exLive + ' tilemap=' + exTilemap + ' tileset=' + exTileset + ' hot=' + exHot + ' notReady=' + exNotReady + ' pinned=' + exPinned + ')');
+          } catch (e) {}
+          return freed;
+        } catch (e) { noteEvictCaught('enforceRegistryCeiling', e); return 0; }
       }
 
       // Build 71 — sweep liveness (Claude Q1): the tick
