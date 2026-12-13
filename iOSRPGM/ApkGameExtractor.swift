@@ -97,7 +97,7 @@ enum ApkGameExtractor {
             if name.hasPrefix("__MACOSX/") || name.hasSuffix(".DS_Store") { return false }
             return true
         }
-        try checkFreeSpace(for: selected, on: destination)
+        try checkFreeSpace(for: selected, archiveURL: apkURL, on: destination)
 
         var done = 0
         for entry in selected {
@@ -168,7 +168,7 @@ enum ApkGameExtractor {
     /// Sum the selected entries' unpacked sizes first and refuse
     /// up front, with a clear message, instead of dying mid-extract
     /// when the disk fills. (Same rule and wording as the ZIP path.)
-    private static func checkFreeSpace(for entries: [Entry], on destination: URL) throws {
+    private static func checkFreeSpace(for entries: [Entry], archiveURL: URL, on destination: URL) throws {
         var total: UInt64 = 0
         for entry in entries {
             let (sum, overflow) = total.addingReportingOverflow(entry.uncompressedSize)
@@ -176,6 +176,19 @@ enum ApkGameExtractor {
                 throw ApkError.corruptArchive("the game's total unpacked size overflows")
             }
             total = sum
+        }
+        // Build 130: sanity cap, same as the ZIP path — a claimed
+        // unpacked total over 100x the archive's own size is a
+        // bogus central-directory size, not a real game; distrust
+        // it and proceed instead of refusing the import.
+        if let archiveSize = try? FileManager.default.attributesOfItem(atPath: archiveURL.path)[.size] as? NSNumber {
+            let archiveBytes = archiveSize.uint64Value
+            if archiveBytes > 0 {
+                let cap = archiveBytes.multipliedReportingOverflow(by: 100)
+                if !cap.overflow && total > cap.partialValue {
+                    return
+                }
+            }
         }
         let needed = total + freeSpaceMargin
         let fm = FileManager.default

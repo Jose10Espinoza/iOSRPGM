@@ -79,7 +79,7 @@ enum ZipExtractor {
         guard !entries.isEmpty else {
             throw ZipError.corruptArchive("no readable entries — the archive may use encryption, which can't be unpacked")
         }
-        try checkFreeSpace(for: entries, on: destination)
+        try checkFreeSpace(for: entries, archiveURL: zipURL, on: destination)
 
         for entry in entries {
             let name = entry.path.replacingOccurrences(of: "\\", with: "/")
@@ -114,7 +114,7 @@ enum ZipExtractor {
 
     /// Sum the uncompressed sizes first and refuse up front, with a
     /// clear message, instead of dying mid-extract when the disk fills.
-    private static func checkFreeSpace(for entries: [Entry], on destination: URL) throws {
+    private static func checkFreeSpace(for entries: [Entry], archiveURL: URL, on destination: URL) throws {
         var total: UInt64 = 0
         for entry in entries where entry.type == .file {
             let (sum, overflow) = total.addingReportingOverflow(entry.uncompressedSize)
@@ -122,6 +122,24 @@ enum ZipExtractor {
                 throw ZipError.corruptArchive("the archive's total unpacked size overflows")
             }
             total = sum
+        }
+        // Build 130: sanity cap — a real archive's unpacked total
+        // cannot exceed ~100x its compressed size (games here
+        // compress at most ~10-20x; 100x is generous). A 4.41 GB
+        // zip claimed 1,773,297,461.5 GB unpacked — a bogus
+        // central-directory size — and the guard refused an import
+        // with 58.6 GB free. When the claimed total is physically
+        // impossible for the archive, distrust it and proceed; a
+        // genuinely full disk still fails on the real write with
+        // its own error.
+        if let archiveSize = try? FileManager.default.attributesOfItem(atPath: archiveURL.path)[.size] as? NSNumber {
+            let archiveBytes = archiveSize.uint64Value
+            if archiveBytes > 0 {
+                let cap = archiveBytes.multipliedReportingOverflow(by: 100)
+                if !cap.overflow && total > cap.partialValue {
+                    return
+                }
+            }
         }
         let needed = total + freeSpaceMargin
         // FileManager's filesystem attributes report free space as

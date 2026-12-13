@@ -345,6 +345,8 @@ enum GameMemoryDiagnostics {
               if (typeof ps.cacheKeyDeleted === 'number') out.cacheKeyDeleted = ps.cacheKeyDeleted;
               // Build 129: menu-scene exemption count.
               if (typeof ps.menuExempt === 'number') out.menuExempt = ps.menuExempt;
+              // Build 130 fix 2: tilemap repairs.
+              if (typeof ps.tilemapRepairs === 'number') out.tilemapRepairs = ps.tilemapRepairs;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -491,6 +493,9 @@ enum GameMemoryDiagnostics {
         let cacheKeyDeleted: Int?
         // Build 129: menu-scene exemption count.
         let menuExempt: Int?
+        // Build 130 fix 2: tilemap repairs (ready-but-empty
+        // tileset bitmaps replaced with fresh loadTileset).
+        let tilemapRepairs: Int?
         // Build 109: bisect state + instrumentation (nil when
         // the sweeper is not installed yet, or the page predates
         // build 109). snapAt is the JS snapshot timestamp (ms),
@@ -589,6 +594,7 @@ enum GameMemoryDiagnostics {
             evictLogged: count("evictLogged"),
             cacheKeyDeleted: count("cacheKeyDeleted"),
             menuExempt: count("menuExempt"),
+            tilemapRepairs: count("tilemapRepairs"),
             snapAt: count("snapAt"),
             bisectState: str("bisect"),
             clearRegistry: count("clearRegistry"),
@@ -779,6 +785,8 @@ enum GameMemoryDiagnostics {
         if let v = reading.cacheKeyDeleted { parts.append("cacheKeyDeleted=\(v)") }
         // Build 129: menu-scene exemption count.
         if let v = reading.menuExempt { parts.append("menuExempt=\(v)") }
+        // Build 130 fix 2: tilemap repairs.
+        if let v = reading.tilemapRepairs { parts.append("tilemapRepairs=\(v)") }
         // Build 109: bisect + instrumentation, appended after
         // the build-107 group. bisect is the switch state
         // (feature on/OFF), snapAt the atomic snapshot time.

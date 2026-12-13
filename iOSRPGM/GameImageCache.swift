@@ -552,6 +552,17 @@ enum GameImageCache {
       var tilesetCacheId = -2;
       var tilesetUrlSet = null;
       var tilesetNamesList = [];
+      // Build 130: the previous map's tilesets stay protected
+      // until the transfer window closes — the first eviction
+      // burst runs during the transfer, before the destination
+      // map's exemption exists (build-129: the burst cleared
+      // the previous map's set, which shares names with the
+      // destination's). Kept for PREV_TILESET_WINDOW_MS after
+      // the tileset id changes.
+      var prevTilesetUrlSet = null;
+      var prevTilesetNamesList = [];
+      var prevTilesetUntil = 0;
+      var PREV_TILESET_WINDOW_MS = 10000;
       var tilesetExemptTotal = 0;
       var noneMarkedTotal = 0;
       var evictLogTotal = 0;
@@ -574,6 +585,11 @@ enum GameImageCache {
             }
           } catch (e) {}
           if (tid !== tilesetCacheId) {
+            // Build 130: keep the previous map's set for the
+            // transfer window (see prevTilesetUrlSet above).
+            try {
+              if (tilesetUrlSet) { prevTilesetUrlSet = tilesetUrlSet; prevTilesetNamesList = tilesetNamesList; prevTilesetUntil = Date.now() + PREV_TILESET_WINDOW_MS; }
+            } catch (e) {}
             tilesetCacheId = tid;
             tilesetUrlSet = null;
             tilesetNamesList = [];
@@ -600,12 +616,27 @@ enum GameImageCache {
         try {
           if (typeof url !== 'string' || !url) return false;
           var t = currentTilesets();
-          if (!t.urls) return false;
           var u = url;
           try { u = decodeURIComponent(u); } catch (e) {}
           var at = u.indexOf('img/tilesets/');
           if (at >= 0) u = u.slice(at);
-          return t.urls.has(u);
+          // Build 130: cache keys carry a ':<hue>' suffix
+          // (key = path + ':' + hue, rpg_managers.js) —
+          // 'img/tilesets/X.png:0' never matched the set's
+          // 'img/tilesets/X.png', so the tileset exemption
+          // silently never fired on the paths that take keys,
+          // not bitmap URLs (evictToCap, the _truncateCache
+          // hook, MZ branch). Strip the suffix before lookup.
+          // Verified against the game's own rpg_managers.js:
+          // ImageManager._imageCache._items, key path:hue.
+          try { u = u.replace(/(\.png):\d+$/, '$1'); } catch (e) {}
+          if (t.urls && t.urls.has(u)) return true;
+          // Build 130: previous map's tilesets, inside the
+          // transfer window.
+          try {
+            if (prevTilesetUrlSet && Date.now() < prevTilesetUntil && prevTilesetUrlSet.has(u)) return true;
+          } catch (e) {}
+          return false;
         } catch (e) { return false; }
       }
       // Build 129 — menu-scene protection. The build-128
@@ -857,6 +888,20 @@ enum GameImageCache {
                     tilesetDue.push({ at: now + 2000, label: 'map' + mid + '+2s' });
                     tilesetDue.push({ at: now + 6000, label: 'map' + mid + '+6s' });
                   }
+                }
+              } catch (e) {}
+              // Build 130 fix 2: tilemap repair window — on a
+              // new map entry, re-check the live tilemap every
+              // poll (500 ms) for 3 s and replace any
+              // ready-but-empty tileset bitmap (see
+              // repairTilemapBitmaps). The tilemap never
+              // re-requests its own bitmaps, so exemption
+              // alone cannot heal one that was already emptied.
+              try {
+                if (n === 'Scene_Map') {
+                  var rk = n + ':' + mid;
+                  if (rk !== tilemapRepairKey) { tilemapRepairKey = rk; tilemapRepairUntil = now + 3000; }
+                  if (now <= tilemapRepairUntil) repairTilemapBitmaps();
                 }
               } catch (e) {}
               for (var i = sceneDumpDue.length - 1; i >= 0; i--) {
@@ -2480,6 +2525,148 @@ enum GameImageCache {
         } catch (e) { return null; }
       }
 
+      // Build 130 fix 1 — exempt by identity: the bitmaps
+      // reachable from the live Tilemap(s). The tilemap keeps
+      // its bitmap objects and never re-requests them, so
+      // clearing one poisons the map until something repairs
+      // it (build-129: six tilesets). The 1 s-cached live set
+      // already walks node.bitmaps, but it is a scene walk
+      // that can be stale across a map transfer; this reads
+      // SceneManager._scene/_nextScene/_stack -> _spriteset
+      // -> _tilemap.bitmaps directly, so it is exact at the
+      // moment of the check. Cached 1 s like the live set
+      // (tilemapSetFresh) because destroyBitmap runs in hot
+      // loops; the tilemap exists for the whole map session,
+      // so a 1 s-old set is still the live one.
+      // repairTilemapBitmaps (fix 2) heals bitmaps that were
+      // already emptied: in Scene_Map.start and each +0.5 s
+      // until +3 s, for each tilemap.bitmaps[i] that isReady()
+      // but empty (no width, or no _image/_canvas), delete
+      // its key from the REAL store (verified against the
+      // game's rpg_managers.js: ImageManager._imageCache.
+      // _items, key = path + ':' + hue) via
+      // deleteCacheKeyForBitmap, replace it with a fresh
+      // ImageManager.loadTileset(name) — index i maps to
+      // tilesetNames[i] (A1..A5,B,C,D,E) — then refresh() +
+      // _needsRepaint so the tiles repaint on the next
+      // frame. Counts into tilemapRepairTotal (heap
+      // tilemapRepairs) and imageReloadTotal (guardReloaded).
+      // A bitmap still loading is not ready and is skipped;
+      // a load-error bitmap is not ready either. Never
+      // throws; a missing tilemap/ImageManager is a no-op.
+      var tilemapSetCache = null;
+      var tilemapSetCacheAt = 0;
+      var TILEMAP_SET_CACHE_MS = 1000;
+      var tilemapRepairTotal = 0;
+      var tilemapRepairLogCount = 0;
+      var tilemapRepairKey = '';
+      var tilemapRepairUntil = 0;
+      function liveTilemapBitmaps() {
+        try {
+          var sm = (typeof SceneManager !== 'undefined') ? SceneManager : null;
+          if (!sm) return null;
+          var scenes = [];
+          try { if (sm._scene) scenes.push(sm._scene); } catch (e) {}
+          try { if (sm._nextScene) scenes.push(sm._nextScene); } catch (e) {}
+          try {
+            if (sm._stack && typeof sm._stack.length === 'number') {
+              for (var si = 0; si < sm._stack.length && si < 4; si++) {
+                try { if (sm._stack[si]) scenes.push(sm._stack[si]); } catch (e) {}
+              }
+            }
+          } catch (e) {}
+          var out = new Set();
+          for (var s = 0; s < scenes.length; s++) {
+            try {
+              var tm = null;
+              try { var ss = scenes[s]._spriteset || null; if (ss) tm = ss._tilemap || null; } catch (e) {}
+              if (!tm) { try { tm = scenes[s]._tilemap || null; } catch (e) {} }
+              if (tm && tm.bitmaps && typeof tm.bitmaps.length === 'number') {
+                for (var j = 0; j < tm.bitmaps.length; j++) {
+                  try { var b = tm.bitmaps[j]; if (b && typeof b === 'object') out.add(b); } catch (e) {}
+                }
+              }
+            } catch (e) {}
+          }
+          return out;
+        } catch (e) { return null; }
+      }
+      function tilemapSetFresh() {
+        try {
+          var now = Date.now();
+          if (tilemapSetCacheAt && (now - tilemapSetCacheAt) < TILEMAP_SET_CACHE_MS) return tilemapSetCache;
+          var s = null;
+          try { s = liveTilemapBitmaps(); } catch (e) { s = null; }
+          tilemapSetCache = s;
+          tilemapSetCacheAt = now;
+          return s;
+        } catch (e) { return null; }
+      }
+      function currentTilemap() {
+        try {
+          var sm = (typeof SceneManager !== 'undefined') ? SceneManager : null;
+          if (!sm) return null;
+          var sc = null;
+          try { sc = sm._scene || sm._nextScene || null; } catch (e) {}
+          if (!sc) return null;
+          var tm = null;
+          try { var ss = sc._spriteset || null; if (ss) tm = ss._tilemap || null; } catch (e) {}
+          if (!tm) { try { tm = sc._tilemap || null; } catch (e) {} }
+          return tm;
+        } catch (e) { return null; }
+      }
+      function repairTilemapBitmaps() {
+        try {
+          var tm = currentTilemap();
+          if (!tm || !tm.bitmaps || typeof tm.bitmaps.length !== 'number') return 0;
+          var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          if (!im || typeof im.loadTileset !== 'function') return 0;
+          var t = currentTilesets();
+          var names = t.names || [];
+          var repaired = 0;
+          var n = Math.min(tm.bitmaps.length, names.length);
+          for (var i = 0; i < n; i++) {
+            var nm = names[i];
+            if (!nm) continue;
+            var bm = null;
+            try { bm = tm.bitmaps[i]; } catch (e) {}
+            if (!bm) continue;
+            var ready = false;
+            try { ready = (typeof bm.isReady === 'function') ? bm.isReady() : false; } catch (e) {}
+            if (!ready) continue;
+            var empty = false;
+            try { var w = (typeof bm.width === 'number') ? bm.width : -1; if (w >= 0 && w <= 1) empty = true; } catch (e) {}
+            if (!empty) {
+              try {
+                var hi = !!bm._image;
+                var cv = null;
+                try { cv = bm.__canvas || null; } catch (e) {}
+                if (!hi && !(cv && cv.width > 1)) empty = true;
+              } catch (e) {}
+            }
+            if (!empty) continue;
+            try { deleteCacheKeyForBitmap(bm); } catch (e) {}
+            var fresh = null;
+            try { fresh = im.loadTileset(nm); } catch (e) { fresh = null; }
+            if (!fresh) continue;
+            try { tm.bitmaps[i] = fresh; } catch (e) { continue; }
+            try { tilemapRepairTotal++; imageReloadTotal++; } catch (e) {}
+            repaired++;
+            try {
+              if (tilemapRepairLogCount < 20) {
+                tilemapRepairLogCount++;
+                send('tileset', 'tilemap repair: ' + nm + ' idx=' + i);
+              }
+            } catch (e) {}
+          }
+          if (repaired > 0) {
+            try { tm.refresh(); } catch (e) {}
+            try { tm._needsRepaint = true; } catch (e) {}
+          }
+          return repaired;
+        } catch (e) { return 0; }
+      }
+
       // Build 96 — cache-entry helpers shared by the
       // registry eviction and the _truncateCache hook. The
       // engine cache has three shapes: MV _items (a plain
@@ -2568,6 +2755,25 @@ enum GameImageCache {
       // is engine-consistent: _truncateCache does exactly
       // `delete items[item.key]`. Returns true when an
       // entry was deleted. Never throws.
+      // Build 130 fix 3: the engine cache key for a bitmap
+      // (path + ':' + hue, rpg_managers.js), for logging and
+      // for deleteCacheKeyForBitmap below. bm._url is the
+      // DECODED path; the filename segment is re-encoded.
+      // Returns '' when the bitmap has no URL. Never throws.
+      function cacheKeyForBitmap(bm) {
+        try {
+          var url = null;
+          try { url = bm._url || null; } catch (e) { url = null; }
+          if (typeof url !== 'string' || !url) return '';
+          var encPath = null;
+          try {
+            var slash = url.lastIndexOf('/');
+            if (slash >= 0) encPath = url.slice(0, slash + 1) + encodeURIComponent(url.slice(slash + 1));
+            else encPath = encodeURIComponent(url);
+          } catch (e) { encPath = url; }
+          return encPath + ':0';
+        } catch (e) { return ''; }
+      }
       function deleteCacheKeyForBitmap(bm) {
         try {
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
@@ -2575,6 +2781,10 @@ enum GameImageCache {
           var cache = im._imageCache || im._cache || null;
           if (!cache || !cache._items) return false;
           var items = cache._items;
+          // Build 130: key computation is inline here (not via
+          // cacheKeyForBitmap) so this function stays
+          // self-contained for harness extraction — same
+          // encoding as cacheKeyForBitmap above.
           var url = null;
           try { url = bm._url || null; } catch (e) { url = null; }
           if (typeof url !== 'string' || !url) return false;
@@ -2812,7 +3022,27 @@ enum GameImageCache {
         try {
           if (freed && path !== 'ring') {
             evictLogTotal++;
-            send('evictlog', 'clear: ' + (bm._url || '(no url)') + ' path=' + path + ' scene=' + currentSceneName() + ' started=' + sceneStartedNow());
+            // Build 130 fix 3: name the unnamed clears — for
+            // a (no url) clear or a truncate clear, log the
+            // engine cache key, the image src, and whether
+            // the bitmap is in the live tilemap, so the
+            // emptier of a poisoned bitmap is identifiable
+            // even when bm._url is gone (build-129: no
+            // per-URL clear line existed for the six).
+            var __extra130 = '';
+            try {
+              if (!bm._url || path === 'truncate') {
+                var __ck130 = '';
+                try { __ck130 = cacheKeyForBitmap(bm) || ''; } catch (e) {}
+                var __src130 = '';
+                try { __src130 = (bm._image && typeof bm._image.src === 'string') ? bm._image.src : ''; } catch (e) {}
+                if (__src130) { try { __src130 = __src130.slice(-160); } catch (e) {} }
+                var __inTm130 = false;
+                try { var __tm130b = tilemapSetFresh(); __inTm130 = !!(__tm130b && __tm130b.has(bm)); } catch (e) {}
+                __extra130 = ' key=' + (__ck130 || '-') + ' src=' + (__src130 || '-') + ' inTilemap=' + __inTm130;
+              }
+            } catch (e) {}
+            send('evictlog', 'clear: ' + (bm._url || '(no url)') + ' path=' + path + ' scene=' + currentSceneName() + ' started=' + sceneStartedNow() + __extra130);
             if (path === 'registry' && !bm._url) {
               try {
                 var __stk = [];
@@ -2851,6 +3081,16 @@ enum GameImageCache {
       function destroyBitmap(bm, liveSet, canvasMode, path) {
         try {
           if (!bm) return false;
+          // Build 130 fix 1: never clear a bitmap the live
+          // tilemap holds, by identity — the tilemap keeps
+          // its bitmap objects and never re-requests them, so
+          // clearing one poisons the map until the repair
+          // heals it (build-129: six tilesets). Checked here,
+          // in destroyBitmap itself, so it covers every path
+          // (registry, cache, truncate) even when a caller's
+          // live set is a stale 1 s cache. The tilemap set is
+          // cached 1 s like the live set (tilemapSetFresh).
+          try { var __tm130 = tilemapSetFresh(); if (__tm130 && __tm130.has(bm)) return false; } catch (e) {}
           // Build 103 B — pin: a bitmap drawn within the last
           // 300 ms (or with a live PinUntil) is never cleared,
           // on any path (registry eviction, _truncateCache
@@ -3231,6 +3471,9 @@ enum GameImageCache {
           // 'none'; the counter is kept so the heap line proves
           // it.)
           try { out.menuExempt = menuExemptTotal; } catch (e) {}
+          // Build 130 fix 2: tilemap repairs (ready-but-empty
+          // tileset bitmaps replaced with fresh loadTileset).
+          try { out.tilemapRepairs = tilemapRepairTotal; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
           // heap line never mixes sampling instants (Claude
@@ -3846,6 +4089,10 @@ enum GameImageCache {
             try { liveSet = window.__iosrpgmLiveBitmaps(); } catch (e) { liveSet = null; }
             if (liveSet) { try { sweepLiveCount = liveSet.size; } catch (e) { sweepLiveCount = 0; } }
           }
+          // Build 130 fix 1: live tilemap set, read once per
+          // eviction (see liveTilemapBitmaps).
+          var tilemapSet = null;
+          try { tilemapSet = tilemapSetFresh(); } catch (e) { tilemapSet = null; }
           // Build 129: menu-scene recency, read once per eviction.
           var menuRecent = false;
           try { menuRecent = menuSceneRecent(); } catch (e) { menuRecent = false; }
@@ -3868,6 +4115,9 @@ enum GameImageCache {
               // eviction victims (entry kept, image kept).
               if ((bisectSeqEvictOff || ringActive) && isSeqUrl(k)) continue; // Build 113 ring exempt.
               var bm = it.bitmap || null;
+              // Build 130 fix 1: a bitmap in the live tilemap
+              // is never an eviction victim, by identity.
+              if (tilemapSet && bm && tilemapSet.has(bm)) continue;
               var ready = true;
               try { ready = bm && typeof bm.isReady === 'function' ? bm.isReady() : true; } catch (e) { ready = false; }
               if (!ready) continue;
@@ -3921,6 +4171,9 @@ enum GameImageCache {
               if (menuRecent && isMenuProtectedUrl(kk)) { try { menuExemptTotal++; } catch (e) {} return; }
               if ((bisectSeqEvictOff || ringActive) && isSeqUrl(kk)) return; // Build 109 D / 113 ring.
               var bm2 = (v && v.bitmap) ? v.bitmap : v;
+              // Build 130 fix 1: a bitmap in the live tilemap
+              // is never an eviction victim, by identity.
+              if (tilemapSet && bm2 && tilemapSet.has(bm2)) return;
               var rdy2 = true;
               try { rdy2 = bm2 && typeof bm2.isReady === 'function' ? bm2.isReady() : true; } catch (e) { rdy2 = false; }
               if (!rdy2) return;
@@ -4007,6 +4260,10 @@ enum GameImageCache {
             try { liveSet = liveSetFresh(); } catch (e) { liveSet = null; }
             if (liveSet) { try { sweepLiveCount = liveSet.size; } catch (e) { sweepLiveCount = 0; } }
           }
+          // Build 130 fix 1: live tilemap set, read once per
+          // eviction (see liveTilemapBitmaps).
+          var tilemapSet = null;
+          try { tilemapSet = tilemapSetFresh(); } catch (e) { tilemapSet = null; }
           // Bitmap -> cache keys, for the hot check and for
           // deleting the entry (or entries) on free. Built
           // once per eviction from a snapshot (the cache is
@@ -4053,14 +4310,21 @@ enum GameImageCache {
             var b = null;
             try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
             if (!b) continue;
-            var holding = false;
-            try { if (b._image && b._image.src) holding = true; } catch (e) {}
-            try { if (b.__canvas && typeof b.__canvas.width === 'number' && b.__canvas.width > 1) holding = true; } catch (e) {}
-            if (!holding) continue;
+            // Build 130: count tilesets BEFORE the holding
+            // skip below — a poisoned tileset has no image or
+            // canvas, so it fails `holding` and was never
+            // counted (build-129 verify seen=3 while six were
+            // poisoned; the 3 seen were exactly the 3 healthy
+            // ones). A poisoned tileset in the registry is
+            // the bug signal, not a non-entry.
             var __isTs = false;
             try { __isTs = isTilesetUrl(b._url); } catch (e) {}
             if (__isTs) tsSeen++;
             if (__isTs && canvasMode && liveSet && liveSet.has(b)) tsLive++;
+            var holding = false;
+            try { if (b._image && b._image.src) holding = true; } catch (e) {}
+            try { if (b.__canvas && typeof b.__canvas.width === 'number' && b.__canvas.width > 1) holding = true; } catch (e) {}
+            if (!holding) continue;
             // Live bitmaps are exempt (Canvas only — on
             // WebGL the touched guard in destroyBitmap is
             // the protection, and liveSet stays null there).
@@ -4070,6 +4334,11 @@ enum GameImageCache {
             // clear the image, and a later eviction with a
             // valid live set clears it.
             if (canvasMode && liveSet && liveSet.has(b)) continue;
+            // Build 130 fix 1: a bitmap in the live tilemap
+            // is never a victim, by identity (the registry
+            // scan's live-set check uses a 1 s-cached walk
+            // that can be stale across a map transfer).
+            if (tilemapSet && tilemapSet.has(b)) continue;
             var keys = null;
             if (bitmapToKeys) { try { keys = bitmapToKeys.get(b) || null; } catch (e) { keys = null; } }
             var hot = false;
@@ -4440,6 +4709,32 @@ enum GameImageCache {
                     }
                   }
                 } catch (e) {}
+                // Build 130 fix 4: the tilemap draws through
+                // blt/bltImage, which the drawImage guard never
+                // sees — a poisoned (ready, empty) tileset
+                // source silently draws nothing, because the
+                // engine's own bounds check (sx+sw <=
+                // source.width) fails at width 0. Queue a
+                // re-request of the source into itself
+                // (cooldown-gated inside reRequestBitmap, so
+                // this costs one cheap width read per blt once
+                // the cooldown is set), then fall through to
+                // the original, which no-ops on the empty
+                // source. Healthy sources (width > 1) take the
+                // fast path with no extra work.
+                try {
+                  if (source && typeof source === 'object') {
+                    var __sw = -1;
+                    try { __sw = (typeof source.width === 'number') ? source.width : -1; } catch (e) {}
+                    if (__sw >= 0 && __sw <= 1) {
+                      var __sst = null;
+                      try { __sst = source._loadingState; } catch (e) {}
+                      if (__sst === 'loaded' && typeof source._url === 'string' && source._url) {
+                        try { reRequestBitmap(source, 'blt'); } catch (e) {}
+                      }
+                    }
+                  }
+                } catch (e) {}
                 if (!bisectPass) {
                   try { touchRegistryBitmap(this); } catch (e) {}
                   try { if (source) touchRegistryBitmap(source); } catch (e) {}
@@ -4522,6 +4817,10 @@ enum GameImageCache {
               var canvasMode = !isTextureGCReadable();
               var liveSet = null;
               if (canvasMode) { try { liveSet = liveSetFresh(); } catch (e) { liveSet = null; } }
+              // Build 130 fix 1: live tilemap set, read once
+              // per truncation (see liveTilemapBitmaps).
+              var tilemapSetT = null;
+              try { tilemapSetT = tilemapSetFresh(); } catch (e) { tilemapSetT = null; }
               // Build 129: menu-scene recency, read once per truncation.
               var menuRecent = false;
               try { menuRecent = menuSceneRecent(); } catch (e) { menuRecent = false; }
@@ -4540,6 +4839,9 @@ enum GameImageCache {
                   if (menuRecent && isMenuProtectedUrl(key)) { try { menuExemptTotal++; } catch (e) {} continue; }
                   var bm = before[key];
                   if (!bm) continue;
+                  // Build 130 fix 1: a bitmap in the live
+                  // tilemap is never freed here, by identity.
+                  if (tilemapSetT && tilemapSetT.has(bm)) continue;
                   if (canvasMode) {
                     if (!liveSet) continue;
                     if (liveSet.has(bm)) continue;
