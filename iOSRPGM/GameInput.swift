@@ -93,6 +93,15 @@ enum GameConsole {
       }
       function __iosrpgmErrContext(tag, ev) {
         try {
+          // Build 126: one context line per second at most —
+          // five posting paths (window error, window.onerror,
+          // catchException, onError, printError) fire for the
+          // SAME error, and the 40-line quota must survive the
+          // session. The first path wins; the rest are the
+          // same error's context.
+          var __lastCtx = window.__iosrpgmLastErrCtxAt || 0;
+          if (Date.now() - __lastCtx < 1000) return;
+          window.__iosrpgmLastErrCtxAt = Date.now();
           var scene = '(none)';
           try {
             var sc = (typeof SceneManager !== 'undefined' && SceneManager) ? SceneManager._scene : null;
@@ -125,6 +134,57 @@ enum GameConsole {
           send('errprobe', msg, '', 0);
         } catch (e) {}
       }
+      // Build 126: expose the reporter so the crash script's
+      // catchException / onError / printError wraps (which run
+      // in a different injected script) can post the same
+      // context for errors routed through MV instead of the
+      // window 'error' event — the build-125 session proved a
+      // masked Script error can occur with zero errprobe lines.
+      try { window.__iosrpgmErrContext = __iosrpgmErrContext; } catch (e) {}
+      // Build 126: one-shot 'errprobe armed' line at install
+      // (reserved quota) so a later absence of errprobe lines
+      // is interpretable — installed-but-silent vs never
+      // installed. Plus a 2 s delayed script/crossorigin
+      // count: at document-start the page's own scripts may
+      // not be parsed yet, so the count is taken once the
+      // page has loaded.
+      try { send('errprobe', 'errprobe armed t=' + Math.round(performance.now()) + 'ms url=' + (location.href || '')); } catch (e) {}
+      try {
+        setTimeout(function () {
+          try {
+            var n = 0, cross = 0;
+            try {
+              var scs = document.scripts;
+              if (scs) {
+                n = scs.length;
+                for (var si = 0; si < scs.length; si++) {
+                  try { if (scs[si].getAttribute('crossorigin')) cross++; } catch (e) {}
+                }
+              }
+            } catch (e) {}
+            send('errprobe', 'errprobe scripts=' + n + ' crossorigin=' + cross);
+          } catch (e) {}
+        }, 2000);
+      } catch (e) {}
+      // Build 126: direct window.onerror handler, chained to
+      // any previous one. addEventListener survives a game
+      // script assigning window.onerror, but MV routes some
+      // errors through the onerror property itself — the
+      // build-125 masked error reached the log only via
+      // Graphics.printError, never via the listener. The
+      // crash watchdog re-asserts this handler if a plugin
+      // later replaces it (see GameCrashDiagnostics).
+      try {
+        var __prevOnError = window.onerror;
+        var __iosrpgmOnError = function (msg, src, line, col, err) {
+          try { __iosrpgmErrContext('window-onerror', { message: msg, filename: src, lineno: line, colno: col, error: err }); } catch (e) {}
+          try { if (typeof __prevOnError === 'function') return __prevOnError.apply(window, arguments); } catch (e) {}
+          return false;
+        };
+        __iosrpgmOnError.__iosrpgmErrOnError = true;
+        window.onerror = __iosrpgmOnError;
+        window.__iosrpgmErrOnError = __iosrpgmOnError;
+      } catch (e) {}
       window.addEventListener('error', function (ev) {
         var msg = ev.message || 'unknown error';
         if (ev.error && ev.error.stack) {
@@ -377,6 +437,13 @@ enum GameConsole {
     /// lines would never reach the log. Same floor-not-second-cap
     /// semantics as the scenedump/ttgprobe quotas.
     static let errProbeMessageQuota = 40
+    /// Build 126: reserved quota for kind "evictlog" (every
+    /// evict/clear URL + path + scene, and the eviction
+    /// context line). The build-125 tilesets were emptied by a
+    /// path the 15-cap non-seq log never named, so every clear
+    /// now logs — a bulk eviction is ~100 lines, hence the
+    /// larger quota. Same floor-not-second-cap semantics.
+    static let evictMessageQuota = 120
     /// Build 122: total budget for kind "crashdiag" source-code
     /// dumps in the MAIN log. The build 121 log proved ~130 of
     /// the 150-message session cap was spent by crashdiag file
@@ -403,6 +470,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     private var sceneDumpForwarded = 0
     private var ttgProbeForwarded = 0
     private var errProbeForwarded = 0
+    private var evictForwarded = 0
     private var crashdiagForwarded = 0
     /// Called for every JS error whose source is a plugin file
     /// (js/plugins/<Name>.js), with the plugin file name and the
@@ -633,6 +701,11 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
                 DebugLog.log(logLine)
                 return
             }
+            if kind == "evictlog" && evictForwarded < GameConsole.evictMessageQuota {
+                evictForwarded += 1
+                DebugLog.log(logLine)
+                return
+            }
             if kind == "choice" && choiceForwarded < GameConsole.choiceMessageQuota {
                 choiceForwarded += 1
                 DebugLog.log(logLine)
@@ -648,6 +721,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         if kind == "choice" { choiceForwarded += 1 }
         if kind == "ttgprobe" { ttgProbeForwarded += 1 }
         if kind == "errprobe" { errProbeForwarded += 1 }
+        if kind == "evictlog" { evictForwarded += 1 }
         DebugLog.log(logLine)
     }
 }

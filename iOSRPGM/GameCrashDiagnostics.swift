@@ -876,7 +876,7 @@ enum GameCrashDiagnostics {
         } catch (e) {}
         return false;
       }
-      var rewrapCounts = { catchException: 0, onError: 0, printError: 0, isReady: 0 };
+      var rewrapCounts = { catchException: 0, onError: 0, printError: 0, isReady: 0, windowOnError: 0 };
       function logRewrap(fnName, slot) {
         try {
           rewrapCounts[slot] = (rewrapCounts[slot] || 0) + 1;
@@ -897,6 +897,14 @@ enum GameCrashDiagnostics {
               var msg = (e && e.message) ? String(e.message) : String(e);
               var stack = (e && e.stack) ? String(e.stack) : '';
               postErrorMessage(name, msg, stack);
+              // Build 126: masked errors carry no stack, so
+              // post the errprobe context (scene, recent URLs,
+              // input state) for the catchException path too —
+              // the build-125 masked error reached the log
+              // only via printError, never via the window
+              // 'error' listener, so the listener alone cannot
+              // be trusted to capture it.
+              try { if (typeof window.__iosrpgmErrContext === 'function') window.__iosrpgmErrContext('catchException', (e && typeof e === 'object') ? e : null); } catch (e2) {}
               try { fetchCrashLinesForStack(stack); } catch (e2) {}
               try { logDrillState('crashdiag'); } catch (e2) {}
             } catch (e2) {}
@@ -938,6 +946,9 @@ enum GameCrashDiagnostics {
                 }
               }
               if (msg) postErrorMessage(name, msg, stack);
+              // Build 126: errprobe context for the onError
+              // path (same reason as catchException above).
+              try { if (typeof window.__iosrpgmErrContext === 'function') window.__iosrpgmErrContext('onError', (a0 && typeof a0 === 'object') ? a0 : null); } catch (e2) {}
               if (stack) { try { fetchCrashLinesForStack(stack); } catch (e2) {} }
               try { logDrillState('crashdiag'); } catch (e2) {}
             } catch (e2) {}
@@ -960,6 +971,12 @@ enum GameCrashDiagnostics {
               var m = (message != null) ? String(message) : '';
               if (m) {
                 postErrorMessage(n, m, '');
+                // Build 126: errprobe context for the
+                // printError path — this is the path the
+                // build-125 masked "Script error." actually
+                // took (red error screen), and it carries no
+                // stack, so context is the only evidence.
+                try { if (typeof window.__iosrpgmErrContext === 'function') window.__iosrpgmErrContext('printError', null); } catch (e2) {}
                 try { logDrillState('crashdiag'); } catch (e2) {}
               }
             } catch (e2) {}
@@ -970,8 +987,41 @@ enum GameCrashDiagnostics {
           return true;
         } catch (e) { return false; }
       }
+      // Build 126: re-assert the direct window.onerror
+      // handler (installed by GameConsole at document start)
+      // if a plugin later replaced it. The handler is
+      // identified by its __iosrpgmErrOnError marker, so a
+      // re-assert never double-wraps; a foreign handler is
+      // chained, never dropped. Returns true when it
+      // installed (or re-installed) the handler.
+      var onErrorAssertLogged = false;
+      function ensureWindowOnError() {
+        try {
+          var cur = null;
+          try { cur = window.onerror; } catch (e) { cur = null; }
+          if (cur && cur.__iosrpgmErrOnError) return false;
+          var prev = (typeof cur === 'function') ? cur : null;
+          var wrapped = function (msg, src, line, col, err) {
+            try { if (typeof window.__iosrpgmErrContext === 'function') window.__iosrpgmErrContext('window-onerror', { message: msg, filename: src, lineno: line, colno: col, error: err }); } catch (e) {}
+            try { if (prev) return prev.apply(window, arguments); } catch (e) {}
+            return false;
+          };
+          wrapped.__iosrpgmErrOnError = true;
+          window.onerror = wrapped;
+          try { window.__iosrpgmErrOnError = wrapped; } catch (e) {}
+          return true;
+        } catch (e) { return false; }
+      }
       setInterval(function () {
         try {
+          if (ensureWindowOnError()) {
+            if (!onErrorAssertLogged) {
+              onErrorAssertLogged = true;
+              send('crash wrap installed: window.onerror (direct handler, chained — errprobe context for errors routed through the onerror property)');
+            } else {
+              logRewrap('window.onerror', 'windowOnError');
+            }
+          }
           if (wrapCatchException()) {
             if (!wrapState.catchException) {
               wrapState.catchException = true;

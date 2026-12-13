@@ -335,6 +335,11 @@ enum GameMemoryDiagnostics {
               if (typeof ps.purgeReadyOverrides === 'number') out.purgeReadyOverrides = ps.purgeReadyOverrides;
               if (typeof ps.ringSize === 'number') out.ringSize = ps.ringSize;
               if (typeof ps.ringClears === 'number') out.ringClears = ps.ringClears;
+              // Build 126: tileset exemption / 'none' reload-
+              // marker / evict-log counts.
+              if (typeof ps.tilesetExempt === 'number') out.tilesetExempt = ps.tilesetExempt;
+              if (typeof ps.noneMarked === 'number') out.noneMarked = ps.noneMarked;
+              if (typeof ps.evictLogged === 'number') out.evictLogged = ps.evictLogged;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -471,6 +476,11 @@ enum GameMemoryDiagnostics {
         let purgeReadyOverrides: Int?
         let ringSize: Int?
         let ringClears: Int?
+        // Build 126: tileset exemption / 'none' reload-marker /
+        // evict-log counts.
+        let tilesetExempt: Int?
+        let noneMarked: Int?
+        let evictLogged: Int?
         // Build 109: bisect state + instrumentation (nil when
         // the sweeper is not installed yet, or the page predates
         // build 109). snapAt is the JS snapshot timestamp (ms),
@@ -564,6 +574,9 @@ enum GameMemoryDiagnostics {
             purgeReadyOverrides: count("purgeReadyOverrides"),
             ringSize: count("ringSize"),
             ringClears: count("ringClears"),
+            tilesetExempt: count("tilesetExempt"),
+            noneMarked: count("noneMarked"),
+            evictLogged: count("evictLogged"),
             snapAt: count("snapAt"),
             bisectState: str("bisect"),
             clearRegistry: count("clearRegistry"),
@@ -744,6 +757,11 @@ enum GameMemoryDiagnostics {
         if let v = reading.purgeReadyOverrides { parts.append("purgeReadyOverrides=\(v)") }
         if let v = reading.ringSize { parts.append("ringSize=\(v)") }
         if let v = reading.ringClears { parts.append("ringClears=\(v)") }
+        // Build 126: tileset exemption / 'none' reload-marker /
+        // evict-log counts.
+        if let v = reading.tilesetExempt { parts.append("tilesetExempt=\(v)") }
+        if let v = reading.noneMarked { parts.append("noneMarked=\(v)") }
+        if let v = reading.evictLogged { parts.append("evictLogged=\(v)") }
         // Build 109: bisect + instrumentation, appended after
         // the build-107 group. bisect is the switch state
         // (feature on/OFF), snapAt the atomic snapshot time.

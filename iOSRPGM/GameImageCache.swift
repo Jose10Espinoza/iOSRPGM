@@ -540,6 +540,81 @@ enum GameImageCache {
       function isSeqUrl(url) {
         try { return typeof url === 'string' && url.indexOf('Special__actionSeq') !== -1; } catch (e) { return false; }
       }
+      // Build 126 — current map's tilesets. The build-125 log
+      // proved 6 tilesets poisoned (loaded, ready, no image,
+      // 1x1) after a bulk eviction while Scene_Map was current:
+      // the live walk / scene-enter exemption did not cover
+      // them (loaded before the map's scene-enter mark, or
+      // evicted while a menu buried the map scene). Tilesets
+      // are named by $dataTilesets[$gameMap.tilesetId()].
+      // tilesetNames — generic, no folder/game names. Cached
+      // per tileset id; recomputed when the map changes.
+      var tilesetCacheId = -2;
+      var tilesetUrlSet = null;
+      var tilesetNamesList = [];
+      var tilesetExemptTotal = 0;
+      var noneMarkedTotal = 0;
+      var evictLogTotal = 0;
+      var lastEvictContextAt = 0;
+      function currentTilesets() {
+        try {
+          var mid = -1, tid = -1;
+          try {
+            if (typeof $gameMap !== 'undefined' && $gameMap) {
+              mid = $gameMap._mapId;
+              if (typeof $gameMap.tilesetId === 'function') tid = $gameMap.tilesetId();
+            }
+          } catch (e) {}
+          if (tid !== tilesetCacheId) {
+            tilesetCacheId = tid;
+            tilesetUrlSet = null;
+            tilesetNamesList = [];
+            try {
+              var ts = (typeof $dataTilesets !== 'undefined' && $dataTilesets) ? $dataTilesets[tid] : null;
+              var names = ts ? ts.tilesetNames : null;
+              if (names && typeof names.length === 'number') {
+                var s = (typeof Set !== 'undefined') ? new Set() : null;
+                for (var i = 0; i < names.length; i++) {
+                  var nm = names[i];
+                  if (typeof nm === 'string' && nm) {
+                    tilesetNamesList.push(nm);
+                    if (s) s.add('img/tilesets/' + nm + '.png');
+                  }
+                }
+                tilesetUrlSet = s;
+              }
+            } catch (e) {}
+          }
+          return { mapId: mid, tilesetId: tid, names: tilesetNamesList, urls: tilesetUrlSet };
+        } catch (e) { return { mapId: -1, tilesetId: -1, names: [], urls: null }; }
+      }
+      function isTilesetUrl(url) {
+        try {
+          if (typeof url !== 'string' || !url) return false;
+          var t = currentTilesets();
+          if (!t.urls) return false;
+          var u = url;
+          try { u = decodeURIComponent(u); } catch (e) {}
+          var at = u.indexOf('img/tilesets/');
+          if (at >= 0) u = u.slice(at);
+          return t.urls.has(u);
+        } catch (e) { return false; }
+      }
+      // Build 126 — one eviction-context line: scene, map id,
+      // tileset id + names. Throttled to 1 per 5 s (the
+      // truncate hook runs per cache add); returns '' when
+      // throttled so callers can skip the send.
+      function evictContextLine() {
+        try {
+          var now = Date.now();
+          if (lastEvictContextAt && (now - lastEvictContextAt) < 5000) return '';
+          lastEvictContextAt = now;
+          var t = currentTilesets();
+          return 'scene=' + currentSceneName() + ' started=' + sceneStartedNow() +
+            ' mapId=' + t.mapId + ' tilesetId=' + t.tilesetId +
+            ' tilesets=[' + t.names.join(',') + ']';
+        } catch (e) { return ''; }
+      }
       // Build 113: current scene name for purge gating.
       function currentSceneName() {
         try {
@@ -1088,7 +1163,16 @@ enum GameImageCache {
       function maybeReloadClearedImage(image) {
         // Build 111 F: tag recovery inert — the engine
         // re-requests purged bitmaps itself.
-        if (bisectPurgeFix) return;
+        // Build 126: EXCEPT bitmaps evicted while in use and
+        // marked 'none' (see clearImageAndCanvas): those were
+        // cleared by OUR eviction, not the engine, and the
+        // guard re-fetch is the only path that restores their
+        // pixels mid-scene — the engine never re-requests a
+        // 'none' bitmap (loadBitmap only decode()s when
+        // !isReady(), and isReady() is true for 'none').
+        var reloadNone = false;
+        try { reloadNone = !!image.__iosrpgmReloadNone; } catch (e) {}
+        if (bisectPurgeFix && !reloadNone) return;
         try {
           var url = null;
           try { url = image.__iosrpgmReloadUrl || null; } catch (e) { url = null; }
@@ -1981,6 +2065,19 @@ enum GameImageCache {
           var roots = [];
           try { if (sm._scene) roots.push(sm._scene); } catch (e) {}
           try { if (sm._nextScene) roots.push(sm._nextScene); } catch (e) {}
+          // Build 126: scenes buried in the stack are still
+          // the working set — when Scene_Menu opens over
+          // Scene_Map, the map (and its Tilemap/tilesets) sits
+          // in _stack, not _scene/_nextScene, so the walk
+          // missed it and eviction cleared live tilesets
+          // (build-125 log). Cap at 4 entries to bound cost.
+          try {
+            if (sm._stack && typeof sm._stack.length === 'number') {
+              for (var si = 0; si < sm._stack.length && si < 4; si++) {
+                try { if (sm._stack[si]) roots.push(sm._stack[si]); } catch (e) {}
+              }
+            }
+          } catch (e) {}
           if (!roots.length) { walkNullTotal++; walkLastFail = 'no-scene'; return null; }
           var live = new Set();
           var seen = new Set();
@@ -2257,6 +2354,39 @@ enum GameImageCache {
             }
             else { try { bm._image.src = ''; } catch (e2) {} }
             freed = true;
+          }
+        } catch (e) {}
+        // Build 126: an in-use bitmap evicted while 'loaded'
+        // must not stay poisoned (loaded, ready, no pixels,
+        // 1x1 — the build-125 tilesets). Mark it 'none' and
+        // tag its element with the reload URL + owner ref: the
+        // drawImage guard re-fetches 'none'-tagged elements on
+        // next draw even under F (see
+        // maybeReloadClearedImage), so the pixels come back
+        // instead of drawing blank forever. Sequence bitmaps
+        // and ring clears are excluded (F purge owns those);
+        // an already-'purged' bitmap keeps 'purged'. The
+        // condition accepts state 'none' too, so a bitmap
+        // cleared twice keeps its recovery tag.
+        try {
+          if (freed && path !== 'ring' && !isSeqUrl(bm._url) &&
+              (bm._loadingState === 'loaded' || bm._loadingState === 'none') && bm._image) {
+            bm._loadingState = 'none';
+            noneMarkedTotal++;
+            try { bm._image.__iosrpgmReloadUrl = bm._url || ''; } catch (e) {}
+            try { bm._image.__iosrpgmReloadNone = true; } catch (e) {}
+            try { if (typeof WeakRef !== 'undefined') bm._image.__iosrpgmOwnerRef = new WeakRef(bm); } catch (e) {}
+          }
+        } catch (e) {}
+        // Build 126: log EVERY clear (URL, path, scene) on
+        // the reserved 'evictlog' quota — the 125 tilesets
+        // were emptied by a path the 15-cap non-seq log never
+        // named. Ring clears excluded: the ring has its own
+        // counters (ringClears).
+        try {
+          if (freed && path !== 'ring') {
+            evictLogTotal++;
+            send('evictlog', 'clear: ' + (bm._url || '(no url)') + ' path=' + path + ' scene=' + currentSceneName() + ' started=' + sceneStartedNow());
           }
         } catch (e) {}
         // Build 119b: name the first 15 non-sequence clears (url, path, scene).
@@ -2653,6 +2783,11 @@ enum GameImageCache {
           // Build 113 ring counters.
           try { out.ringSize = seqRing.length; } catch (e) {}
           try { out.ringClears = ringClearsTotal; } catch (e) {}
+          // Build 126: tileset exemption / 'none' reload-marker /
+          // evict-log counts (forwarded by GameMemoryDiagnostics).
+          try { out.tilesetExempt = tilesetExemptTotal; } catch (e) {}
+          try { out.noneMarked = noneMarkedTotal; } catch (e) {}
+          try { out.evictLogged = evictLogTotal; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
           // heap line never mixes sampling instants (Claude
@@ -3247,6 +3382,9 @@ enum GameImageCache {
           var nums = cacheNumbers();
           if (!nums) return 0;
           if (nums.items <= MAX_ITEMS && nums.pixels <= MAX_PX) return 0;
+          // Build 126: name the eviction (scene/map/tilesets)
+          // on the reserved quota before any entry is deleted.
+          try { var __ctx = evictContextLine(); if (__ctx) send('evictlog', 'evict-cache ' + __ctx); } catch (e) {}
           // Build 65: branch once per eviction on whether
           // textureGC is readable (WebGL) or not (Canvas).
           // On Canvas the live set is walked ONCE here, not
@@ -3270,6 +3408,9 @@ enum GameImageCache {
               if (!it) continue;
               // Build 66: hot URLs are exempt from eviction.
               if (hotSet[k]) continue;
+              // Build 126: current map's tilesets are never
+              // eviction victims (build-125 poisoned tilesets).
+              if (isTilesetUrl(k)) continue;
               // Build 109 D: sequence entries are never
               // eviction victims (entry kept, image kept).
               if ((bisectSeqEvictOff || ringActive) && isSeqUrl(k)) continue; // Build 113 ring exempt.
@@ -3316,6 +3457,9 @@ enum GameImageCache {
             var mzList = [];
             cache.forEach(function (v, kk) {
               if (hotSet[kk]) return;
+              // Build 126: current map's tilesets are never
+              // eviction victims (build-125 poisoned tilesets).
+              if (isTilesetUrl(kk)) return;
               if ((bisectSeqEvictOff || ringActive) && isSeqUrl(kk)) return; // Build 109 D / 113 ring.
               var bm2 = (v && v.bitmap) ? v.bitmap : v;
               var rdy2 = true;
@@ -3390,6 +3534,9 @@ enum GameImageCache {
         try {
           var rs = registryStats();
           if (!rs || rs.px <= MAX_PX) return 0;
+          // Build 126: name the eviction (scene/map/tilesets)
+          // on the reserved quota before any victim is picked.
+          try { var __rctx = evictContextLine(); if (__rctx) send('evictlog', 'evict-registry ' + __rctx); } catch (e) {}
           // Branch once per eviction (like evictToCap): on
           // Canvas the live set is the only guard, on WebGL
           // the touched guard inside destroyBitmap is.
@@ -3463,6 +3610,13 @@ enum GameImageCache {
             try { px = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) { px = 0; }
             var touch = 0;
             try { touch = registryTouchOf(b); } catch (e) { touch = 0; }
+            // Build 126: current map's tilesets are never
+            // victims (build-125 poisoned tilesets). Their px
+            // is exempt from the cap target like sequence px.
+            if (isTilesetUrl(b._url)) {
+              try { exemptPx += px; tilesetExemptTotal++; } catch (e) {}
+              continue;
+            }
             // Build 120b: scene-owned working set is not a victim.
             if (sceneEnterAt && touch >= sceneEnterAt && (sceneOwnedPx + px) <= SCENE_OWNED_MAX_PX) {
               sceneOwnedPx += px;
@@ -3867,11 +4021,15 @@ enum GameImageCache {
               var canvasMode = !isTextureGCReadable();
               var liveSet = null;
               if (canvasMode) { try { liveSet = liveSetFresh(); } catch (e) { liveSet = null; } }
+              var truncateFreedAny = false;
               for (var key in before) {
                 try {
                   if (cacheHasKey(this, key)) continue;
                   if (hotSet[key]) continue;
                   if ((bisectSeqEvictOff || ringActive) && isSeqUrl(key)) continue; // Build 109 D / 113 ring.
+                  // Build 126: current map's tilesets are never
+                  // freed here (build-125 poisoned tilesets).
+                  if (isTilesetUrl(key)) continue;
                   var bm = before[key];
                   if (!bm) continue;
                   if (canvasMode) {
@@ -3894,9 +4052,18 @@ enum GameImageCache {
                   } catch (e) {}
                   var dr = null;
                   try { dr = destroyBitmap(bm, liveSet, canvasMode, 'truncate'); } catch (e) { dr = null; }
-                  if (dr) { try { truncateFreedTotal++; } catch (e) {} }
+                  if (dr) { try { truncateFreedTotal++; truncateFreedAny = true; } catch (e) {} }
                 } catch (e) { continue; }
               }
+              // Build 126: name the truncation (scene/map/
+              // tilesets) when it freed anything — throttled
+              // inside evictContextLine (1 per 5 s).
+              try {
+                if (truncateFreedAny) {
+                  var __tctx = evictContextLine();
+                  if (__tctx) send('evictlog', 'evict-truncate ' + __tctx);
+                }
+              } catch (e) {}
             } catch (e) { noteEvictCaught('truncateHook', e); }
             return r;
           };
