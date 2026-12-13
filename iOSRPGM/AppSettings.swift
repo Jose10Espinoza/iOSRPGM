@@ -39,6 +39,12 @@ final class AppSettings: ObservableObject {
         static let bisectPassThrough = "settings.bisect.cachePassThrough"
         static let bisectPurgeFix = "settings.bisect.purgeStateFix"
         static let bisectRingOff = "settings.bisect.sequenceRingOff"
+        // Build 133 switches H/I (Claude build-136 handoff,
+        // mitigation experiments): H keeps Menu__* resident
+        // for the whole session; I caps registry sweeps at
+        // 40 clears per sweep. Both default OFF.
+        static let bisectMenuResident = "settings.bisect.menuResident"
+        static let bisectSweepCap = "settings.bisect.sweepCap"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static let favorites = "favorites.folders"
         static let collections = "collections.list"
@@ -211,6 +217,33 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Build 133 switch H (Claude build-136 handoff,
+    /// mitigation experiment): default OFF = current
+    /// behaviour (menu art exempt only while a menu scene
+    /// is current or within 30 s of one). ON keeps
+    /// img/Menu__* and img/system/ resident for the whole
+    /// session once loaded — no re-fetch of ~900 GIF frames
+    /// on every menu open, at the cost of their resident
+    /// decoded memory.
+    @Published var bisectMenuResident: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectMenuResident, forKey: Key.bisectMenuResident)
+            DebugLog.log("bisect switch H menu resident: \(bisectMenuResident ? "ON — menu art exempt from eviction for the whole session" : "off") (applies next game launch)")
+        }
+    }
+
+    /// Build 133 switch I (Claude build-136 handoff,
+    /// mitigation experiment): default OFF = current
+    /// behaviour (a registry sweep clears as many victims
+    /// as the cap needs). ON caps a registry sweep at 40
+    /// clears, spreading a bulk release over several ticks.
+    @Published var bisectSweepCap: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectSweepCap, forKey: Key.bisectSweepCap)
+            DebugLog.log("bisect switch I sweep cap 40: \(bisectSweepCap ? "ON — at most 40 registry clears per sweep" : "off") (applies next game launch)")
+        }
+    }
+
     /// One-line switch state for the launch log: feature state,
     /// so "A:on" means reserve deferral active (107 behaviour).
     var bisectStateText: String {
@@ -221,6 +254,8 @@ final class AppSettings: ObservableObject {
             + " E passThrough=\(bisectCachePassThrough ? "ON" : "off")"
             + " F purgeFix=\(bisectPurgeStateFix ? "ON" : "off")"
             + " G sequenceRing=\(bisectSequenceRingOff ? "OFF" : "on")"
+            + " H menuResident=\(bisectMenuResident ? "ON" : "off")"
+            + " I sweepCap=\(bisectSweepCap ? "ON" : "off")"
     }
 
     init() {
@@ -268,6 +303,8 @@ final class AppSettings: ObservableObject {
         self.bisectCachePassThrough = d.object(forKey: Key.bisectPassThrough) as? Bool ?? false
         self.bisectPurgeStateFix = d.object(forKey: Key.bisectPurgeFix) as? Bool ?? false
         self.bisectSequenceRingOff = d.object(forKey: Key.bisectRingOff) as? Bool ?? false
+        self.bisectMenuResident = d.object(forKey: Key.bisectMenuResident) as? Bool ?? false
+        self.bisectSweepCap = d.object(forKey: Key.bisectSweepCap) as? Bool ?? false
         self.favoriteFolders = Set(d.object(forKey: Key.favorites) as? [String] ?? [])
         // Build 81: collections are JSON in UserDefaults (see
         // GameCollection in CollectionsView.swift). An unreadable
@@ -299,6 +336,8 @@ final class AppSettings: ObservableObject {
         bisectCachePassThrough = false
         bisectPurgeStateFix = false
         bisectSequenceRingOff = false
+        bisectMenuResident = false
+        bisectSweepCap = false
     }
 
     // MARK: - Favorites (build 77)

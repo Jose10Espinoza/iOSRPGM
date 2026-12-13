@@ -555,7 +555,7 @@ final class GamePlayer: ObservableObject {
             DebugLog.log("bisect warning: D/E active — memory unbounded, keep this run short (~60 s) or iOS may kill the game")
         }
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.wrappedScript("bisect-flags", "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough),purgeFix:\(bisect.bisectPurgeStateFix),ringOff:\(bisect.bisectSequenceRingOff)};"),
+            source: Self.wrappedScript("bisect-flags", "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough),purgeFix:\(bisect.bisectPurgeStateFix),ringOff:\(bisect.bisectSequenceRingOff),menuResident:\(bisect.bisectMenuResident),sweepCap:\(bisect.bisectSweepCap)};"),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -1368,7 +1368,10 @@ final class GamePlayer: ObservableObject {
             oversizeCount: server.oversizeImageCount,
             oversizePx: server.oversizeImageTotalPx,
             serverBytes: server.bytesServedTotal,
-            imageBytes: server.imageBytesServedTotal
+            imageBytes: server.imageBytesServedTotal,
+            // Build 133, item 4: the last 50 JS lines
+            // received before the kill (native ring buffer).
+            lastJSRingLines: consoleHandler.lastJSLines
         )
         for line in lines { DebugLog.log(line) }
         // Build 63: the termination block ALSO rides the errors

@@ -38,6 +38,26 @@ import Foundation
 ///
 /// What it does NOT claim: the OOM is fixed until a long
 /// device session — including opening the save menu — survives.
+///
+/// Build 133 (Claude build-136 handoff, "how to separate
+/// them" items 2-4): the build-132 session ended in
+/// webContentProcessDidTerminate at 523 s, 92 ms after an
+/// Escape press, with no JS/http line in the last 3 s and
+/// the app process fine (peak 193 MB, 3.3 GB free) — so
+/// the kill is either WebContent jetsam (unmeasured) or a
+/// crash in the menu-transition work. This build adds the
+/// separating diagnostics: a JS-side decoded-memory
+/// estimate on every heap line and every scene change
+/// (liveDecodedMB + imageElementsAlive + bitmaps created
+/// since the last line), synchronous before/after logging
+/// around SceneManager.push/goto/pop, Scene_Menu.create/
+/// start begin/end with the loadBitmap count inside
+/// create, per-scene burst size (loads, peak images/s,
+/// live decoded MB), and a native 50-line JS ring buffer
+/// flushed on termination (item 4). Plus two bisect
+/// switches, default OFF: H keeps Menu__* resident for
+/// the whole session; I caps registry sweeps at 40 clears
+/// per sweep. No fd-exhaustion changes (retracted).
 /// The heap poll now also reports the cache size (see
 /// GameMemoryDiagnostics), so the next log proves whether the
 /// growth is bounded.
@@ -467,6 +487,15 @@ enum GameImageCache {
     /// failure leaves the game exactly as it was.
     static let script = #"""
     (function () {
+      // Build 133, item 4: this posts each line to the native
+      // bridge IMMEDIATELY — there is no timer batching on
+      // the JS side. A line sent 92 ms before a kill still
+      // reaches native (delivery is the WKScriptMessageHandler
+      // call); what can still lose a line is the Swift-side
+      // 150-message session cap + dedupe, which is why the
+      // native side keeps a 50-line ring buffer flushed on
+      // webContentProcessDidTerminate (see GameInput.swift /
+      // GameMemoryDiagnostics.swift).
       function send(kind, msg) {
         try {
           window.webkit.messageHandlers.rpgConsole.postMessage({
@@ -509,6 +538,27 @@ enum GameImageCache {
       // the ring for F/G isolation. E overrides both.
       var bisectRingOff = !!BISECT.ringOff;
       var ringActive = !bisectRingOff && !bisectPass;
+      // Build 133 switch H (Claude build-136 handoff,
+      // mitigation experiment): default OFF = current
+      // behaviour (menu art exempt only while a menu scene
+      // is current or within 30 s of one — build 129). ON:
+      // img/Menu__* and img/system/ bitmaps are exempt
+      // from eviction for the whole session once loaded,
+      // so the menu's ~900 GIF frames are never re-fetched
+      // and re-cleared on every open. They are a fixed set;
+      // the cost is their resident decoded memory.
+      var bisectMenuResident = !!BISECT.menuResident;
+      // Build 133 switch I (Claude build-136 handoff,
+      // mitigation experiment): default OFF = current
+      // behaviour (a registry sweep clears as many victims
+      // as the cap needs — ~310 in the 19:24:40 burst).
+      // ON: a registry sweep clears at most 40 bitmaps and
+      // leaves the rest for later sweeps, spreading a bulk
+      // release over several ticks. sweepCapTotal counts
+      // the sweeps the cap stopped, forwarded to the heap
+      // line.
+      var bisectSweepCap = !!BISECT.sweepCap;
+      var sweepCapTotal = 0;
       // Build 114c: Drill preloads whole sequences (~1,950 frames in
       // one 7 s burst in the build-114 log) into its own arrays and
       // plays them by index without re-requesting. A ring of 32 emptied
@@ -535,7 +585,9 @@ enum GameImageCache {
           ',D:' + ((!bisectSeqEvictOff && !bisectPass) ? 'on' : 'OFF') +
           ',E:' + (bisectPass ? 'ON' : 'off') +
           ',F:' + (bisectPurgeFix ? 'ON' : 'off') +
-          ',G:' + (ringActive ? 'on' : 'OFF');
+          ',G:' + (ringActive ? 'on' : 'OFF') +
+          ',H:' + (bisectMenuResident ? 'ON' : 'off') +
+          ',I:' + (bisectSweepCap ? 'ON' : 'off');
       }
       function isSeqUrl(url) {
         try { return typeof url === 'string' && url.indexOf('Special__actionSeq') !== -1; } catch (e) { return false; }
@@ -699,6 +751,21 @@ enum GameImageCache {
           var at = u.indexOf('img/');
           if (at >= 0) u = u.slice(at);
           return u.indexOf('img/Menu__') === 0 || u.indexOf('img/system/') === 0;
+        } catch (e) { return false; }
+      }
+      // Build 133 switch H: with H ON a menu-protected URL
+      // is exempt for the whole session (see the flag
+      // comment above); with H OFF the build-129 rule
+      // applies — exempt only while a menu scene is current
+      // or recent. Every eviction path calls this instead of
+      // inlining `menuRecent && isMenuProtectedUrl(...)`, so
+      // the four sites (cache, MZ cache, registry,
+      // truncate) cannot drift apart again.
+      function menuExemptFor(url, menuRecent) {
+        try {
+          if (!isMenuProtectedUrl(url)) return false;
+          if (bisectMenuResident) return true;
+          return !!menuRecent;
         } catch (e) { return false; }
       }
       // Build 126 — one eviction-context line: scene, map id,
@@ -922,6 +989,7 @@ enum GameImageCache {
               // Build 132: install the empty-tileset probe
               // first, so it sees the wrap's Bitmap.load calls.
               try { tryInstallEmptyTilesetProbe(); } catch (e) {}
+              try { tryInstallSceneChangeHooks(); } catch (e) {}
               try { wrapLoadTileset(); } catch (e) {}
               try {
                 if (n === 'Scene_Map') {
@@ -954,6 +1022,135 @@ enum GameImageCache {
       // idempotent no-op (sceneDumpTimer guard).
       startSceneDumpPoller();
       try { setTimeout(startSceneDumpPoller, 1000); } catch (e) {}
+      // Build 133 (Claude build-136 handoff, items 2-3):
+      // scene-transition + menu-load instrumentation. The
+      // build-132 kill came 92 ms after an Escape press with
+      // no JS/http line in the last 3 s, so the heap poll
+      // (movement-gated, ~30 s cadence) cannot see what a
+      // menu open does. These hooks log synchronously through
+      // the native bridge (send() posts immediately, no timer
+      // batching — see item 4) immediately before and after
+      // every SceneManager.push/goto/pop, plus
+      // Scene_Menu.create/start begin/end with the
+      // ImageManager.loadBitmap count inside create, plus a
+      // per-scene burst summary (loadBitmap calls, peak
+      // images/s in a rolling 1 s window, live decoded MB at
+      // the transition). Kind 'memory' for the scene lines
+      // (full-text dedupe, so before/after never collapse);
+      // the native 50-line ring buffer (item 4) keeps the
+      // last lines even when the 150-message session cap has
+      // been spent. Read-only except for the counters; the
+      // wraps call through to the originals and never throw.
+      var burstLoads = 0;
+      var burstWindow = [];
+      var burstPeakPerSec = 0;
+      var burstScene = '';
+      var menuCreateActive = false;
+      var menuCreateLoads = 0;
+      function noteBurstLoad() {
+        try {
+          var now = Date.now();
+          burstLoads++;
+          burstWindow.push(now);
+          while (burstWindow.length && (now - burstWindow[0]) > 1000) burstWindow.shift();
+          if (burstWindow.length > burstPeakPerSec) burstPeakPerSec = burstWindow.length;
+        } catch (e) {}
+      }
+      function burstSummaryText() {
+        try {
+          var dm = decodedMemoryStats();
+          return 'scene=' + (burstScene || currentSceneName() || '?') +
+            ' loads=' + burstLoads + ' peakPerSec=' + burstPeakPerSec +
+            ' liveDecodedMB=' + (Math.round(dm.px / 104857.6) / 10);
+        } catch (e) { return 'scene=? loads=' + burstLoads; }
+      }
+      function sceneTransitionSnapshot(tag, name) {
+        try {
+          var dm = decodedMemoryStats();
+          send('memory', 'scene ' + tag + ' ' + (name || '?') +
+            ' liveDecodedMB=' + (Math.round(dm.px / 104857.6) / 10) +
+            ' imgAlive=' + dm.imgs + ' created=' + bitmapsCreatedSinceLast);
+        } catch (e) {}
+      }
+      function tryInstallSceneChangeHooks() {
+        try {
+          if (typeof window.SceneManager === 'undefined' || !SceneManager) return;
+          var sm = SceneManager;
+          // push / goto / pop: log before + after. The
+          // after-log reads the scene that is current now
+          // (pop has no argument; goto/push name the class).
+          // Each wrap installs once (marker on the function,
+          // like the crash-diagnostics goto wrap, which may
+          // already wrap goto — wrapping a wrapper is fine
+          // as long as each calls through).
+          var methods = ['push', 'goto', 'pop'];
+          for (var mi = 0; mi < methods.length; mi++) {
+            (function (m) {
+              try {
+                if (typeof sm[m] !== 'function' || sm[m].__iosrpgmScene133) return;
+                var orig = sm[m];
+                var wrapped = function () {
+                  var argName = '';
+                  try { var a0 = arguments[0]; if (a0 && a0.name) argName = String(a0.name); } catch (e) {}
+                  // The burst belongs to the scene being left,
+                  // so capture its name BEFORE the call — after
+                  // orig.apply the current scene is already the
+                  // new one.
+                  var beforeScene = '';
+                  try { beforeScene = currentSceneName(); } catch (e) {}
+                  try { sceneTransitionSnapshot('before-' + m, argName || beforeScene); } catch (e) {}
+                  var r = orig.apply(this, arguments);
+                  try {
+                    burstScene = beforeScene;
+                    send('memory', 'burst end ' + burstSummaryText());
+                    burstLoads = 0; burstWindow = []; burstPeakPerSec = 0;
+                    try { burstScene = currentSceneName(); } catch (e) { burstScene = ''; }
+                    sceneTransitionSnapshot('after-' + m, argName || currentSceneName());
+                  } catch (e) {}
+                  return r;
+                };
+                wrapped.__iosrpgmScene133 = true;
+                sm[m] = wrapped;
+              } catch (e) {}
+            })(methods[mi]);
+          }
+          // Scene_Menu.create/start: begin/end with the
+          // loadBitmap count inside create. Installed once.
+          try {
+            if (typeof window.Scene_Menu !== 'undefined' && Scene_Menu && Scene_Menu.prototype &&
+                typeof Scene_Menu.prototype.create === 'function' &&
+                !Scene_Menu.prototype.create.__iosrpgmMenu133) {
+              var origCreate = Scene_Menu.prototype.create;
+              var wrappedCreate = function () {
+                menuCreateLoads = 0;
+                menuCreateActive = true;
+                send('memory', 'menu create begin scene=' + currentSceneName());
+                var r;
+                try { r = origCreate.apply(this, arguments); } finally { menuCreateActive = false; }
+                send('memory', 'menu create end loadBitmapCalls=' + menuCreateLoads + ' ' + burstSummaryText());
+                return r;
+              };
+              wrappedCreate.__iosrpgmMenu133 = true;
+              Scene_Menu.prototype.create = wrappedCreate;
+            }
+          } catch (e) {}
+          try {
+            if (typeof window.Scene_Menu !== 'undefined' && Scene_Menu && Scene_Menu.prototype &&
+                typeof Scene_Menu.prototype.start === 'function' &&
+                !Scene_Menu.prototype.start.__iosrpgmMenu133) {
+              var origStart = Scene_Menu.prototype.start;
+              var wrappedStart = function () {
+                send('memory', 'menu start begin');
+                var r = origStart.apply(this, arguments);
+                send('memory', 'menu start end');
+                return r;
+              };
+              wrappedStart.__iosrpgmMenu133 = true;
+              Scene_Menu.prototype.start = wrappedStart;
+            }
+          } catch (e) {}
+        } catch (e) {}
+      }
       function ringEnforce() {
         try {
           startSceneDumpPoller();
@@ -2049,11 +2246,21 @@ enum GameImageCache {
       // throws.
       var registrySupported = (typeof WeakRef !== 'undefined');
       var bitmapRegistry = [];
+      // Build 133: bitmaps first registered since the last
+      // __iosrpgmPixiStores read (the heap line's delta).
+      // registerBitmap tags each bitmap once, so this counts
+      // distinct Bitmap objects first seen, not cache hits
+      // (a bitmap re-returned by a hook is already tagged).
+      // Bitmaps created before this script installed are
+      // counted once at first sight — a bounded startup
+      // artifact, not a leak.
+      var bitmapsCreatedSinceLast = 0;
       function registerBitmap(bm) {
         try {
           if (!registrySupported || !bm || typeof bm !== 'object') return;
           try { if (bm.__iosrpgmReg) return; } catch (e) {}
           try { bm.__iosrpgmReg = 1; } catch (e) {}
+          try { bitmapsCreatedSinceLast++; } catch (e) {}
           bitmapRegistry.push(new WeakRef(bm));
           // Build 96: stamp the first-registration touch
           // (the hooks refresh it on every later return).
@@ -2142,6 +2349,51 @@ enum GameImageCache {
           var rs = registryStats();
           return 'registry count=' + rs.count + ' regPx=' + rs.px;
         } catch (e) { return 'registry=?'; }
+      }
+
+      // Build 133 (Claude build-136 handoff, item 2): the
+      // JS-side decoded-memory estimate — the number the
+      // app-process footprint cannot see. Sums over the
+      // live registry bitmaps: an _image with src set
+      // contributes naturalWidth*naturalHeight*4 (decoded
+      // RGBA; naturalWidth is 0 until the image decodes,
+      // so an unloaded image contributes nothing), and a
+      // __canvas wider than 1 px contributes w*h*4. A
+      // freed bitmap contributes ~0 on both (src cleared,
+      // canvas 1x1). imageElementsAlive counts the _image
+      // objects with src set — the MV pipeline's images
+      // plus any plugin/GIF-sprite bitmap images, which
+      // all flow through registerBitmap. Standalone `new
+      // Image()` elements outside any Bitmap are NOT part
+      // of the MV image pipeline (see registerBitmap) and
+      // are not counted; if the decoded estimate stays
+      // far below the kill while imageElementsAlive is
+      // small, the kill is not image memory. Read-only;
+      // one registry pass, same cost as registryStats().
+      function decodedMemoryStats() {
+        var px = 0, imgs = 0;
+        try {
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (!b) continue;
+            var im = null;
+            try { im = b._image || null; } catch (e) { im = null; }
+            if (im && im.src) {
+              imgs++;
+              try {
+                var nw = (typeof im.naturalWidth === 'number' && im.naturalWidth > 0) ? im.naturalWidth : 0;
+                var nh = (typeof im.naturalHeight === 'number' && im.naturalHeight > 0) ? im.naturalHeight : 0;
+                px += nw * nh * 4;
+              } catch (e) {}
+            }
+            try {
+              var cv = b.__canvas || null;
+              if (cv && typeof cv.width === 'number' && cv.width > 1) px += cv.width * cv.height * 4;
+            } catch (e) {}
+          }
+        } catch (e) {}
+        return { px: px, imgs: imgs };
       }
 
       // Build 66 — pin the hot set: stop the first-open
@@ -3819,6 +4071,14 @@ enum GameImageCache {
           // Build 130 fix 2: tilemap repairs (ready-but-empty
           // tileset bitmaps replaced with fresh loadTileset).
           try { out.tilemapRepairs = tilemapRepairTotal; } catch (e) {}
+          // Build 133: JS-side decoded-memory estimate +
+          // live Image count + bitmaps created since the
+          // last read. The delta resets here, so the heap
+          // line's bitmapsCreated covers exactly one poll
+          // interval; liveDecodedMB is rounded to 0.1 MB.
+          try { var dm133 = decodedMemoryStats(); out.liveDecodedMB = Math.round(dm133.px / 104857.6) / 10; out.imageElementsAlive = dm133.imgs; } catch (e) {}
+          try { out.bitmapsCreated = bitmapsCreatedSinceLast; bitmapsCreatedSinceLast = 0; } catch (e) {}
+          try { out.sweepCapHits = sweepCapTotal; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
           // heap line never mixes sampling instants (Claude
@@ -4455,7 +4715,7 @@ enum GameImageCache {
               // Build 129: menu-scene bitmaps are never
               // eviction victims while a menu scene is current
               // or recent (see evictRegistryToCap).
-              if (menuRecent && isMenuProtectedUrl(k)) { try { menuExemptTotal++; } catch (e) {} continue; }
+              if (menuExemptFor(k, menuRecent)) { try { menuExemptTotal++; } catch (e) {} continue; }
               // Build 109 D: sequence entries are never
               // eviction victims (entry kept, image kept).
               if ((bisectSeqEvictOff || ringActive) && isSeqUrl(k)) continue; // Build 113 ring exempt.
@@ -4513,7 +4773,7 @@ enum GameImageCache {
               // Build 129: menu-scene bitmaps are never
               // eviction victims while a menu scene is current
               // or recent (see evictRegistryToCap).
-              if (menuRecent && isMenuProtectedUrl(kk)) { try { menuExemptTotal++; } catch (e) {} return; }
+              if (menuExemptFor(kk, menuRecent)) { try { menuExemptTotal++; } catch (e) {} return; }
               if ((bisectSeqEvictOff || ringActive) && isSeqUrl(kk)) return; // Build 109 D / 113 ring.
               var bm2 = (v && v.bitmap) ? v.bitmap : v;
               // Build 130 fix 1: a bitmap in the live tilemap
@@ -4712,7 +4972,7 @@ enum GameImageCache {
             // one (build-128: Menu__layer_gif cleared 94x
             // while Scene_Menu was current). Their px is
             // exempt from the cap target like tileset px.
-            if (menuRecent && isMenuProtectedUrl(b._url)) {
+            if (menuExemptFor(b._url, menuRecent)) {
               try { exemptPx += px; menuExemptTotal++; } catch (e) {}
               continue;
             }
@@ -4748,8 +5008,19 @@ enum GameImageCache {
           // their cache keys kept.
           list.sort(compareVictims);
           var p = rs.px - exemptPx;
+          // Build 133 switch I: at most 40 clears per
+          // registry sweep (see the flag comment above).
+          // A bulk release (~310 in the 19:24:40 burst)
+          // spreads over later sweeps instead of landing
+          // in one tick. clearedThisSweep counts victims
+          // actually cleared (cache key deleted and/or
+          // image destroyed); pinned/skipped victims do
+          // not count, so the cap never protects a bitmap
+          // that was never going to be cleared.
+          var clearedThisSweep = 0;
           for (var j = 0; j < list.length && p > MAX_PX; j++) {
             var victim = list[j];
+            var clearedVictim = false;
             // Build 103 B — pin: a bitmap drawn within the last
             // 300 ms (or with a live PinUntil) is skipped, not
             // freed, and its cache keys are NOT deleted. If
@@ -4768,6 +5039,7 @@ enum GameImageCache {
                   if (cacheDeleteKey(cache, victim.keys[k])) {
                     evicted++;
                     sweepRegEvicted++;
+                    clearedVictim = true;
                     try { regEvictedTotal++; } catch (e) {}
                     // Build 129 fix 2: count the deletion here, where it actually happens — the build-128 counter in clearImageAndCanvas only fired when the key still existed at clear time, which the registry path had usually already deleted (cacheKeyDeleted stayed 0 in build 128).
                     try { cacheKeyDeletedTotal++; } catch (e) {}
@@ -4778,6 +5050,7 @@ enum GameImageCache {
             var dr = null;
             try { dr = destroyBitmap(victim.bm, liveSet, canvasMode, 'registry'); } catch (e) { dr = null; }
             if (dr) {
+              clearedVictim = true;
               sweepRegFreed++;
               try { regFreedTotal++; } catch (e) {}
               // Mirror evictToCap: the per-eviction counters
@@ -4793,6 +5066,13 @@ enum GameImageCache {
               else if (dr === 'canvas') sweepCanvasFreed++;
               else if (dr === 'image') sweepImagesFreed++;
               p -= victim.px;
+            }
+            if (clearedVictim) {
+              clearedThisSweep++;
+              if (bisectSweepCap && clearedThisSweep >= 40) {
+                try { sweepCapTotal++; } catch (e) {}
+                break;
+              }
             }
           }
           return evicted;
@@ -5181,7 +5461,7 @@ enum GameImageCache {
                   // Build 129: menu-scene bitmaps are never
                   // freed here while a menu scene is current or
                   // recent (see evictRegistryToCap).
-                  if (menuRecent && isMenuProtectedUrl(key)) { try { menuExemptTotal++; } catch (e) {} continue; }
+                  if (menuExemptFor(key, menuRecent)) { try { menuExemptTotal++; } catch (e) {} continue; }
                   var bm = before[key];
                   if (!bm) continue;
                   // Build 130 fix 1: a bitmap in the live
@@ -5282,6 +5562,10 @@ enum GameImageCache {
           };
           im.loadBitmap = function (folder, filename, hue, smooth) {
             try { lastLoad[fileKey(folder, filename)] = Date.now(); } catch (e) {}
+            // Build 133: per-scene burst accounting (peak
+            // images/s + loads per scene) and the
+            // Scene_Menu.create loadBitmap count.
+            try { noteBurstLoad(); if (menuCreateActive) menuCreateLoads++; } catch (e) {}
             var rl = origLoad.apply(this, arguments);
             // Build 71: register the bitmap (WeakRef).
             try { registerBitmap(rl); } catch (e) {}

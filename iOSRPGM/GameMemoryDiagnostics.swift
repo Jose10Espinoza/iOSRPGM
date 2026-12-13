@@ -347,6 +347,13 @@ enum GameMemoryDiagnostics {
               if (typeof ps.menuExempt === 'number') out.menuExempt = ps.menuExempt;
               // Build 130 fix 2: tilemap repairs.
               if (typeof ps.tilemapRepairs === 'number') out.tilemapRepairs = ps.tilemapRepairs;
+              // Build 133: JS-side decoded-memory estimate +
+              // live Image count + bitmaps created since the
+              // last read + sweeps the 40-clear cap stopped.
+              if (typeof ps.liveDecodedMB === 'number') out.liveDecodedMB = ps.liveDecodedMB;
+              if (typeof ps.imageElementsAlive === 'number') out.imageElementsAlive = ps.imageElementsAlive;
+              if (typeof ps.bitmapsCreated === 'number') out.bitmapsCreated = ps.bitmapsCreated;
+              if (typeof ps.sweepCapHits === 'number') out.sweepCapHits = ps.sweepCapHits;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -522,6 +529,16 @@ enum GameMemoryDiagnostics {
         let presRing: String?
         let refetchUrls: Int?
         let refetchMax: Int?
+        // Build 133: JS-side decoded-memory estimate (MB,
+        // already in MB from the JS — NOT divided by 1M on
+        // parse), live Image objects with src set, bitmaps
+        // first registered since the last read, and sweeps
+        // the 40-clear cap stopped. Nil when the sweeper is
+        // not installed yet, or the page predates build 133.
+        let liveDecodedMB: Double?
+        let imageElementsAlive: Int?
+        let bitmapsCreated: Int?
+        let sweepCapHits: Int?
         /// Build 109: app-process memory at poll time, set by
         /// the caller (os_proc_available_memory + mach
         /// footprint) so the heap line carries measured
@@ -545,6 +562,11 @@ enum GameMemoryDiagnostics {
         }
         func count(_ key: String) -> Int? {
             (json[key] as? NSNumber)?.intValue
+        }
+        /// Build 133: a value the JS already reports in MB
+        /// (liveDecodedMB) — unlike mb() above, no division.
+        func dbl(_ key: String) -> Double? {
+            (json[key] as? NSNumber)?.doubleValue
         }
         func str(_ key: String) -> String? {
             json[key] as? String
@@ -617,6 +639,10 @@ enum GameMemoryDiagnostics {
             presRing: str("presRing"),
             refetchUrls: count("refetchUrls"),
             refetchMax: count("refetchMax"),
+            liveDecodedMB: dbl("liveDecodedMB"),
+            imageElementsAlive: count("imageElementsAlive"),
+            bitmapsCreated: count("bitmapsCreated"),
+            sweepCapHits: count("sweepCapHits"),
             at: date
         )
     }
@@ -666,7 +692,12 @@ enum GameMemoryDiagnostics {
         // same signal — the guard is active, so the line is
         // worth writing even when the heap barely moved.
         let guardSkippedDelta = abs((reading.guardSkipped ?? 0) - (last.guardSkipped ?? 0))
-        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || hotDelta >= 5 || hotPxDelta >= 5_000_000 || gcIdleChanged || guardSkippedDelta >= 10 { return true }
+        // Build 133: the decoded-memory estimate moving by
+        // 10+ MB is the same signal — it is the number the
+        // jetsam question turns on, so a 10 MB move is worth
+        // a line even when the nominal-px counters barely move.
+        let decodedDelta = abs((reading.liveDecodedMB ?? 0) - (last.liveDecodedMB ?? 0))
+        if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || hotDelta >= 5 || hotPxDelta >= 5_000_000 || gcIdleChanged || guardSkippedDelta >= 10 || decodedDelta >= 10 { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -811,6 +842,13 @@ enum GameMemoryDiagnostics {
         if let ring = reading.presRing, !ring.isEmpty { parts.append("presRing=\(ring)") }
         if let v = reading.refetchUrls { parts.append("refetchUrls=\(v)") }
         if let v = reading.refetchMax { parts.append("refetchMax=\(v)") }
+        // Build 133: JS-side decoded-memory estimate — the
+        // number the app-process footprint cannot see. One
+        // decimal place like footMB/availMB.
+        if let v = reading.liveDecodedMB { parts.append("liveDecodedMB=\(formatMB(v))") }
+        if let v = reading.imageElementsAlive { parts.append("imgAlive=\(v)") }
+        if let v = reading.bitmapsCreated { parts.append("bmCreated=\(v)") }
+        if let v = reading.sweepCapHits { parts.append("sweepCapHits=\(v)") }
         if let avail = reading.availMB { parts.append("availMB=\(formatMB(avail))") }
         if let foot = reading.footMB { parts.append("footMB=\(formatMB(foot))") }
         if let graphics = reading.graphicsPresent, graphics == "no" { parts.append("graphics=no") }
@@ -938,7 +976,14 @@ enum GameMemoryDiagnostics {
         oversizeCount: Int? = nil,
         oversizePx: Int? = nil,
         serverBytes: UInt64? = nil,
-        imageBytes: UInt64? = nil
+        imageBytes: UInt64? = nil,
+        // Build 133, item 4: the last JS lines received
+        // before the kill (native 50-line ring buffer, see
+        // RPGConsoleHandler.lastJSLines) — appended after
+        // the server-bytes line so the last 2 s of JS
+        // survive even when the 150-message session cap and
+        // the 2000-line main-log cap have both dropped them.
+        lastJSRingLines: [String] = []
     ) -> [String] {
         var lines: [String] = []
         lines.append("memory termination report: uptime=\(uptimeSeconds)s since player opened")
@@ -978,6 +1023,17 @@ enum GameMemoryDiagnostics {
         // WebKit may retain, which no counter saw before.
         if let serverBytes {
             lines.append("memory termination report: server bytes served=\(serverBytes) total, \(imageBytes ?? 0) image")
+        }
+        // Build 133, item 4: the ring-buffer lines. Each is
+        // prefixed so the block greps as one unit; the lines
+        // themselves are the exact JS lines as received
+        // (kind + message), oldest first. Empty when no JS
+        // line was ever received (game died before boot).
+        if !lastJSRingLines.isEmpty {
+            lines.append("memory termination report: last \(lastJSRingLines.count) JS lines received before death:")
+            for ringLine in lastJSRingLines {
+                lines.append("memory termination report: js-ring: \(ringLine)")
+            }
         }
         return lines
     }

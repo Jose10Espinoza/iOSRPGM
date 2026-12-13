@@ -242,10 +242,12 @@ struct SettingsView: View {
             Toggle("E: Cache pass-through", isOn: $settings.bisectCachePassThrough)
             Toggle("F: Purge-state fix", isOn: $settings.bisectPurgeStateFix)
             Toggle("G: Sequence ring OFF", isOn: $settings.bisectSequenceRingOff)
+            Toggle("H: Menu art resident", isOn: $settings.bisectMenuResident)
+            Toggle("I: Sweep cap 40", isOn: $settings.bisectSweepCap)
         } header: {
             Text("Animation Bisect (Debug)")
         } footer: {
-            Text("For the black-screen animation test. All switches off is the normal behaviour. Turn ONE on, reopen the game, run the scene about 60 seconds, and note black or not — the switch state is written to the debug log at launch and on every change. D and E leave memory unbounded, so keep those runs short or iOS may kill the game. C can bring back the drawImage crash. F is the purge-state fix: cleared frames are marked purged so the engine reloads them instead of drawing them black. G turns off the build 113 sequence ring (on by default): sequence frames live in a bounded ring exempt from general eviction. Changes apply when the game is next opened.")
+            Text("For the black-screen animation test. All switches off is the normal behaviour. Turn ONE on, reopen the game, run the scene about 60 seconds, and note black or not — the switch state is written to the debug log at launch and on every change. D and E leave memory unbounded, so keep those runs short or iOS may kill the game. C can bring back the drawImage crash. F is the purge-state fix: cleared frames are marked purged so the engine reloads them instead of drawing them black. G turns off the build 113 sequence ring (on by default): sequence frames live in a bounded ring exempt from general eviction. H keeps menu art (Menu__* / system) resident for the whole session instead of re-fetching ~900 frames on every menu open. I caps each registry sweep at 40 clears, spreading a bulk release over several ticks. Changes apply when the game is next opened.")
         }
     }
 

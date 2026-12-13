@@ -506,6 +506,12 @@ enum GameConsole {
     /// 20. Crashdiag never counts toward `forwarded`, so it
     /// can no longer eat the session budget.
     static let crashdiagMessageQuota = 20
+    /// Build 133, item 4: native ring-buffer capacity — the
+    /// last N first-occurrence JS lines received, kept for
+    /// the termination report. 50 lines cover the ~2 s
+    /// before a kill at the game's chatty peak, and cost
+    /// nothing (short strings, dropped oldest-first).
+    static let jsRingCapacity = 50
 }
 
 final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
@@ -532,6 +538,19 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// 126 session proved real-time errprobe lines roll off
     /// the 2000-line main log before the retained window starts.
     private(set) var errprobeLines: [String] = []
+    /// Build 133, item 4: the last 50 first-occurrence JS
+    /// lines received (any kind), oldest first. Flushed
+    /// into the termination report on
+    /// webContentProcessDidTerminate (see
+    /// GameMemoryDiagnostics.terminationLines) — the build
+    /// 132 kill had no JS line in the last 3 s because the
+    /// 150-message session cap had been spent long before,
+    /// not because the game was silent. The ring is fed
+    /// after dedupe (repeats add nothing) and before every
+    /// quota/cap branch, so lines that never reach the main
+    /// log are still kept. Never cleared mid-session; a
+    /// reload starts a fresh handler.
+    private(set) var lastJSLines: [String] = []
     /// Called for every JS error whose source is a plugin file
     /// (js/plugins/<Name>.js), with the plugin file name and the
     /// error text — build 27's runtime detection. The player
@@ -685,6 +704,13 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
             return
         }
         seen[key] = (count: 1, line: logLine)
+        // Build 133, item 4: feed the ring buffer (see the
+        // property comment) — first occurrences only, every
+        // kind, before any quota/cap branch below.
+        lastJSLines.append(logLine)
+        if lastJSLines.count > GameConsole.jsRingCapacity {
+            lastJSLines.removeFirst(lastJSLines.count - GameConsole.jsRingCapacity)
+        }
         // Build 127: persistent diagnostics file — first-
         // occurrence lines of kinds errprobe, evictlog and
         // tileset ALSO go to Documents/iOSRPGM-diagnostics.log
