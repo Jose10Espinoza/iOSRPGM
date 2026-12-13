@@ -148,7 +148,12 @@ enum GameConsole {
       // count: at document-start the page's own scripts may
       // not be parsed yet, so the count is taken once the
       // page has loaded.
-      try { send('errprobe', 'errprobe armed t=' + Math.round(performance.now()) + 'ms url=' + (location.href || '')); } catch (e) {}
+      // Build 127: wall-clock ts= (ISO) alongside the
+      // performance.now() t=, so the armed line cross-
+      // references the native log timestamps; the line also
+      // lands in the persistent diagnostics file, which
+      // survives the main log rolling off the session start.
+      try { send('errprobe', 'errprobe armed ts=' + new Date().toISOString() + ' t=' + Math.round(performance.now()) + 'ms url=' + (location.href || '')); } catch (e) {}
       try {
         setTimeout(function () {
           try {
@@ -444,6 +449,11 @@ enum GameConsole {
     /// now logs — a bulk eviction is ~100 lines, hence the
     /// larger quota. Same floor-not-second-cap semantics.
     static let evictMessageQuota = 120
+    /// Build 127: reserved quota for kind "tileset" (once-per-
+    /// map current-tileset state lines at +2s/+6s). Same
+    /// floor-not-second-cap semantics as the other diagnostic
+    /// kinds.
+    static let tilesetMessageQuota = 40
     /// Build 122: total budget for kind "crashdiag" source-code
     /// dumps in the MAIN log. The build 121 log proved ~130 of
     /// the 150-message session cap was spent by crashdiag file
@@ -471,7 +481,16 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     private var ttgProbeForwarded = 0
     private var errProbeForwarded = 0
     private var evictForwarded = 0
+    private var tilesetForwarded = 0
     private var crashdiagForwarded = 0
+    /// Build 127: first-occurrence errprobe lines this session
+    /// (post-dedupe, so one entry per distinct line), capped at
+    /// the errprobe quota. Re-emitted into the main log at exit
+    /// by flushErrprobeReplay() and also written to the
+    /// persistent diagnostics file as they arrive — the build
+    /// 126 session proved real-time errprobe lines roll off
+    /// the 2000-line main log before the retained window starts.
+    private(set) var errprobeLines: [String] = []
     /// Called for every JS error whose source is a plugin file
     /// (js/plugins/<Name>.js), with the plugin file name and the
     /// error text — build 27's runtime detection. The player
@@ -558,6 +577,22 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         seen.removeAll()
     }
 
+    /// Build 127: re-emit the session's first-occurrence
+    /// errprobe lines into the main log at exit (called from
+    /// GamePlayer.logErrprobeReplay, after the error summary).
+    /// A "none" line proves the replay ran and no errprobe
+    /// fired this session.
+    func flushErrprobeReplay() {
+        if errprobeLines.isEmpty {
+            DebugLog.log("errprobe replay: none this session")
+        } else {
+            for line in errprobeLines {
+                DebugLog.log("errprobe replay: \(line)")
+            }
+        }
+        errprobeLines.removeAll()
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "rpgConsole" else { return }
         guard let body = message.body as? [String: Any] else { return }
@@ -609,6 +644,20 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
             return
         }
         seen[key] = (count: 1, line: logLine)
+        // Build 127: persistent diagnostics file — first-
+        // occurrence lines of kinds errprobe, evictlog and
+        // tileset ALSO go to Documents/iOSRPGM-diagnostics.log
+        // (non-rolling, one file per session). Written here,
+        // before the 150-message session cap below, so the cap
+        // can never eat them; the dedupe above already ensures
+        // only first occurrences land here. Errprobe lines are
+        // also stored for the exit replay (flushErrprobeReplay).
+        if kind == "errprobe" || kind == "evictlog" || kind == "tileset" {
+            DebugLog.logDiag(logLine)
+        }
+        if kind == "errprobe", errprobeLines.count < GameConsole.errProbeMessageQuota {
+            errprobeLines.append(logLine)
+        }
         // Build 50 — the error ring: every FIRST occurrence of a
         // JS error / console.error ALSO goes to
         // Documents/iOSRPGM-errors.log (capped at 100 lines,
@@ -706,6 +755,11 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
                 DebugLog.log(logLine)
                 return
             }
+            if kind == "tileset" && tilesetForwarded < GameConsole.tilesetMessageQuota {
+                tilesetForwarded += 1
+                DebugLog.log(logLine)
+                return
+            }
             if kind == "choice" && choiceForwarded < GameConsole.choiceMessageQuota {
                 choiceForwarded += 1
                 DebugLog.log(logLine)
@@ -722,6 +776,7 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         if kind == "ttgprobe" { ttgProbeForwarded += 1 }
         if kind == "errprobe" { errProbeForwarded += 1 }
         if kind == "evictlog" { evictForwarded += 1 }
+        if kind == "tileset" { tilesetForwarded += 1 }
         DebugLog.log(logLine)
     }
 }

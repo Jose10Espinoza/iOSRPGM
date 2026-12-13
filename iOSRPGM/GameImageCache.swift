@@ -556,6 +556,14 @@ enum GameImageCache {
       var noneMarkedTotal = 0;
       var evictLogTotal = 0;
       var lastEvictContextAt = 0;
+      // Build 127: tileset-verify state — last tileset id a
+      // verification line was logged for (log once per map, or
+      // whenever a tileset lands in the victim list).
+      var tilesetVerifyLastId = -2;
+      // Build 127: no-URL registry-clear caller stacks, deduped
+      // (one line per distinct stack, max 10 per session).
+      var clearStackSeen = {};
+      var clearStackSeenCount = 0;
       function currentTilesets() {
         try {
           var mid = -1, tid = -1;
@@ -659,6 +667,15 @@ enum GameImageCache {
       // size), so a missing menu animation names the exact bitmaps.
       var sceneDumpTimer = null;
       var nonSeqClearLogs = 0;
+      // Build 127: once-per-map tileset state dumps. The
+      // build-126 log proved 6 tilesets poisoned but the
+      // scene dumps were absent from the retained window, so
+      // whether any tileset ended poisoned was unknown. These
+      // lines list every current tileset's state at +2s/+6s
+      // after each map entry, on kind 'tileset' (reserved
+      // quota + persistent diagnostics file).
+      var tilesetDue = [];
+      var tilesetLastKey = '';
       // Build 120b: scene-scoped ownership. Bitmaps loaded/touched since
       // the current scene (or map) was entered are the scene's working
       // set (Drill title/menu frames, layer masks): registry eviction
@@ -695,6 +712,43 @@ enum GameImageCache {
           for (var i = 0; i < lines.length; i++) send('scenedump', 'scene dump ' + label + ' #' + i + ': ' + lines[i]);
         } catch (e) {}
       }
+      function dumpTilesetStates(label) {
+        try {
+          var t = currentTilesets();
+          var found = {};
+          try {
+            var ls = liveSetFresh();
+            if (ls && typeof ls.forEach === 'function') {
+              ls.forEach(function (b) {
+                try {
+                  if (!b || !b._url) return;
+                  var u = b._url;
+                  try { u = decodeURIComponent(u); } catch (e) {}
+                  var at = u.indexOf('img/tilesets/');
+                  if (at >= 0) u = u.slice(at);
+                  found[u] = b;
+                } catch (e) {}
+              });
+            }
+          } catch (e) {}
+          var names = t.names || [];
+          send('tileset', 'tileset state ' + label + ' mapId=' + t.mapId + ' tilesetId=' + t.tilesetId + ' n=' + names.length);
+          for (var i = 0; i < names.length; i++) {
+            var nm = names[i];
+            var key = 'img/tilesets/' + nm + '.png';
+            var b = found[key] || null;
+            if (!b) { send('tileset', 'tileset state ' + label + ' ' + key + ' missing'); continue; }
+            var hasImg = false, hasCv = false;
+            try { hasImg = !!(b._image && b._image.src); } catch (e) {}
+            try { hasCv = !!(b.__canvas && b.__canvas.width > 1); } catch (e) {}
+            var st = '';
+            try { st = b._loadingState; } catch (e) {}
+            var rdy = null;
+            try { rdy = (typeof b.isReady === 'function') ? b.isReady() : null; } catch (e) {}
+            send('tileset', 'tileset state ' + label + ' ' + key + ' state=' + st + ' ready=' + rdy + ' img=' + hasImg + ' cv=' + hasCv + ' ' + b.width + 'x' + b.height);
+          }
+        } catch (e) {}
+      }
       function startSceneDumpPoller() {
         try {
           if (sceneDumpTimer) return;
@@ -713,10 +767,30 @@ enum GameImageCache {
                 sceneDumpDue.push({ at: now + 2000, label: n + '+2s' });
                 sceneDumpDue.push({ at: now + 6000, label: n + '+6s' });
               }
+              // Build 127: once per map entry, schedule the
+              // tileset state dumps at +2s/+6s (keyed on
+              // scene:mapId, so a map transfer inside
+              // Scene_Map reschedules them).
+              try {
+                if (n === 'Scene_Map') {
+                  var mk = n + ':' + mid;
+                  if (mk !== tilesetLastKey) {
+                    tilesetLastKey = mk;
+                    tilesetDue.push({ at: now + 2000, label: 'map' + mid + '+2s' });
+                    tilesetDue.push({ at: now + 6000, label: 'map' + mid + '+6s' });
+                  }
+                }
+              } catch (e) {}
               for (var i = sceneDumpDue.length - 1; i >= 0; i--) {
                 if (sceneDumpDue[i].at <= now) {
                   var d = sceneDumpDue.splice(i, 1)[0];
                   dumpSceneBitmaps(d.label);
+                }
+              }
+              for (var ti = tilesetDue.length - 1; ti >= 0; ti--) {
+                if (tilesetDue[ti].at <= now) {
+                  var td = tilesetDue.splice(ti, 1)[0];
+                  dumpTilesetStates(td.label);
                 }
               }
             } catch (e) {}
@@ -2383,10 +2457,26 @@ enum GameImageCache {
         // were emptied by a path the 15-cap non-seq log never
         // named. Ring clears excluded: the ring has its own
         // counters (ringClears).
+        // Build 127: for a no-URL path=registry clear (152x
+        // in the build-126 log, caller unnamed), also log the
+        // call stack once per distinct stack (max 10/session)
+        // so the caller of the bulk clear is named.
         try {
           if (freed && path !== 'ring') {
             evictLogTotal++;
             send('evictlog', 'clear: ' + (bm._url || '(no url)') + ' path=' + path + ' scene=' + currentSceneName() + ' started=' + sceneStartedNow());
+            if (path === 'registry' && !bm._url) {
+              try {
+                var __stk = [];
+                try { __stk = String(new Error().stack || '').split('\n').slice(1, 5); } catch (e) {}
+                var __key = __stk.join('|').slice(0, 300);
+                if (__key && !clearStackSeen[__key] && clearStackSeenCount < 10) {
+                  clearStackSeen[__key] = true;
+                  clearStackSeenCount++;
+                  send('evictlog', 'clear-stack: ' + __stk.join(' | '));
+                }
+              } catch (e) {}
+            }
           }
         } catch (e) {}
         // Build 119b: name the first 15 non-sequence clears (url, path, scene).
@@ -3577,6 +3667,12 @@ enum GameImageCache {
           var exemptPx = 0;
           var sceneOwnedPx = 0;
           var list = [];
+          // Build 127: verify the tileset exemption actually
+          // covers the current map's tilesetNames before any
+          // victim is cleared — counted in this same scan, so
+          // the verification cannot drift from the decision.
+          var tsSeen = 0, tsLive = 0, tsEx = 0;
+          var tsMissed = [];
           for (var i = 0; i < bitmapRegistry.length; i++) {
             var b = null;
             try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
@@ -3585,6 +3681,10 @@ enum GameImageCache {
             try { if (b._image && b._image.src) holding = true; } catch (e) {}
             try { if (b.__canvas && typeof b.__canvas.width === 'number' && b.__canvas.width > 1) holding = true; } catch (e) {}
             if (!holding) continue;
+            var __isTs = false;
+            try { __isTs = isTilesetUrl(b._url); } catch (e) {}
+            if (__isTs) tsSeen++;
+            if (__isTs && canvasMode && liveSet && liveSet.has(b)) tsLive++;
             // Live bitmaps are exempt (Canvas only — on
             // WebGL the touched guard in destroyBitmap is
             // the protection, and liveSet stays null there).
@@ -3614,7 +3714,7 @@ enum GameImageCache {
             // victims (build-125 poisoned tilesets). Their px
             // is exempt from the cap target like sequence px.
             if (isTilesetUrl(b._url)) {
-              try { exemptPx += px; tilesetExemptTotal++; } catch (e) {}
+              try { exemptPx += px; tilesetExemptTotal++; tsEx++; } catch (e) {}
               continue;
             }
             // Build 120b: scene-owned working set is not a victim.
@@ -3626,6 +3726,20 @@ enum GameImageCache {
             var presentedAt = presentedAtOf(b);
             list.push({ bm: b, keys: keys, px: px, touch: touch, presentedAt: presentedAt, tier: victimTier(px, presentedAt) });
           }
+          // Build 127: the verification — a tileset bitmap
+          // must never reach the victim list. Log once per
+          // map, or whenever one does (the bug signal), with
+          // the counts from the scan above.
+          try {
+            for (var __vi = 0; __vi < list.length; __vi++) {
+              try { if (isTilesetUrl(list[__vi].bm._url)) tsMissed.push(list[__vi].bm._url); } catch (e) {}
+            }
+            var __tset = currentTilesets();
+            if (tsMissed.length > 0 || __tset.tilesetId !== tilesetVerifyLastId) {
+              tilesetVerifyLastId = __tset.tilesetId;
+              send('evictlog', 'tileset verify: mapId=' + __tset.mapId + ' tilesetId=' + __tset.tilesetId + ' seen=' + tsSeen + ' liveExempt=' + tsLive + ' tilesetExempt=' + tsEx + ' inVictimList=' + tsMissed.length + (tsMissed.length ? ' missed=[' + tsMissed.join(',') + ']' : ''));
+            }
+          } catch (e) {}
           // Build 106: tiered victim order — presented large
           // oldest-presented first, never-presented large
           // newest-touch first (admission control retaining

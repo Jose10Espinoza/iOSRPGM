@@ -28,6 +28,21 @@ enum DebugLog {
     /// ring holds only that session's errors.
     static let errorFileName = "iOSRPGM-errors.log"
     private static let maxErrorLines = 100
+    /// Build 127 — persistent diagnostics file.
+    /// The 2000-line main log rolls: the build-126 session proved
+    /// the launch-time "errprobe armed" line and any real-time
+    /// first-occurrence errprobe lines had already rolled off
+    /// before the retained window started (session ~02:39, window
+    /// from 02:43; all 49 `js` lines sat in the exit flush as
+    /// repeat summaries). First occurrences must therefore live
+    /// somewhere the flood cannot evict. This file holds ONLY
+    /// first-occurrence diagnostic lines (kinds errprobe, evictlog,
+    /// tileset) — rare by construction — capped at 500 lines so it
+    /// stays small, and cleared at player creation like the error
+    /// ring, so one file holds one session. Jose sends it next to
+    /// the debug + errors logs.
+    static let diagFileName = "iOSRPGM-diagnostics.log"
+    private static let maxDiagLines = 500
 
     static var url: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -37,6 +52,11 @@ enum DebugLog {
     static var errorURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(errorFileName)
+    }
+
+    static var diagURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(diagFileName)
     }
 
     static func read() -> String {
@@ -59,6 +79,17 @@ enum DebugLog {
     /// Clear the ring (new player session).
     static func clearErrors() {
         try? FileManager.default.removeItem(at: errorURL)
+    }
+
+    /// Append one line to the persistent diagnostics file (same
+    /// timestamp format as the main log). Never throws.
+    static func logDiag(_ message: String) {
+        append(timestamped(message), to: diagURL, maxLines: maxDiagLines)
+    }
+
+    /// Clear the diagnostics file (new player session).
+    static func clearDiagnostics() {
+        try? FileManager.default.removeItem(at: diagURL)
     }
 
     private static func timestamped(_ message: String) -> String {
@@ -281,6 +312,9 @@ final class GamePlayer: ObservableObject {
         // EventMutiSwitch wall) is in iOSRPGM-errors.log when
         // Jose sends the log.
         DebugLog.clearErrors()
+        // Build 127: fresh diagnostics file for this session —
+        // first-occurrence errprobe/evictlog/tileset lines only.
+        DebugLog.clearDiagnostics()
         self.game = game
         self.profile = profile
         // Build 99: reconcile checker decisions before the page
@@ -917,6 +951,19 @@ final class GamePlayer: ObservableObject {
         } else {
             DebugLog.log("js errors: \(count) distinct error(s) this session (full list in iOSRPGM-errors.log)")
         }
+    }
+
+    /// Build 127: re-emit the session's first-occurrence
+    /// errprobe lines at player exit. The main log's 2000-line
+    /// cap evicts real-time errprobe lines mid-session (build
+    /// 126: armed + first occurrences had rolled off before the
+    /// retained window started); the replay lands at the END of
+    /// the log next to the error summary, where the cap cannot
+    /// evict it. The same lines also live in
+    /// Documents/iOSRPGM-diagnostics.log. A "none" line proves
+    /// the replay ran and no errprobe fired.
+    func logErrprobeReplay() {
+        consoleHandler.flushErrprobeReplay()
     }
 
     /// Build 38: one heap line at player exit. Called first in
@@ -2015,6 +2062,11 @@ struct PlayerView: View {
             // message survives the 2000-line cap (the full list
             // is in iOSRPGM-errors.log).
             player.logErrorSummary()
+            // Build 127: same pattern for the errprobe replay —
+            // first-occurrence errprobe lines at exit, so the
+            // masked-error context survives even when the
+            // real-time lines rolled off mid-session.
+            player.logErrprobeReplay()
             if let started = sessionStartedAt {
                 AppSettings.addPlayTime(Date().timeIntervalSince(started), for: game.folderName)
                 sessionStartedAt = nil
