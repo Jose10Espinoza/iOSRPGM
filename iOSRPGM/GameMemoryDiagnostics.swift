@@ -335,14 +335,10 @@ enum GameMemoryDiagnostics {
               if (typeof ps.purgeReadyOverrides === 'number') out.purgeReadyOverrides = ps.purgeReadyOverrides;
               if (typeof ps.ringSize === 'number') out.ringSize = ps.ringSize;
               if (typeof ps.ringClears === 'number') out.ringClears = ps.ringClears;
-              // Build 137: ring pixel budget + cap split
-              // (ringPx / seqPx / exemptPx) + lookahead cap
-              // hits.
-              if (typeof ps.ringPx === 'number') out.ringPx = ps.ringPx;
+              // Build 137 (diagnostics kept in build 138):
+              // cap split (seqPx / exemptPx).
               if (typeof ps.seqPx === 'number') out.seqPx = ps.seqPx;
               if (typeof ps.exemptPx === 'number') out.exemptPx = ps.exemptPx;
-              if (typeof ps.laSceneCapHits === 'number') out.laSceneCapHits = ps.laSceneCapHits;
-              if (typeof ps.laReserveCapHits === 'number') out.laReserveCapHits = ps.laReserveCapHits;
               // Build 126: tileset exemption / 'none' reload-
               // marker / evict-log counts.
               if (typeof ps.tilesetExempt === 'number') out.tilesetExempt = ps.tilesetExempt;
@@ -580,15 +576,11 @@ enum GameMemoryDiagnostics {
         let sweepStop: String?
         let aliveEncodedMB: Double?
         let encCovered: String?
-        /// Build 137: registry-cap split (last sweep's
-        /// sequence px / exempt px), ring nominal px, and
-        /// lookahead cap hits. Nil when the page predates
-        /// build 137.
+        /// Build 137 (diagnostics kept in build 138):
+        /// registry-cap split (last sweep's sequence px /
+        /// exempt px). Nil when the page predates build 137.
         let seqPx: Int?
         let exemptPx: Int?
-        let ringPx: Int?
-        let laSceneCapHits: Int?
-        let laReserveCapHits: Int?
         /// Build 109: app-process memory at poll time, set by
         /// the caller (os_proc_available_memory + mach
         /// footprint) so the heap line carries measured
@@ -702,9 +694,6 @@ enum GameMemoryDiagnostics {
             encCovered: str("encCovered"),
             seqPx: count("seqPx"),
             exemptPx: count("exemptPx"),
-            ringPx: count("ringPx"),
-            laSceneCapHits: count("laSceneCapHits"),
-            laReserveCapHits: count("laReserveCapHits"),
             at: date
         )
     }
@@ -938,13 +927,9 @@ enum GameMemoryDiagnostics {
         // parts were reverted with the ceiling itself.)
         if let v = reading.regBreakdown { parts.append(v) }
         if let v = reading.sweepStop { parts.append("sweepStop=\(v)") }
-        // Build 137: cap split + ring px + lookahead cap
-        // hits, next to the breakdown.
+        // Build 137: cap split, next to the breakdown.
         if let v = reading.seqPx { parts.append("seqPx=\(v)") }
         if let v = reading.exemptPx { parts.append("exemptPx=\(v)") }
-        if let v = reading.ringPx { parts.append("ringPx=\(v)") }
-        if let v = reading.laSceneCapHits { parts.append("laSceneCapHits=\(v)") }
-        if let v = reading.laReserveCapHits { parts.append("laReserveCapHits=\(v)") }
         if let v = reading.aliveEncodedMB { parts.append("aliveEncodedMB=\(formatMB(v))") }
         if let v = reading.encCovered { parts.append("encCovered=\(v)") }
         if let avail = reading.availMB { parts.append("availMB=\(formatMB(avail))") }

@@ -598,32 +598,13 @@ enum GameImageCache {
       // purgeDecodes). 2400 keeps the preload resident (build-111 E run:
       // 3,455 cached images = footMB 208) yet stays under the ~3,450
       // image count where builds 65/67 died. WATCH footMB/ringSize.
-      // Build 137 (Claude build-139 handoff, items 1+3): the
-      // count cap alone does not bound memory — 2400 frames
-      // of 1440x1008 is ~3.5 G nominal px, near the
-      // ~3,450-image count where builds 65/67 died, and
-      // both WebContent crashes ran at regPx 2.5-3.1 G
-      // while the clean session ran at 1.3-1.5 G. Budget
-      // the ring by nominal pixels instead: ~1.2 G px
-      // (~800 frames of 1440x1008) plus a hard count
-      // ceiling of 1200, well below the 3,450 history.
-      // ringEnforce loops until under BOTH. The 135 hard
-      // registry ceiling is NOT reintroduced here — this
-      // bounds only sequence frames, via the ring's own
-      // purge-state clear path, and never touches live
-      // tilesets / dialogue / menu bitmaps.
-      var RING_MAX_PX = 1200000000;
-      var RING_MAX_COUNT = 1200;
+      var RING_MAX = 2400;
       var RING_DRAW_GUARD_MS = 500;
       var seqRing = [];
       // Build 114: never-drawn ring frames are protected for
       // this long after admission / scene start (held frames
       // get drawn within seconds; unused preloads age out).
-      // Build 137: 120 s -> 25 s (Claude item 3) — a frame
-      // the scene holds but never draws for 25 s is a
-      // preload for a sequence that is not playing, not
-      // the next frame.
-      var RING_NEVER_DRAWN_GRACE_MS = 25000;
+      var RING_NEVER_DRAWN_GRACE_MS = 120000;
       var ringSceneStartAt = 0;
       var ringClearsTotal = 0;
       var deferActive = !bisectReserveOff && !bisectPass;
@@ -1006,13 +987,7 @@ enum GameImageCache {
               try {
                 var mid = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : 0;
                 var ek = n + ':' + mid;
-                // Build 137: a map transfer inside Scene_Map
-                // never fires the scene-transition hooks
-                // above, so free the previous map's stale
-                // sequence frames here (never-presented
-                // preloads are protected inside
-                // ringFreeEndedSequences).
-                if (ek !== sceneEnterKey) { sceneEnterKey = ek; sceneEnterAt = now - 1500; try { ringFreeEndedSequences('transfer:' + ek); } catch (e) {} }
+                if (ek !== sceneEnterKey) { sceneEnterKey = ek; sceneEnterAt = now - 1500; }
               } catch (e) {}
               if (n && n !== sceneDumpLastName) {
                 sceneDumpLastName = n;
@@ -1226,13 +1201,6 @@ enum GameImageCache {
                       burstLoads = 0; burstWindow = []; burstPeakPerSec = 0;
                       try { burstScene = currentSceneName(); } catch (e) { burstScene = ''; }
                       sceneTransitionSnapshot('after-' + m, argName || currentSceneName());
-                      // Build 137: the scene being left has
-                      // ended — free its stale sequence
-                      // frames (ringFreeEndedSequences only
-                      // frees prefixes not presented in the
-                      // last 10 s, so the incoming scene's
-                      // preload is untouched).
-                      try { ringFreeEndedSequences('scene-' + m); } catch (e) {}
                     } catch (e) {}
                   }
                   return r;
@@ -1314,72 +1282,6 @@ enum GameImageCache {
           try { sceneHookInstallLine(); } catch (e) {}
         } catch (e) {}
       }
-      // Build 137: nominal-px size of the ring, computed
-      // on demand (the ring is <= ~2400 entries at the
-      // moment of a call; called from ringEnforce and the
-      // heap line). bitmapPx is a hoisted function
-      // declaration, so this may run before its source
-      // position in the file.
-      function ringPxNow() {
-        try {
-          var px = 0;
-          for (var i = 0; i < seqRing.length; i++) {
-            try { px += bitmapPx(seqRing[i]); } catch (e) {}
-          }
-          return px;
-        } catch (e) { return 0; }
-      }
-      // Build 137 (Claude item 3): free the frames of
-      // sequences that have ENDED. A sequence is ended when
-      // its prefix was presented at least once but not in
-      // the last 10 s — the scene/event/map moved on. The
-      // clear is ring-owned (purge state first, like
-      // ringEnforce) so a replay re-requests. Frames whose
-      // prefix was NEVER presented are NOT freed here:
-      // they are the next scene's preload, and freeing them
-      // on a map transfer would empty what the new scene
-      // is about to draw (the build-135 black screen was
-      // exactly this mistake at registry scale). They age
-      // out via ringEnforce + the 25 s grace instead.
-      // Pinned / recently-drawn frames are skipped like in
-      // ringEnforce. Called on scene transitions (push /
-      // goto / pop finally) and on map transfers (the
-      // scene-dump poller, which is the only place that
-      // sees a map change inside Scene_Map).
-      function ringFreeEndedSequences(reason) {
-        try {
-          if (!ringActive || bisectSeqEvictOff) return 0;
-          if (!sceneStartedNow()) return 0;
-          var now = Date.now();
-          var freed = 0;
-          for (var i = seqRing.length - 1; i >= 0; i--) {
-            var cand = seqRing[i];
-            if (!cand) continue;
-            var url = '';
-            try { url = (typeof cand._url === 'string') ? cand._url : ''; } catch (e) {}
-            var parsed = parseSequenceUrl(url);
-            if (!parsed) continue;
-            var lastPres = presentedPrefixAt[parsed.prefix];
-            if (typeof lastPres !== 'number') continue;
-            if (now - lastPres <= 10000) continue;
-            try { if (isBitmapPinned(cand, drawNow())) continue; } catch (e) {}
-            var age = ringDrawAgeMs(cand, now);
-            if (age !== null && age <= RING_DRAW_GUARD_MS) continue;
-            seqRing.splice(i, 1);
-            try {
-              if (!purgeSceneGated() && cand._loadingState === 'loaded' && cand._image && !cand.__canvas) {
-                cand._loadingState = 'purged';
-                purgeClearsTotal++;
-              }
-            } catch (e) {}
-            var f = false;
-            try { f = clearImageAndCanvas(cand, 'ring'); } catch (e) { f = false; }
-            if (f) { freed++; ringClearsTotal++; }
-          }
-          if (freed > 0) { try { send('memory', 'ring scene-end [' + reason + ']: freed ' + freed + ' stale sequence frames'); } catch (e) {} }
-          return freed;
-        } catch (e) { return 0; }
-      }
       function ringEnforce() {
         try {
           startSceneDumpPoller();
@@ -1388,13 +1290,7 @@ enum GameImageCache {
           if (!sceneStartedNow()) { ringSceneStartAt = 0; return; }
           if (!ringSceneStartAt) ringSceneStartAt = Date.now();
           var guard = 0;
-          // Build 137: loop until under BOTH the pixel
-          // budget and the count ceiling (was: count only,
-          // 2400). The guard is per call; ringEnforce runs
-          // on every admission, so a large overshoot
-          // converges over the next admits instead of
-          // freeing 1600 frames in one tick.
-          while ((seqRing.length > RING_MAX_COUNT || ringPxNow() > RING_MAX_PX) && guard++ < 1024) {
+          while (seqRing.length > RING_MAX && guard++ < 256) {
             var now = drawNow();
             var idx = -1;
             for (var i = 0; i < seqRing.length; i++) {
@@ -4549,15 +4445,14 @@ enum GameImageCache {
           // Build 113 ring counters.
           try { out.ringSize = seqRing.length; } catch (e) {}
           try { out.ringClears = ringClearsTotal; } catch (e) {}
-          // Build 137: ring pixel budget + cap split —
-          // ringPx (current ring nominal px), seqPx /
+          // Build 137 (diagnostics kept in build 138): seqPx /
           // exemptPx (last registry sweep's sequence /
-          // exempt px), lookahead cap hits.
-          try { out.ringPx = ringPxNow(); } catch (e) {}
+          // exempt px). ringPx and the lookahead cap hits
+          // were removed with the build-137 revert — their
+          // sources (ringPxNow, the lookahead caps) no
+          // longer exist.
           try { out.seqPx = seqPxLast; } catch (e) {}
           try { out.exemptPx = exemptPxLast; } catch (e) {}
-          try { out.laSceneCapHits = laSceneCapHitsTotal; } catch (e) {}
-          try { out.laReserveCapHits = laReserveCapHitsTotal; } catch (e) {}
           // Build 126: tileset exemption / 'none' reload-marker /
           // evict-log counts (forwarded by GameMemoryDiagnostics).
           try { out.tilesetExempt = tilesetExemptTotal; } catch (e) {}
@@ -4707,21 +4602,6 @@ enum GameImageCache {
       // Logs once per prefix, frame number + count only.
       var LOOKAHEAD_K = 16;
       var LOOKAHEAD_PROTECT_MS = 3000;
-      // Build 137 (Claude item 4): bound lookahead/preload.
-      // laLoaded ran ~3x in the crash sessions (14-15k vs
-      // 4.8k clean) while imagesFreed lagged loads ~12:1.
-      // Two caps, both safe to hit — lookahead is prefetch
-      // only; a capped frame still loads on demand via
-      // loadBitmap when presentation reaches it:
-      // (a) at most 48 lookahead frames outstanding (in
-      // flight + reserved) across all prefixes;
-      // (b) at most 2048 lookahead loads per scene.
-      var LOOKAHEAD_OUTSTANDING_MAX = 48;
-      var LA_PER_SCENE_MAX = 2048;
-      var laLoadedThisScene = 0;
-      var laSceneKey = '';
-      var laSceneCapHitsTotal = 0;
-      var laReserveCapHitsTotal = 0;
       var KNOWN_FRAME_URL_MAX = 30000;
       var knownFrameUrls = (typeof Map !== 'undefined') ? new Map() : null;
       var lookaheadLastByPrefix = {};
@@ -4866,11 +4746,6 @@ enum GameImageCache {
           var it = cache._items[key];
           if (!it || it.bitmap !== bm) return;
           if (it.reservationId) return;
-          // Build 137: cap outstanding lookahead
-          // reservations at 48 — the frontier beyond the
-          // presentation window does not need a reservation
-          // holding its cache entry against _truncateCache.
-          try { if (lookaheadReservations.size >= LOOKAHEAD_OUTSTANDING_MAX) { laReserveCapHitsTotal++; return; } } catch (e) {}
           var id = '__iosrpgmLA:' + url;
           cache.reserve(key, bm, id);
           lookaheadReservations.set(url, { id: id, key: key, prefix: prefix, num: num, at: Date.now() });
@@ -5084,21 +4959,6 @@ enum GameImageCache {
             if (!advanced && !wrapped && !stale) return;
           }
           if (lookaheadInFlight >= LOOKAHEAD_K) return;
-          // Build 137: combined outstanding cap (in flight
-          // + reserved, 48) and per-scene load cap (2048).
-          // A capped trigger does not consume the per-prefix
-          // advance throttle, so the next frame advance can
-          // retry (same pattern as the 12/s execution cap).
-          try {
-            var __out = lookaheadInFlight + (lookaheadReservations ? lookaheadReservations.size : 0);
-            if (__out >= LOOKAHEAD_OUTSTANDING_MAX) { laReserveCapHitsTotal++; return; }
-          } catch (e) {}
-          try {
-            var __skey = '';
-            try { __skey = currentSceneName() + ':' + ((typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : 0); } catch (e) { __skey = currentSceneName() || '?'; }
-            if (__skey !== laSceneKey) { laSceneKey = __skey; laLoadedThisScene = 0; }
-            if (laLoadedThisScene >= LA_PER_SCENE_MAX) { laSceneCapHitsTotal++; return; }
-          } catch (e) {}
           var targets = [];
           var missing = false;
           for (var k = 1; k <= LOOKAHEAD_K; k++) {
@@ -5139,7 +4999,6 @@ enum GameImageCache {
             }
           } finally { lookaheadLoading = false; }
           try { laLoadedTotal += loaded; } catch (e) {}
-          try { laLoadedThisScene += loaded; } catch (e) {}
           if ((loaded + held) > 0 && !lookaheadLoggedPrefixes[prefix]) {
             lookaheadLoggedPrefixes[prefix] = true;
             send('memory', 'lookahead: frame ' + num + ', loaded ' + loaded + ' ahead (held ' + held + ')');
@@ -5460,11 +5319,7 @@ enum GameImageCache {
           // cap target (build 115 log: regPx 2.37B, all of it sequence
           // frames; the loop freed every non-sequence bitmap and
           // emptied the ImageCache, so dialogue/menu bitmaps went
-          // empty). Build 137: that px is now counted in seqPx
-          // (heap line) instead of exemptPx, and the loop's
-          // target excludes it the same way (see the p
-          // computation below) — the ring's pixel budget
-          // (item 1) is what bounds it, not this loop.
+          // empty).
           var exemptPx = 0;
           var seqPx = 0;
           var sceneOwnedPx = 0;
@@ -5522,17 +5377,15 @@ enum GameImageCache {
             if (hot) continue;
             // Build 109 D: sequence bitmaps are never victims
             // on the registry path — the ring owns them
-            // (build 113). Build 137 (Claude item 2): their
-            // px is counted in seqPx, NOT in exemptPx, and
-            // the victim loop's target excludes it too (see
-            // the p computation below). Counting seq px in p
-            // without making seq frames victims would strip
-            // every non-sequence bitmap on every sweep — the
-            // build-115 failure the comment above was
-            // written to prevent. The ring's own pixel
-            // budget (item 1) bounds seq px instead.
+            // (build 113). Build 138: reverted to build-136
+            // behavior — their px counts in exemptPx again
+            // (it was split into seqPx by build 137, whose
+            // ring pixel budget was reverted). seqPx is
+            // still tallied here as a diagnostics-only split
+            // for the heap line; the victim loop's target
+            // (p, below) is exactly build 136's.
             if ((bisectSeqEvictOff || ringActive) && isSeqUrl(b._url)) {
-              try { seqPx += (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; } catch (e) {}
+              try { var __spx = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; exemptPx += __spx; seqPx += __spx; } catch (e) {}
               continue; // Build 113 ring exempt.
             }
             var px = 0;
@@ -5586,11 +5439,7 @@ enum GameImageCache {
           // protected victims are skipped in the loop with
           // their cache keys kept.
           list.sort(compareVictims);
-          // Build 137: the loop's target is the non-sequence,
-          // non-exempt set only — seq px is bounded by the
-          // ring budget (item 1), not by this loop. See the
-          // seqPx note at the seq branch above.
-          var p = rs.px - exemptPx - seqPx;
+          var p = rs.px - exemptPx;
           try { seqPxLast = seqPx; exemptPxLast = exemptPx; } catch (e) {}
           // Build 133 switch I: at most 40 clears per
           // registry sweep (see the flag comment above).
