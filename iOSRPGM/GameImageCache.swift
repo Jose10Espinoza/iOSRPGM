@@ -552,6 +552,15 @@ enum GameImageCache {
       var tilesetCacheId = -2;
       var tilesetUrlSet = null;
       var tilesetNamesList = [];
+      // Build 132: the RAW tilesetNames array, blanks included,
+      // kept alongside the compacted list above. Repair and the
+      // state dump index tm.bitmaps[i] by slot, so a compacted
+      // list misaligns every slot after a blank (tilesetId 75
+      // slot 2 blank: compacted names[2] is Modern_A4 - Walls
+      // while tm.bitmaps[2] is the blank slot — a repair would
+      // load the wrong tileset into slot 2). The compacted
+      // list stays for URL-set/exemption use only.
+      var tilesetRawNamesList = [];
       // Build 130: the previous map's tilesets stay protected
       // until the transfer window closes — the first eviction
       // burst runs during the transfer, before the destination
@@ -593,6 +602,7 @@ enum GameImageCache {
             tilesetCacheId = tid;
             tilesetUrlSet = null;
             tilesetNamesList = [];
+            tilesetRawNamesList = [];
             try {
               var ts = (typeof $dataTilesets !== 'undefined' && $dataTilesets) ? $dataTilesets[tid] : null;
               var names = ts ? ts.tilesetNames : null;
@@ -600,6 +610,10 @@ enum GameImageCache {
                 var s = (typeof Set !== 'undefined') ? new Set() : null;
                 for (var i = 0; i < names.length; i++) {
                   var nm = names[i];
+                  // Build 132: raw list keeps every slot (see
+                  // above); the compacted list and URL set
+                  // take non-blank names only.
+                  tilesetRawNamesList.push(nm);
                   if (typeof nm === 'string' && nm) {
                     tilesetNamesList.push(nm);
                     if (s) s.add('img/tilesets/' + nm + '.png');
@@ -609,8 +623,8 @@ enum GameImageCache {
               }
             } catch (e) {}
           }
-          return { mapId: mid, tilesetId: tid, names: tilesetNamesList, urls: tilesetUrlSet };
-        } catch (e) { return { mapId: -1, tilesetId: -1, names: [], urls: null }; }
+          return { mapId: mid, tilesetId: tid, names: tilesetNamesList, rawNames: tilesetRawNamesList, urls: tilesetUrlSet };
+        } catch (e) { return { mapId: -1, tilesetId: -1, names: [], rawNames: [], urls: null }; }
       }
       function isTilesetUrl(url) {
         try {
@@ -838,10 +852,16 @@ enum GameImageCache {
               });
             }
           } catch (e) {}
-          var names = t.names || [];
+          var names = t.rawNames || t.names || [];
           send('tileset', 'tileset state ' + label + ' mapId=' + t.mapId + ' tilesetId=' + t.tilesetId + ' n=' + names.length);
           for (var i = 0; i < names.length; i++) {
             var nm = names[i];
+            // Build 132: a blank name is an empty tileset
+            // slot — loadTileset returns a ready blank
+            // bitmap and no request is made, so there is no
+            // URL to look up. Say so, instead of the
+            // misleading 'missing' a real absent file gets.
+            if (typeof nm !== 'string' || !nm.trim()) { send('tileset', 'tileset state ' + label + ' img/tilesets/.png (blank slot — no request)'); continue; }
             var key = 'img/tilesets/' + nm + '.png';
             var b = found[key] || null;
             if (!b) { send('tileset', 'tileset state ' + label + ' ' + key + ' missing'); continue; }
@@ -899,6 +919,9 @@ enum GameImageCache {
               // alone cannot heal one that was already emptied.
               // Build 131: install the loadTileset wrap lazily
               // (ImageManager may not exist at script init).
+              // Build 132: install the empty-tileset probe
+              // first, so it sees the wrap's Bitmap.load calls.
+              try { tryInstallEmptyTilesetProbe(); } catch (e) {}
               try { wrapLoadTileset(); } catch (e) {}
               try {
                 if (n === 'Scene_Map') {
@@ -1504,6 +1527,11 @@ enum GameImageCache {
             if (oRef && typeof oRef.deref === 'function') owner = oRef.deref();
           } catch (e) { owner = null; }
           if (!owner) return;
+          // Build 132: the shared empty bitmap (or any
+          // never-requested bitmap) is legitimately empty —
+          // never re-request it. The URL guard below already
+          // skips it (no _url), this is the explicit check.
+          try { if (isSharedEmptyBitmap(owner)) return; } catch (e) {}
           var url = null;
           try { url = owner._url || null; } catch (e) { url = null; }
           if (typeof url !== 'string' || !url) return;
@@ -1572,6 +1600,10 @@ enum GameImageCache {
       function reRequestBitmap(bm, reason) {
         try {
           if (!bm) return false;
+          // Build 132: never re-request the shared empty
+          // bitmap (or any never-requested bitmap). The URL
+          // guard below already skips it (no _url).
+          try { if (isSharedEmptyBitmap(bm)) return false; } catch (e) {}
           var url = null;
           try { url = bm._url || null; } catch (e) { url = null; }
           if (typeof url !== 'string' || !url) return false;
@@ -1725,105 +1757,6 @@ enum GameImageCache {
           C.prototype.drawImage = guarded;
         } catch (e) {}
       })();
-      // Build 132 — client-side throttle for action-sequence
-      // image requests (Claude handoff, build-131 404 burst:
-      // Drill preloads ~230 frames in one burst at up to
-      // 270 req/s; the server's fd limit is 256, so the burst
-      // can starve opens). Bitmap.prototype._requestImage is
-      // wrapped so at most 48 actionSeq requests are in flight
-      // at once; the rest queue in order and start as slots
-      // free (load / error / 15 s safety timeout). Non-sequence
-      // URLs pass through untouched. A ResourceHandler retry
-      // while a job is already queued does not enqueue twice.
-      // Install is lazy (boot timer) because Bitmap may not
-      // exist at script init.
-      var SEQ_THROTTLE_MAX = 48;
-      var seqThrottleInFlight = 0;
-      var seqThrottleQueue = [];
-      var seqThrottleQueuedTotal = 0;
-      var seqThrottlePeakQueued = 0;
-      var seqThrottleLogged = false;
-      var seqThrottleTimer = null;
-      var seqThrottleTries = 0;
-      window.__iosrpgmSeqThrottleStats = function () {
-        try {
-          return { inFlight: seqThrottleInFlight, queued: seqThrottleQueue.length, queuedTotal: seqThrottleQueuedTotal, peakQueued: seqThrottlePeakQueued, max: SEQ_THROTTLE_MAX };
-        } catch (e) { return null; }
-      };
-      function seqThrottlePump() {
-        try {
-          while (seqThrottleInFlight < SEQ_THROTTLE_MAX && seqThrottleQueue.length > 0) {
-            var job = seqThrottleQueue.shift();
-            var bm = job.bm;
-            try { bm.__iosrpgmSeqQueued = false; } catch (e) {}
-            var skip = false;
-            try { skip = (typeof bm.isReady === 'function') && bm.isReady() && bm.width > 1; } catch (e) {}
-            if (skip) continue;
-            seqThrottleInFlight++;
-            seqThrottleStart(job);
-          }
-        } catch (e) {}
-      }
-      function seqThrottleRelease() {
-        try { if (seqThrottleInFlight > 0) seqThrottleInFlight--; } catch (e) {}
-        seqThrottlePump();
-      }
-      function seqThrottleStart(job) {
-        var bm = job.bm, url = job.url, done = false;
-        function fin() { if (done) return; done = true; seqThrottleRelease(); }
-        try {
-          job.orig.call(bm, url);
-          try {
-            if (bm._image) {
-              bm._image.addEventListener('load', fin, { once: true });
-              bm._image.addEventListener('error', fin, { once: true });
-            }
-          } catch (e) {}
-          setTimeout(fin, 15000);
-        } catch (e) { fin(); }
-      }
-      function tryInstallSeqThrottle() {
-        try {
-          if (window.__iosrpgmSeqThrottleInstalled) return true;
-          if (typeof Bitmap === 'undefined' || !Bitmap.prototype || typeof Bitmap.prototype._requestImage !== 'function') {
-            if (!seqThrottleTimer && seqThrottleTries < 300) {
-              seqThrottleTimer = setInterval(function () {
-                seqThrottleTries++;
-                try {
-                  if (tryInstallSeqThrottle()) { clearInterval(seqThrottleTimer); seqThrottleTimer = null; }
-                } catch (e) {}
-                if (seqThrottleTries >= 300 && seqThrottleTimer) { clearInterval(seqThrottleTimer); seqThrottleTimer = null; }
-              }, 100);
-            }
-            return false;
-          }
-          var origRequestImage = Bitmap.prototype._requestImage;
-          Bitmap.prototype._requestImage = function (url) {
-            try {
-              if (!isSeqUrl(url)) return origRequestImage.call(this, url);
-              if (this.__iosrpgmSeqQueued) return;
-              if (seqThrottleInFlight < SEQ_THROTTLE_MAX) {
-                seqThrottleInFlight++;
-                seqThrottleStart({ bm: this, url: url, orig: origRequestImage });
-                return;
-              }
-              this.__iosrpgmSeqQueued = true;
-              seqThrottleQueue.push({ bm: this, url: url, orig: origRequestImage });
-              seqThrottleQueuedTotal++;
-              if (seqThrottleQueue.length > seqThrottlePeakQueued) seqThrottlePeakQueued = seqThrottleQueue.length;
-              if (!seqThrottleLogged) {
-                seqThrottleLogged = true;
-                send('memory', 'seq throttle: queueing actionSeq requests (cap ' + SEQ_THROTTLE_MAX + ')');
-              }
-            } catch (e) {
-              try { return origRequestImage.call(this, url); } catch (e2) {}
-            }
-          };
-          window.__iosrpgmSeqThrottleInstalled = true;
-          return true;
-        } catch (e) { return false; }
-      }
-      window.__iosrpgmInstallSeqThrottle = tryInstallSeqThrottle;
       window.__iosrpgmDrawImageGuardStats = function () {
         try { return JSON.stringify({ skipped: drawImageGuardSkippedTotal, reloaded: imageReloadTotal, installed: drawImageGuardInstalled }); } catch (e) { return null; }
       };
@@ -2741,7 +2674,49 @@ enum GameImageCache {
           return b.__iosrpgmId;
         } catch (e) { return -1; }
       }
+      // Build 132 (Claude review): is this the engine's shared
+      // empty bitmap? MV returns one shared, reserved, ready
+      // blank Bitmap for every blank name
+      // (ImageManager.loadEmptyBitmap(), cached under key
+      // 'empty'): width 0, _loadingState 'none', no _url, no
+      // _image. It must never be treated as a poisoned bitmap,
+      // reloaded, or dropped from the cache — a blank slot is
+      // a legitimate empty slot, not a failed load. The
+      // build-131 wrap misread exactly this object (ready,
+      // width 0) as poisoned and reloaded it as
+      // 'img/tilesets/.png' — the 31x 404. Fallback when the
+      // cache cannot be read: a never-requested bitmap (state
+      // 'none', no URL) is legitimately empty by the same rule.
+      // Never throws.
+      function isSharedEmptyBitmap(bm) {
+        try {
+          if (!bm || typeof bm !== 'object') return false;
+          var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          if (im && im._imageCache) {
+            try {
+              var c = im._imageCache;
+              var empty = null;
+              if (typeof c.get === 'function') { var got = c.get('empty'); empty = (got && got.bitmap) ? got.bitmap : got; }
+              else if (c._items) { var it = c._items['empty']; empty = (it && it.bitmap) ? it.bitmap : it; }
+              if (empty && empty === bm) return true;
+            } catch (e) {}
+          }
+          try {
+            var st = bm._loadingState;
+            var u = bm._url;
+            if (st === 'none' && (u === '' || u === null || typeof u === 'undefined')) return true;
+          } catch (e) {}
+          return false;
+        } catch (e) { return false; }
+      }
       function dropPoisonedFromCache(im, nm, bm) {
+        // Build 132: never build a URL from an empty name,
+        // and never drop the shared empty bitmap. With nm =
+        // '' the path below is 'img/tilesets/.png' (the 404),
+        // and the identity scan would delete the cache's
+        // 'empty' entry holding the shared bitmap itself.
+        try { if (typeof nm !== 'string' || !nm) return false; } catch (e) { return false; }
+        try { if (isSharedEmptyBitmap(bm)) return false; } catch (e) {}
         // Drop BOTH the cache key for this tileset name and any
         // entry holding bm by identity. Never depends on bm._url
         // (empty on a cleared bitmap, which made the build-130
@@ -2773,6 +2748,11 @@ enum GameImageCache {
         } catch (e) { return false; }
       }
       function repairOne(tm, i, nm, bm) {
+        // Build 132: never repair a blank name (no URL exists
+        // to build — 'img/tilesets/.png' is the 404) and never
+        // repair the shared empty bitmap.
+        try { if (typeof nm !== 'string' || !nm) return null; } catch (e) { return null; }
+        try { if (isSharedEmptyBitmap(bm)) return null; } catch (e) {}
         try {
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
           if (!im || !im._imageCache) return null;
@@ -2828,6 +2808,43 @@ enum GameImageCache {
           return counted ? fresh : null;
         } catch (e) { return null; }
       }
+      // Build 132 one-shot probe: find the emitter of any
+      // 'img/tilesets/.png' request definitively. Hooks
+      // Bitmap.load (the call every repair/load path funnels
+      // through) and, the first time a URL ends in
+      // 'img/tilesets/.png', logs the call stack once to the
+      // persistent diagnostics file (kind 'tileset' — first
+      // occurrences land in Documents/iOSRPGM-diagnostics.log
+      // via DebugLog.logDiag). After the build-132 guards the
+      // probe should stay silent; if it fires, the stack
+      // names the emitter. Installed lazily from the poller
+      // next to wrapLoadTileset, and exposed for the harness.
+      var emptyTilesetProbeInstalled = false;
+      var emptyTilesetProbeFired = false;
+      function tryInstallEmptyTilesetProbe() {
+        try {
+          if (emptyTilesetProbeInstalled) return;
+          var B = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : null;
+          if (!B || typeof B.load !== 'function') return;
+          if (B.load.__iosrpgmEmptyProbe) { emptyTilesetProbeInstalled = true; return; }
+          emptyTilesetProbeInstalled = true;
+          var origLoad = B.load;
+          var wrappedLoad = function (url) {
+            try {
+              if (!emptyTilesetProbeFired && typeof url === 'string' && /img\/tilesets\/\.png$/.test(url)) {
+                emptyTilesetProbeFired = true;
+                var stk = '';
+                try { stk = String(new Error().stack || ''); } catch (e) {}
+                send('tileset', 'empty-tileset probe: Bitmap.load img/tilesets/.png stack=' + stk);
+              }
+            } catch (e) {}
+            return origLoad.apply(this, arguments);
+          };
+          try { wrappedLoad.__iosrpgmEmptyProbe = true; } catch (e) {}
+          B.load = wrappedLoad;
+        } catch (e) {}
+      }
+      try { window.__iosrpgmInstallEmptyTilesetProbe = tryInstallEmptyTilesetProbe; } catch (e) {}
       // Build 131 belt-and-braces: wrap ImageManager.loadTileset so
       // it never returns a ready-but-empty bitmap. If the engine
       // hands back a poisoned object, repair it in place (when it
@@ -2843,10 +2860,35 @@ enum GameImageCache {
           var orig = im.loadTileset;
           loadTilesetWrapped = true;
           im.loadTileset = function (name) {
+            // Build 132 (Claude review): a blank tileset name
+            // is an empty slot in Tilesets.json, not a failed
+            // load. MV's own contract returns the shared empty
+            // bitmap for it (ImageManager.loadBitmap(folder,
+            // '') -> loadEmptyBitmap(), cached under key
+            // 'empty') with no request at all — return that
+            // object. The build-131 wrap returned the
+            // engine's bitmap into the poisoned check below,
+            // which misread the shared empty bitmap (ready,
+            // width 0, state 'none', no _url/_image) as
+            // poisoned and reloaded it as 'img/tilesets/.png'
+            // (the 31x 404). Non-string names (null /
+            // undefined) are the same blank slot.
+            try {
+              if (typeof name !== 'string' || !name.trim()) {
+                try { if (typeof im.loadEmptyBitmap === 'function') return im.loadEmptyBitmap(); } catch (e0) {}
+                var b0 = null;
+                try { b0 = orig.call(im, name); } catch (e1) { return b0; }
+                return b0;
+              }
+            } catch (e) {}
             var b = null;
             try { b = orig.call(im, name); } catch (e) { return b; }
             try {
               if (!b) return b;
+              // Build 132: the shared empty bitmap (or any
+              // never-requested bitmap: no _url, state 'none')
+              // is legitimately empty — never reload it.
+              try { if (isSharedEmptyBitmap(b)) return b; } catch (e) {}
               var ready = (typeof b.isReady === 'function') ? b.isReady() : false;
               if (!ready) return b;
               var empty = false;
@@ -2868,7 +2910,10 @@ enum GameImageCache {
               var BitmapCtor2 = null;
               try { BitmapCtor2 = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : (typeof Bitmap !== 'undefined' ? Bitmap : null); } catch (e) {}
               var fresh2 = null;
-              try { if (BitmapCtor2 && typeof BitmapCtor2.load === 'function') fresh2 = BitmapCtor2.load('img/tilesets/' + name + '.png'); } catch (e) {}
+              // Build 132: never build a URL from an empty
+              // name — the early return above already covers
+              // it, this is the belt-and-braces.
+              try { if (name && BitmapCtor2 && typeof BitmapCtor2.load === 'function') fresh2 = BitmapCtor2.load('img/tilesets/' + name + '.png'); } catch (e) {}
               return fresh2 || b;
             } catch (e) { return b; }
           };
@@ -2882,7 +2927,13 @@ enum GameImageCache {
           if (!im || typeof im.loadTileset !== 'function') return 0;
           try { wrapLoadTileset(); } catch (e) {}
           var t = currentTilesets();
-          var names = t.names || [];
+          // Build 132: index by the RAW tilesetNames array —
+          // the compacted list misaligns tm.bitmaps[i] after
+          // any blank slot (tilesetId 75 slot 2 blank would
+          // get Modern_A4 - Walls loaded into slot 2). Blank
+          // slots are skipped below, and a bitmap that IS the
+          // shared empty bitmap is legitimate, never poisoned.
+          var names = t.rawNames || t.names || [];
           var repaired = 0;
           var n = Math.min(tm.bitmaps.length, names.length);
           for (var i = 0; i < n; i++) {
@@ -2891,6 +2942,7 @@ enum GameImageCache {
             var bm = null;
             try { bm = tm.bitmaps[i]; } catch (e) {}
             if (!bm) continue;
+            try { if (isSharedEmptyBitmap(bm)) continue; } catch (e) {}
             var ready = false;
             try { ready = (typeof bm.isReady === 'function') ? bm.isReady() : false; } catch (e) {}
             if (!ready) continue;
@@ -2930,6 +2982,12 @@ enum GameImageCache {
               try {
                 var rb = tm.bitmaps[ri];
                 if (!rb) continue;
+                // Build 132: a blank slot (no name) and the
+                // shared empty bitmap in it are legitimately
+                // empty — they must not trigger a retry, or
+                // every map with a blank slot would burn all
+                // 3 retries on a slot that can never fill.
+                try { if (!names[ri] || isSharedEmptyBitmap(rb)) continue; } catch (e) {}
                 var rdy = (typeof rb.isReady === 'function') ? rb.isReady() : false;
                 if (!rdy) continue;
                 var rw = (typeof rb.width === 'number') ? rb.width : -1;
@@ -3761,9 +3819,6 @@ enum GameImageCache {
           // Build 130 fix 2: tilemap repairs (ready-but-empty
           // tileset bitmaps replaced with fresh loadTileset).
           try { out.tilemapRepairs = tilemapRepairTotal; } catch (e) {}
-          // Build 132: actionSeq request throttle queue.
-          try { out.seqThrottleQueued = seqThrottleQueuedTotal; } catch (e) {}
-          try { out.seqThrottlePeak = seqThrottlePeakQueued; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
           // heap line never mixes sampling instants (Claude
@@ -5306,10 +5361,6 @@ enum GameImageCache {
           // (free-on-delete). The sweep retries the install
           // if ImageCache was not defined yet.
           try { tryInstallTruncateHook(); } catch (e) {}
-          // Build 132 — cap simultaneous actionSeq image
-          // requests (retries itself if Bitmap is not defined
-          // yet).
-          try { tryInstallSeqThrottle(); } catch (e) {}
           try { tryInstallClearHook(); } catch (e) {}
           window.__iosrpgmInstallBitmapWrap = tryInstallBitmapWrap;
           // Build 102 — harness hook for the blt touch hook

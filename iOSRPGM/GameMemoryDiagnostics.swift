@@ -347,9 +347,6 @@ enum GameMemoryDiagnostics {
               if (typeof ps.menuExempt === 'number') out.menuExempt = ps.menuExempt;
               // Build 130 fix 2: tilemap repairs.
               if (typeof ps.tilemapRepairs === 'number') out.tilemapRepairs = ps.tilemapRepairs;
-              // Build 132: actionSeq request throttle queue.
-              if (typeof ps.seqThrottleQueued === 'number') out.seqThrottleQueued = ps.seqThrottleQueued;
-              if (typeof ps.seqThrottlePeak === 'number') out.seqThrottlePeak = ps.seqThrottlePeak;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -499,10 +496,6 @@ enum GameMemoryDiagnostics {
         // Build 130 fix 2: tilemap repairs (ready-but-empty
         // tileset bitmaps replaced with fresh loadTileset).
         let tilemapRepairs: Int?
-        // Build 132: actionSeq request throttle queue (total
-        // queued, peak queue depth).
-        let seqThrottleQueued: Int?
-        let seqThrottlePeak: Int?
         // Build 109: bisect state + instrumentation (nil when
         // the sweeper is not installed yet, or the page predates
         // build 109). snapAt is the JS snapshot timestamp (ms),
@@ -602,8 +595,6 @@ enum GameMemoryDiagnostics {
             cacheKeyDeleted: count("cacheKeyDeleted"),
             menuExempt: count("menuExempt"),
             tilemapRepairs: count("tilemapRepairs"),
-            seqThrottleQueued: count("seqThrottleQueued"),
-            seqThrottlePeak: count("seqThrottlePeak"),
             snapAt: count("snapAt"),
             bisectState: str("bisect"),
             clearRegistry: count("clearRegistry"),
@@ -796,9 +787,6 @@ enum GameMemoryDiagnostics {
         if let v = reading.menuExempt { parts.append("menuExempt=\(v)") }
         // Build 130 fix 2: tilemap repairs.
         if let v = reading.tilemapRepairs { parts.append("tilemapRepairs=\(v)") }
-        // Build 132: actionSeq request throttle queue.
-        if let v = reading.seqThrottleQueued { parts.append("seqThrottleQueued=\(v)") }
-        if let v = reading.seqThrottlePeak { parts.append("seqThrottlePeak=\(v)") }
         // Build 109: bisect + instrumentation, appended after
         // the build-107 group. bisect is the switch state
         // (feature on/OFF), snapAt the atomic snapshot time.
