@@ -343,6 +343,8 @@ enum GameMemoryDiagnostics {
               // Build 128 fix 1: engine-cache keys deleted on
               // registry clears.
               if (typeof ps.cacheKeyDeleted === 'number') out.cacheKeyDeleted = ps.cacheKeyDeleted;
+              // Build 129: menu-scene exemption count.
+              if (typeof ps.menuExempt === 'number') out.menuExempt = ps.menuExempt;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -487,6 +489,8 @@ enum GameMemoryDiagnostics {
         // Build 128 fix 1: engine-cache keys deleted on
         // registry clears.
         let cacheKeyDeleted: Int?
+        // Build 129: menu-scene exemption count.
+        let menuExempt: Int?
         // Build 109: bisect state + instrumentation (nil when
         // the sweeper is not installed yet, or the page predates
         // build 109). snapAt is the JS snapshot timestamp (ms),
@@ -584,6 +588,7 @@ enum GameMemoryDiagnostics {
             noneMarked: count("noneMarked"),
             evictLogged: count("evictLogged"),
             cacheKeyDeleted: count("cacheKeyDeleted"),
+            menuExempt: count("menuExempt"),
             snapAt: count("snapAt"),
             bisectState: str("bisect"),
             clearRegistry: count("clearRegistry"),
@@ -772,6 +777,8 @@ enum GameMemoryDiagnostics {
         // Build 128 fix 1: engine-cache keys deleted on
         // registry clears.
         if let v = reading.cacheKeyDeleted { parts.append("cacheKeyDeleted=\(v)") }
+        // Build 129: menu-scene exemption count.
+        if let v = reading.menuExempt { parts.append("menuExempt=\(v)") }
         // Build 109: bisect + instrumentation, appended after
         // the build-107 group. bisect is the switch state
         // (feature on/OFF), snapAt the atomic snapshot time.

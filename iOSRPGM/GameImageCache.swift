@@ -608,6 +608,54 @@ enum GameImageCache {
           return t.urls.has(u);
         } catch (e) { return false; }
       }
+      // Build 129 — menu-scene protection. The build-128
+      // log proved Menu__layer_gif cleared 94x while
+      // Scene_Menu was the current scene: the working-set
+      // exemption covers map tilesets, but the menu's GIF
+      // frames sit in Drill's preload arrays, not on the
+      // display list, so the live walk (__iosrpgmLiveBitmaps)
+      // misses every frame except the one currently
+      // assigned to a sprite. A URL exemption is the only
+      // cover that does not depend on the walk: while a
+      // menu scene is current, or within 30 s after one
+      // (the menu->map transition, where the closing menu
+      // still holds its bitmaps), img/Menu__* and
+      // img/system/ bitmaps are never eviction victims on
+      // any path (registry, cache, truncate). Menu scenes
+      // are Scene_MenuBase and its subclasses; any scene
+      // name containing 'Menu' counts too (plugin menu
+      // scenes). menuExemptTotal is forwarded to the heap
+      // line like tilesetExempt.
+      var MENU_SCENE_WINDOW_MS = 30000;
+      var lastMenuSceneAt = 0;
+      var menuExemptTotal = 0;
+      function isMenuSceneName(n) {
+        try {
+          if (!n || typeof n !== 'string') return false;
+          if (n.indexOf('Menu') !== -1) return true;
+          return n === 'Scene_Item' || n === 'Scene_Skill' || n === 'Scene_Equip' ||
+            n === 'Scene_Status' || n === 'Scene_Options' || n === 'Scene_Save' ||
+            n === 'Scene_Load' || n === 'Scene_GameEnd' || n === 'Scene_File';
+        } catch (e) { return false; }
+      }
+      function menuSceneRecent() {
+        try {
+          var n = currentSceneName();
+          if (isMenuSceneName(n)) { lastMenuSceneAt = Date.now(); return true; }
+          if (lastMenuSceneAt && (Date.now() - lastMenuSceneAt) < MENU_SCENE_WINDOW_MS) return true;
+        } catch (e) {}
+        return false;
+      }
+      function isMenuProtectedUrl(url) {
+        try {
+          if (typeof url !== 'string' || !url) return false;
+          var u = url;
+          try { u = decodeURIComponent(u); } catch (e) {}
+          var at = u.indexOf('img/');
+          if (at >= 0) u = u.slice(at);
+          return u.indexOf('img/Menu__') === 0 || u.indexOf('img/system/') === 0;
+        } catch (e) { return false; }
+      }
       // Build 126 — one eviction-context line: scene, map id,
       // tileset id + names. Throttled to 1 per 5 s (the
       // truncate hook runs per cache add); returns '' when
@@ -693,6 +741,8 @@ enum GameImageCache {
           try { ls = liveSetFresh(); } catch (e) { ls = null; }
           if (!ls || typeof ls.forEach !== 'function') { send('scenedump', 'scene dump ' + label + ': no live set'); return; }
           var total = 0, bad = 0, lines = [];
+          var urlBacked = 0, poisoned = 0, loading = 0;
+          var poisonedByFolder = {};
           ls.forEach(function (b) {
             try {
               total++;
@@ -702,6 +752,24 @@ enum GameImageCache {
               var rdy = (typeof b.isReady === 'function') ? b.isReady() : null;
               // Build 119b: only URL-backed bitmaps can be the missing picture;
               // `new Bitmap(w,h)` ones (state 'none', no url) are window/sprite canvases.
+              if (b._url) {
+                urlBacked++;
+                if (rdy === true && !hasImg && !hasCv) {
+                  // Build 129: poisoned = ready but empty — the state that draws blank (a loading bitmap is not ready, a canvas bitmap has no URL).
+                  poisoned++;
+                  try {
+                    var __u = b._url;
+                    try { __u = decodeURIComponent(__u); } catch (e) {}
+                    var __at = __u.indexOf('img/');
+                    if (__at >= 0) __u = __u.slice(__at);
+                    var __parts = __u.split('/');
+                    var __folder = (__parts.length >= 2) ? (__parts[0] + '/' + __parts[1]) : __u;
+                    poisonedByFolder[__folder] = (poisonedByFolder[__folder] || 0) + 1;
+                  } catch (e) {}
+                } else if (rdy === false) {
+                  loading++;
+                }
+              }
               if (b._url && ((!hasImg && !hasCv) || st !== 'loaded' || rdy === false)) {
                 bad++;
                 if (lines.length < 25) lines.push((b._url || '(no url)') + ' state=' + st + ' ready=' + rdy + ' img=' + hasImg + ' cv=' + hasCv + ' ' + b.width + 'x' + b.height);
@@ -709,6 +777,14 @@ enum GameImageCache {
             } catch (e) {}
           });
           send('scenedump', 'scene dump ' + label + ': live=' + total + ' empty/notready=' + bad);
+          // Build 129: per-menu summary — poisoned vs ok counts and which folder the poisoned ones are in (the build-128 menu dumps listed individual bitmaps only via suppressed repeats; this line survives retention as one line per dump).
+          try {
+            if (label.indexOf('Scene_Menu') === 0) {
+              var __folders = [];
+              for (var __fk in poisonedByFolder) { try { __folders.push(__fk + ':' + poisonedByFolder[__fk]); } catch (e) {} }
+              send('scenedump', 'scene dump ' + label + ' menu: poisoned=' + poisoned + ' loading=' + loading + ' ok=' + (urlBacked - bad) + ' folders={' + __folders.join(',') + '}');
+            }
+          } catch (e) {}
           for (var i = 0; i < lines.length; i++) send('scenedump', 'scene dump ' + label + ' #' + i + ': ' + lines[i]);
         } catch (e) {}
       }
@@ -756,6 +832,8 @@ enum GameImageCache {
             try {
               var n = currentSceneName();
               var now = Date.now();
+              // Build 129: keep the menu-scene recency stamp fresh while a menu scene is current, so the menu exemption's 30 s window measures from the menu's last frame even when no eviction runs between scene changes.
+              try { if (isMenuSceneName(n)) lastMenuSceneAt = now; } catch (e) {}
               try {
                 var mid = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : 0;
                 var ek = n + ':' + mid;
@@ -983,13 +1061,31 @@ enum GameImageCache {
           var origClear = B.prototype._clearImgInstance;
           var wrappedClear = function () {
             var before = poolLenNow();
-            var r = origClear.apply(this, arguments);
+            // Build 129 fix 4: idempotent clear. The engine's
+            // _clearImgInstance dereferences this._image
+            // unguarded (this._image.src = ''), so a second
+            // clear — or a clear of a canvas bitmap, whose
+            // _image is null by design — throws. Skip the
+            // original when there is no image to clear.
+            var hadImage = false;
+            try { hadImage = !!this._image; } catch (e) { hadImage = false; }
+            var r = undefined;
+            if (hadImage) {
+              r = origClear.apply(this, arguments);
+            }
             try {
               clearImgCallsTotal++;
               var after = poolLenNow();
               if (before >= 0 && after > before) poolPushTotal += (after - before);
               if (after >= 0) poolLenLast = after;
               if (!inOurClear) clearPathCounts.engine++;
+            } catch (e) {}
+            // Build 129 fix 4: never leave a URL-backed
+            // bitmap with _image null after a clear (see
+            // clearImageAndCanvas — same reason). Canvas
+            // bitmaps (no _url) keep _image null by design.
+            try {
+              if (!this._image && typeof this._url === 'string' && this._url) this._image = new Image();
             } catch (e) {}
             return r;
           };
@@ -1247,16 +1343,12 @@ enum GameImageCache {
       function maybeReloadClearedImage(image) {
         // Build 111 F: tag recovery inert — the engine
         // re-requests purged bitmaps itself.
-        // Build 126: EXCEPT bitmaps evicted while in use and
-        // marked 'none' (see clearImageAndCanvas): those were
-        // cleared by OUR eviction, not the engine, and the
-        // guard re-fetch is the only path that restores their
-        // pixels mid-scene — the engine never re-requests a
-        // 'none' bitmap (loadBitmap only decode()s when
-        // !isReady(), and isReady() is true for 'none').
-        var reloadNone = false;
-        try { reloadNone = !!image.__iosrpgmReloadNone; } catch (e) {}
-        if (bisectPurgeFix && !reloadNone) return;
+        // Build 129: the build-126 'none' exception is gone
+        // with the 'none' marking itself (see
+        // clearImageAndCanvas) — no bitmap is ever marked
+        // 'none' now, so there is no 'none'-marked bitmap
+        // for this path to rescue.
+        if (bisectPurgeFix) return;
         try {
           var url = null;
           try { url = image.__iosrpgmReloadUrl || null; } catch (e) { url = null; }
@@ -1411,6 +1503,57 @@ enum GameImageCache {
           } catch (e) {}
           try { touchRegistryBitmap(owner); } catch (e) {}
         } catch (e) {}
+      }
+      // Build 129 fix 3: re-request a cleared bitmap's image
+      // into the SAME bitmap object, via the engine's own
+      // _requestImage (state 'requesting' -> _onLoad ->
+      // decode() -> 'loaded'; decode() rebuilds the
+      // BaseTexture from the new image when the bitmap has
+      // no canvas yet, and _callLoadListeners refreshes the
+      // holding sprite's texture). Same guards as the build-
+      // 128 guard reload: URL present, state 'loaded' (a
+      // 'purged' bitmap re-requests via the engine, a
+      // 'requesting' one is already loading), 2 s per-bitmap
+      // cooldown + per-URL clear-loop cooldown, so a still-
+      // empty frame cannot spin. Counts into
+      // imageReloadTotal (heap guardReloaded), first 20
+      // logged. Used by the clear-time recovery in
+      // clearImageAndCanvas; the draw-guard reload
+      // (reloadEmptyReadyBitmap) keeps its own element-based
+      // path and shares the cooldown stamp.
+      function reRequestBitmap(bm, reason) {
+        try {
+          if (!bm) return false;
+          var url = null;
+          try { url = bm._url || null; } catch (e) { url = null; }
+          if (typeof url !== 'string' || !url) return false;
+          var st = null;
+          try { st = bm._loadingState; } catch (e) { st = null; }
+          if (st !== 'loaded') return false;
+          var now = Date.now();
+          try {
+            var last = bm.__iosrpgmGuardReloadAt || 0;
+            if (now - last < 2000) return false;
+          } catch (e) {}
+          try {
+            var cd = clearLoopCooldownUntil[url];
+            if (typeof cd === 'number' && now < cd) return false;
+          } catch (e) {}
+          try { bm.__iosrpgmGuardReloadAt = now; } catch (e) {}
+          try {
+            if (typeof bm._requestImage === 'function') bm._requestImage(url);
+            else return false;
+          } catch (e) { return false; }
+          try { imageReloadTotal++; } catch (e) {}
+          try {
+            if (guardReloadLogCount < 20) {
+              guardReloadLogCount++;
+              send('memory', 'clear: re-requesting live bitmap ' + url + ' (' + (reason || '') + ')');
+            }
+          } catch (e) {}
+          try { touchRegistryBitmap(bm); } catch (e) {}
+          return true;
+        } catch (e) { return false; }
       }
       var drawImageGuardInstalled = false;
       (function installDrawImageGuard() {
@@ -2521,6 +2664,14 @@ enum GameImageCache {
           }
         } catch (e) {}
         var freed = false;
+        // Build 129 fix 3: remember whether this bitmap was
+        // a loaded, image-backed bitmap before the clear, so
+        // a still-live one can be re-requested below. (Never
+        // 'none' — see the fix-3 note at the re-request.)
+        var __clearHadImage = false;
+        var __clearWasLoaded = false;
+        try { __clearHadImage = !!bm._image; } catch (e) {}
+        try { __clearWasLoaded = (bm._loadingState === 'loaded'); } catch (e) {}
         try {
           var cv = null;
           try { cv = bm.__canvas || null; } catch (e) { cv = null; }
@@ -2567,15 +2718,22 @@ enum GameImageCache {
             } catch (e) {}
             // Build 128 fix 1: BEFORE _clearImgInstance
             // nulls bm._image (below), delete this bitmap's
-            // engine cache entry and mark it 'none' — the
-            // build-126 'none' marking ran AFTER the clear,
-            // when bm._image was already null, so it never
-            // fired (noneMarked stayed 0 in builds 126/127)
-            // and the poisoned bitmap stayed cached. The
-            // next loadBitmap now creates a fresh Bitmap.
-            // Sequence bitmaps and ring clears are excluded
-            // (F purge / the ring own those); an already-
-            // 'purged' bitmap keeps 'purged'.
+            // engine cache entry so the next loadBitmap
+            // creates a fresh Bitmap instead of returning the
+            // emptied one. Sequence bitmaps and ring clears
+            // are excluded (F purge / the ring own those).
+            // Build 129: the 'none' marking that used to sit
+            // here is REMOVED (Claude's correction to the
+            // build-128 proposal): MV isReady() returns true
+            // for 'loaded' AND 'none' (rpg_core.js:955), so a
+            // bitmap marked 'none' looks ready, draws empty,
+            // and is never re-requested — exactly the
+            // build-128 menu dumps (state=none ready=true
+            // img=false 1x1, noneMarked=250). A cleared
+            // bitmap keeps state 'loaded' now; the next
+            // consumer gets a fresh Bitmap via the deleted
+            // cache key, and a still-live holder is
+            // re-requested below instead.
             try {
               if (path !== 'ring' && !isSeqUrl(bm._url) &&
                   (bm._loadingState === 'loaded' || bm._loadingState === 'none')) {
@@ -2584,39 +2742,64 @@ enum GameImageCache {
                 if (__keyDeleted) {
                   try { clearPathCounts.cache++; cacheKeyDeletedTotal++; } catch (e) {}
                 }
-                if (bm._loadingState === 'loaded') bm._loadingState = 'none';
-                noneMarkedTotal++;
                 try { bm._image.__iosrpgmReloadUrl = bm._url || ''; } catch (e) {}
-                try { bm._image.__iosrpgmReloadNone = true; } catch (e) {}
                 try { bm._image.__iosrpgmReloading = false; } catch (e) {}
                 try { if (typeof WeakRef !== 'undefined') bm._image.__iosrpgmOwnerRef = new WeakRef(bm); } catch (e) {}
               }
             } catch (e) {}
+            // Build 129 fix 4: idempotent clear. The engine's
+            // _clearImgInstance dereferences this._image
+            // unguarded (this._image.src = ''), so calling it
+            // on an already-cleared bitmap throws — skip it
+            // when there is no image to clear.
             if (typeof bm._clearImgInstance === 'function') {
-              inOurClear = true;
-              try { bm._clearImgInstance(); } finally { inOurClear = false; }
+              if (bm._image) {
+                inOurClear = true;
+                try { bm._clearImgInstance(); } finally { inOurClear = false; }
+              }
+              // Build 129 fix 4: never leave a URL-backed
+              // bitmap with _image null after a clear. Plugin
+              // code (CBR_imgFusion check:
+              // bitmap._image.removeEventListener) and the
+              // engine's own _onLoad/decode touch _image
+              // unguarded — null throws TypeError (build-128
+              // run1). A detached new Image() (no src) is
+              // harmless: hasImg checks require src, isReady()
+              // ignores _image, and _requestImage replaces it
+              // outright. Canvas bitmaps (no _url) keep
+              // _image null by design — their width getter
+              // falls back to _canvas.width, which a detached
+              // Image would break (width 0).
+              try { if (!bm._image && typeof bm._url === 'string' && bm._url) bm._image = new Image(); } catch (e) {}
             }
             else { try { bm._image.src = ''; } catch (e2) {} }
             freed = true;
           }
         } catch (e) {}
-        // Build 126/128: fallback for the no-_clearImgInstance
-        // path, where bm._image survives the clear above.
-        // The primary 'none' marking now runs BEFORE
-        // _clearImgInstance (which nulls bm._image, so this
-        // block never fired in builds 126/127 — noneMarked
-        // stayed 0). Only state 'loaded' reaches here now:
-        // a bitmap already marked 'none' keeps its tag.
+        // Build 129 fix 3: a cleared bitmap still referenced
+        // by a live sprite — or a menu-scene bitmap, whose
+        // GIF frames sit in Drill's preload arrays rather
+        // than the live set — must not stay empty.
+        // Re-request its image into the SAME bitmap via
+        // _requestImage (see reRequestBitmap), so sprites
+        // holding it redraw on load. Never mark 'none' (see
+        // above). Sequence/ring clears are excluded.
         try {
-          if (freed && path !== 'ring' && !isSeqUrl(bm._url) &&
-              bm._loadingState === 'loaded' && bm._image) {
-            bm._loadingState = 'none';
-            noneMarkedTotal++;
-            try { bm._image.__iosrpgmReloadUrl = bm._url || ''; } catch (e) {}
-            try { bm._image.__iosrpgmReloadNone = true; } catch (e) {}
-            try { if (typeof WeakRef !== 'undefined') bm._image.__iosrpgmOwnerRef = new WeakRef(bm); } catch (e) {}
+          if (freed && __clearHadImage && __clearWasLoaded && path !== 'ring' && !isSeqUrl(bm._url)) {
+            var __liveRef = false;
+            try { var __ls2 = liveSetFresh(); if (__ls2 && __ls2.has(bm)) __liveRef = true; } catch (e) {}
+            if (!__liveRef) { try { if (isMenuProtectedUrl(bm._url) && menuSceneRecent()) __liveRef = true; } catch (e) {} }
+            if (__liveRef) reRequestBitmap(bm, 'clear:' + path);
           }
         } catch (e) {}
+        // Build 129 fix 4: never leave a URL-backed bitmap
+        // with _image null after ANY clear path in this
+        // function — including the canvas-only branch above,
+        // where the image block never ran (a previously
+        // cleared bitmap still has its canvas). Same reason
+        // as the detached Image at the _clearImgInstance
+        // call; canvas bitmaps (no _url) are untouched.
+        try { if (bm._url && !bm._image) bm._image = new Image(); } catch (e) {}
         // Build 126: log EVERY clear (URL, path, scene) on
         // the reserved 'evictlog' quota — the 125 tilesets
         // were emptied by a path the 15-cap non-seq log never
@@ -3043,6 +3226,11 @@ enum GameImageCache {
           try { out.tilesetExempt = tilesetExemptTotal; } catch (e) {}
           try { out.noneMarked = noneMarkedTotal; } catch (e) {}
           try { out.evictLogged = evictLogTotal; } catch (e) {}
+          // Build 129: menu-scene exemption count. (noneMarked
+          // stays 0 by design now — build 129 never marks
+          // 'none'; the counter is kept so the heap line proves
+          // it.)
+          try { out.menuExempt = menuExemptTotal; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
           // heap line never mixes sampling instants (Claude
@@ -3658,6 +3846,9 @@ enum GameImageCache {
             try { liveSet = window.__iosrpgmLiveBitmaps(); } catch (e) { liveSet = null; }
             if (liveSet) { try { sweepLiveCount = liveSet.size; } catch (e) { sweepLiveCount = 0; } }
           }
+          // Build 129: menu-scene recency, read once per eviction.
+          var menuRecent = false;
+          try { menuRecent = menuSceneRecent(); } catch (e) { menuRecent = false; }
           var items = cache._items || null;
           if (items) {
             var list = [];
@@ -3669,6 +3860,10 @@ enum GameImageCache {
               // Build 126: current map's tilesets are never
               // eviction victims (build-125 poisoned tilesets).
               if (isTilesetUrl(k)) continue;
+              // Build 129: menu-scene bitmaps are never
+              // eviction victims while a menu scene is current
+              // or recent (see evictRegistryToCap).
+              if (menuRecent && isMenuProtectedUrl(k)) { try { menuExemptTotal++; } catch (e) {} continue; }
               // Build 109 D: sequence entries are never
               // eviction victims (entry kept, image kept).
               if ((bisectSeqEvictOff || ringActive) && isSeqUrl(k)) continue; // Build 113 ring exempt.
@@ -3700,6 +3895,8 @@ enum GameImageCache {
               var deleted = false;
               try { deleted = delete items[list[i].key]; } catch (e) { deleted = false; }
               if (!deleted) continue;
+              // Build 129 fix 2: count the key deletion (see evictRegistryToCap).
+              try { cacheKeyDeletedTotal++; } catch (e) {}
               try { var dr = destroyBitmap(list[i].bm, liveSet, canvasMode, 'cache'); if (dr === 'texture') sweepDestroyed++; else if (dr === 'canvas') sweepCanvasFreed++; else if (dr === 'image') sweepImagesFreed++; } catch (e) {}
               n--; p -= list[i].px; evicted++;
             }
@@ -3718,6 +3915,10 @@ enum GameImageCache {
               // Build 126: current map's tilesets are never
               // eviction victims (build-125 poisoned tilesets).
               if (isTilesetUrl(kk)) return;
+              // Build 129: menu-scene bitmaps are never
+              // eviction victims while a menu scene is current
+              // or recent (see evictRegistryToCap).
+              if (menuRecent && isMenuProtectedUrl(kk)) { try { menuExemptTotal++; } catch (e) {} return; }
               if ((bisectSeqEvictOff || ringActive) && isSeqUrl(kk)) return; // Build 109 D / 113 ring.
               var bm2 = (v && v.bitmap) ? v.bitmap : v;
               var rdy2 = true;
@@ -3739,6 +3940,8 @@ enum GameImageCache {
               var didDelete = false;
               try { didDelete = cache.delete(mzList[j].key); } catch (e) { didDelete = false; }
               if (!didDelete) continue;
+              // Build 129 fix 2: count the key deletion (see evictRegistryToCap).
+              try { cacheKeyDeletedTotal++; } catch (e) {}
               try { var dr2 = destroyBitmap(mzList[j].bm, liveSet, canvasMode, 'cache'); if (dr2 === 'texture') sweepDestroyed++; else if (dr2 === 'canvas') sweepCanvasFreed++; else if (dr2 === 'image') sweepImagesFreed++; } catch (e) {}
               evicted++; over--;
             }
@@ -3841,6 +4044,11 @@ enum GameImageCache {
           // the verification cannot drift from the decision.
           var tsSeen = 0, tsLive = 0, tsEx = 0;
           var tsMissed = [];
+          // Build 129: menu-scene recency, read once per
+          // eviction (menuSceneRecent refreshes the stamp
+          // while a menu scene is current).
+          var menuRecent = false;
+          try { menuRecent = menuSceneRecent(); } catch (e) { menuRecent = false; }
           for (var i = 0; i < bitmapRegistry.length; i++) {
             var b = null;
             try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
@@ -3883,6 +4091,15 @@ enum GameImageCache {
             // is exempt from the cap target like sequence px.
             if (isTilesetUrl(b._url)) {
               try { exemptPx += px; tilesetExemptTotal++; tsEx++; } catch (e) {}
+              continue;
+            }
+            // Build 129: menu-scene bitmaps are never victims
+            // while a menu scene is current or within 30 s of
+            // one (build-128: Menu__layer_gif cleared 94x
+            // while Scene_Menu was current). Their px is
+            // exempt from the cap target like tileset px.
+            if (menuRecent && isMenuProtectedUrl(b._url)) {
+              try { exemptPx += px; menuExemptTotal++; } catch (e) {}
               continue;
             }
             // Build 120b: scene-owned working set is not a victim.
@@ -3938,6 +4155,8 @@ enum GameImageCache {
                     evicted++;
                     sweepRegEvicted++;
                     try { regEvictedTotal++; } catch (e) {}
+                    // Build 129 fix 2: count the deletion here, where it actually happens — the build-128 counter in clearImageAndCanvas only fired when the key still existed at clear time, which the registry path had usually already deleted (cacheKeyDeleted stayed 0 in build 128).
+                    try { cacheKeyDeletedTotal++; } catch (e) {}
                   }
                 } catch (e) {}
               }
@@ -4303,6 +4522,9 @@ enum GameImageCache {
               var canvasMode = !isTextureGCReadable();
               var liveSet = null;
               if (canvasMode) { try { liveSet = liveSetFresh(); } catch (e) { liveSet = null; } }
+              // Build 129: menu-scene recency, read once per truncation.
+              var menuRecent = false;
+              try { menuRecent = menuSceneRecent(); } catch (e) { menuRecent = false; }
               var truncateFreedAny = false;
               for (var key in before) {
                 try {
@@ -4312,6 +4534,10 @@ enum GameImageCache {
                   // Build 126: current map's tilesets are never
                   // freed here (build-125 poisoned tilesets).
                   if (isTilesetUrl(key)) continue;
+                  // Build 129: menu-scene bitmaps are never
+                  // freed here while a menu scene is current or
+                  // recent (see evictRegistryToCap).
+                  if (menuRecent && isMenuProtectedUrl(key)) { try { menuExemptTotal++; } catch (e) {} continue; }
                   var bm = before[key];
                   if (!bm) continue;
                   if (canvasMode) {
