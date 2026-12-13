@@ -552,6 +552,16 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// 126 session proved real-time errprobe lines roll off
     /// the 2000-line main log before the retained window starts.
     private(set) var errprobeLines: [String] = []
+    /// Build 137 (Claude item 6): the ring lines carried
+    /// only the report-print time, so their original event
+    /// times were lost (build-138 handoff: "do not read it
+    /// as sweep was running at 21:11:59.4"). Stamp each
+    /// line with its receipt time at append.
+    private static let jsRingDateFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
     /// Build 133, item 4: the last 50 first-occurrence JS
     /// lines received (any kind), oldest first. Flushed
     /// into the termination report on
@@ -563,7 +573,9 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
     /// after dedupe (repeats add nothing) and before every
     /// quota/cap branch, so lines that never reach the main
     /// log are still kept. Never cleared mid-session; a
-    /// reload starts a fresh handler.
+    /// reload starts a fresh handler. Build 137: each line
+    /// is prefixed with its receipt timestamp (see
+    /// jsRingDateFormatter above).
     private(set) var lastJSLines: [String] = []
     /// Called for every JS error whose source is a plugin file
     /// (js/plugins/<Name>.js), with the plugin file name and the
@@ -720,8 +732,10 @@ final class RPGConsoleHandler: NSObject, WKScriptMessageHandler {
         seen[key] = (count: 1, line: logLine)
         // Build 133, item 4: feed the ring buffer (see the
         // property comment) — first occurrences only, every
-        // kind, before any quota/cap branch below.
-        lastJSLines.append(logLine)
+        // kind, before any quota/cap branch below. Build 137:
+        // prefix the receipt timestamp so the termination
+        // report shows when each line actually arrived.
+        lastJSLines.append("[\(RPGConsoleHandler.jsRingDateFormatter.string(from: Date()))] \(logLine)")
         if lastJSLines.count > GameConsole.jsRingCapacity {
             lastJSLines.removeFirst(lastJSLines.count - GameConsole.jsRingCapacity)
         }
