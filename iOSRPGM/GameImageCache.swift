@@ -1725,6 +1725,105 @@ enum GameImageCache {
           C.prototype.drawImage = guarded;
         } catch (e) {}
       })();
+      // Build 132 — client-side throttle for action-sequence
+      // image requests (Claude handoff, build-131 404 burst:
+      // Drill preloads ~230 frames in one burst at up to
+      // 270 req/s; the server's fd limit is 256, so the burst
+      // can starve opens). Bitmap.prototype._requestImage is
+      // wrapped so at most 48 actionSeq requests are in flight
+      // at once; the rest queue in order and start as slots
+      // free (load / error / 15 s safety timeout). Non-sequence
+      // URLs pass through untouched. A ResourceHandler retry
+      // while a job is already queued does not enqueue twice.
+      // Install is lazy (boot timer) because Bitmap may not
+      // exist at script init.
+      var SEQ_THROTTLE_MAX = 48;
+      var seqThrottleInFlight = 0;
+      var seqThrottleQueue = [];
+      var seqThrottleQueuedTotal = 0;
+      var seqThrottlePeakQueued = 0;
+      var seqThrottleLogged = false;
+      var seqThrottleTimer = null;
+      var seqThrottleTries = 0;
+      window.__iosrpgmSeqThrottleStats = function () {
+        try {
+          return { inFlight: seqThrottleInFlight, queued: seqThrottleQueue.length, queuedTotal: seqThrottleQueuedTotal, peakQueued: seqThrottlePeakQueued, max: SEQ_THROTTLE_MAX };
+        } catch (e) { return null; }
+      };
+      function seqThrottlePump() {
+        try {
+          while (seqThrottleInFlight < SEQ_THROTTLE_MAX && seqThrottleQueue.length > 0) {
+            var job = seqThrottleQueue.shift();
+            var bm = job.bm;
+            try { bm.__iosrpgmSeqQueued = false; } catch (e) {}
+            var skip = false;
+            try { skip = (typeof bm.isReady === 'function') && bm.isReady() && bm.width > 1; } catch (e) {}
+            if (skip) continue;
+            seqThrottleInFlight++;
+            seqThrottleStart(job);
+          }
+        } catch (e) {}
+      }
+      function seqThrottleRelease() {
+        try { if (seqThrottleInFlight > 0) seqThrottleInFlight--; } catch (e) {}
+        seqThrottlePump();
+      }
+      function seqThrottleStart(job) {
+        var bm = job.bm, url = job.url, done = false;
+        function fin() { if (done) return; done = true; seqThrottleRelease(); }
+        try {
+          job.orig.call(bm, url);
+          try {
+            if (bm._image) {
+              bm._image.addEventListener('load', fin, { once: true });
+              bm._image.addEventListener('error', fin, { once: true });
+            }
+          } catch (e) {}
+          setTimeout(fin, 15000);
+        } catch (e) { fin(); }
+      }
+      function tryInstallSeqThrottle() {
+        try {
+          if (window.__iosrpgmSeqThrottleInstalled) return true;
+          if (typeof Bitmap === 'undefined' || !Bitmap.prototype || typeof Bitmap.prototype._requestImage !== 'function') {
+            if (!seqThrottleTimer && seqThrottleTries < 300) {
+              seqThrottleTimer = setInterval(function () {
+                seqThrottleTries++;
+                try {
+                  if (tryInstallSeqThrottle()) { clearInterval(seqThrottleTimer); seqThrottleTimer = null; }
+                } catch (e) {}
+                if (seqThrottleTries >= 300 && seqThrottleTimer) { clearInterval(seqThrottleTimer); seqThrottleTimer = null; }
+              }, 100);
+            }
+            return false;
+          }
+          var origRequestImage = Bitmap.prototype._requestImage;
+          Bitmap.prototype._requestImage = function (url) {
+            try {
+              if (!isSeqUrl(url)) return origRequestImage.call(this, url);
+              if (this.__iosrpgmSeqQueued) return;
+              if (seqThrottleInFlight < SEQ_THROTTLE_MAX) {
+                seqThrottleInFlight++;
+                seqThrottleStart({ bm: this, url: url, orig: origRequestImage });
+                return;
+              }
+              this.__iosrpgmSeqQueued = true;
+              seqThrottleQueue.push({ bm: this, url: url, orig: origRequestImage });
+              seqThrottleQueuedTotal++;
+              if (seqThrottleQueue.length > seqThrottlePeakQueued) seqThrottlePeakQueued = seqThrottleQueue.length;
+              if (!seqThrottleLogged) {
+                seqThrottleLogged = true;
+                send('memory', 'seq throttle: queueing actionSeq requests (cap ' + SEQ_THROTTLE_MAX + ')');
+              }
+            } catch (e) {
+              try { return origRequestImage.call(this, url); } catch (e2) {}
+            }
+          };
+          window.__iosrpgmSeqThrottleInstalled = true;
+          return true;
+        } catch (e) { return false; }
+      }
+      window.__iosrpgmInstallSeqThrottle = tryInstallSeqThrottle;
       window.__iosrpgmDrawImageGuardStats = function () {
         try { return JSON.stringify({ skipped: drawImageGuardSkippedTotal, reloaded: imageReloadTotal, installed: drawImageGuardInstalled }); } catch (e) { return null; }
       };
@@ -3662,6 +3761,9 @@ enum GameImageCache {
           // Build 130 fix 2: tilemap repairs (ready-but-empty
           // tileset bitmaps replaced with fresh loadTileset).
           try { out.tilemapRepairs = tilemapRepairTotal; } catch (e) {}
+          // Build 132: actionSeq request throttle queue.
+          try { out.seqThrottleQueued = seqThrottleQueuedTotal; } catch (e) {}
+          try { out.seqThrottlePeak = seqThrottlePeakQueued; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
           // heap line never mixes sampling instants (Claude
@@ -5204,6 +5306,10 @@ enum GameImageCache {
           // (free-on-delete). The sweep retries the install
           // if ImageCache was not defined yet.
           try { tryInstallTruncateHook(); } catch (e) {}
+          // Build 132 — cap simultaneous actionSeq image
+          // requests (retries itself if Bitmap is not defined
+          // yet).
+          try { tryInstallSeqThrottle(); } catch (e) {}
           try { tryInstallClearHook(); } catch (e) {}
           window.__iosrpgmInstallBitmapWrap = tryInstallBitmapWrap;
           // Build 102 — harness hook for the blt touch hook

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Network
 
 /// Minimal static-file HTTP server on localhost, serving one game
@@ -42,6 +43,29 @@ final class LocalGameServer {
     /// finish() can log how long the bind took.
     private var startTime: Date?
 
+    /// Build 132 — fd-exhaustion guard (Claude handoff, build-131
+    /// 404 burst: 1683 actionSeq 404s at up to 270 req/s, all
+    /// "no sibling", lone retries succeeding; iOS soft
+    /// RLIMIT_NOFILE is 256, and each concurrent request holds a
+    /// socket fd plus a file fd). The limit is raised once per
+    /// start() to min(rlim_max, 10240); file reads are capped by
+    /// a 48-slot semaphore; overload answers 503, never 404.
+    private let fileReadSemaphore = DispatchSemaphore(value: 48)
+    private var fileReadInFlight = 0
+    /// Connections accepted and not yet failed/cancelled — the
+    /// in-flight request count for the 404 diagnostics line.
+    private var activeConnections = 0
+    /// errno of the last directory-scan failure
+    /// (contentsOfDirectory throwing), so a 404 caused by EMFILE
+    /// can answer 503 instead of looking like a missing file.
+    private var lastDirectoryScanErrno: Int32?
+    /// 404s per folder this session; the first 404 per folder
+    /// also goes to the persistent diagnostics file, so the head
+    /// of a burst is never rolled off the 2000-line debug tail.
+    private var diag404FolderCounts: [String: Int] = [:]
+    private var diag404FolderLogged: Set<String> = []
+    private var overload503Count = 0
+
     /// True once the listener is ready and not yet stopped.
     var isRunning: Bool { boundPort != nil }
 
@@ -84,10 +108,54 @@ final class LocalGameServer {
         self.completion = completion
         finished = false
         boundPort = nil
+        // Build 132 — raise the fd limit before binding (see the
+        // state comment above), and log the actionSeq folder size
+        // once, so the next 404 burst can be checked against how
+        // many files are actually on disk.
+        raiseFileDescriptorLimit()
+        logActionSeqFolderCount()
         // Build 45 — boot timing: the server bind is the first
         // step of a launch, so its duration is logged in finish.
         startTime = Date.now
         tryNextPort(at: 0)
+    }
+
+    /// Build 132 — raise the soft RLIMIT_NOFILE to
+    /// min(rlim_max, 10240) (process-wide, so once per start is
+    /// idempotent). iOS starts processes at a soft limit of 256;
+    /// a 270 req/s burst holds a socket fd per in-flight request
+    /// plus a file fd per read, so the burst can starve opens.
+    private func raiseFileDescriptorLimit() {
+        var rl = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &rl) == 0 else {
+            DebugLog.log("fd limit: getrlimit failed errno=\(errno)")
+            return
+        }
+        let oldSoft = rl.rlim_cur
+        let target: rlim_t = min(rl.rlim_max, 10240)
+        guard target > oldSoft else {
+            DebugLog.log("fd limit: soft=\(oldSoft) hard=\(rl.rlim_max) (already at target)")
+            return
+        }
+        var next = rl
+        next.rlim_cur = target
+        if setrlimit(RLIMIT_NOFILE, &next) == 0 {
+            DebugLog.log("fd limit: soft=\(oldSoft) -> \(target) hard=\(rl.rlim_max)")
+        } else {
+            DebugLog.log("fd limit: setrlimit to \(target) failed errno=\(errno) (soft stays \(oldSoft))")
+        }
+    }
+
+    /// Build 132 — log the entry count of img/Special__actionSeq
+    /// once per server start (async, off the bind path), so a
+    /// later 404 burst can be checked against the on-disk count.
+    private func logActionSeqFolderCount() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let dir = self.root.appendingPathComponent("img/Special__actionSeq")
+            let count = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.count ?? -1
+            DebugLog.log("actionSeq folder: \(count) entries")
+        }
     }
 
     func stop() {
@@ -103,6 +171,18 @@ final class LocalGameServer {
         boundPort = nil
         queue.async { [weak self] in
             guard let self else { return }
+            // Build 132 — per-folder 404 totals go to the
+            // persistent diagnostics file too, so the head of a
+            // burst survives the debug tail's 2000-line cap.
+            for (folder, count) in self.diag404FolderCounts {
+                DebugLog.logDiag("http 404 folder \"\(folder)\": \(count) total this session")
+            }
+            self.diag404FolderCounts.removeAll()
+            self.diag404FolderLogged.removeAll()
+            if self.overload503Count > 0 {
+                DebugLog.log("http 503 overload: \(self.overload503Count) response(s) — fd/file-read exhaustion, not missing files")
+            }
+            self.overload503Count = 0
             // One summary line per 404 that repeated, so the count
             // isn't lost when the per-path lines below are suppressed.
             for (path, count) in self.notFoundCounts where count > 1 {
@@ -369,11 +449,20 @@ final class LocalGameServer {
     // MARK: - Connections
 
     private func handle(_ connection: NWConnection) {
+        // Build 132 — in-flight request count for the 404
+        // diagnostics line (released exactly once, on
+        // failed/cancelled).
+        activeConnections += 1
+        var released = false
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .ready:
                 self?.receiveRequest(on: connection, accumulated: Data())
             case .failed, .cancelled:
+                if !released {
+                    released = true
+                    if let self { self.activeConnections = max(0, self.activeConnections - 1) }
+                }
                 connection.cancel()
             default:
                 break
@@ -503,7 +592,29 @@ final class LocalGameServer {
         }
         // A directory request serves its index.html.
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir) else {
+        let exists = FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir)
+        // Build 132 — fd-exhaustion probe: fileExists is a stat,
+        // which cannot fail with EMFILE, but a burst at 270 req/s
+        // against a 256 soft fd limit can still starve the opens
+        // below. Probe with a real open() and capture errno, so a
+        // 404 caused by overload is diagnosed — and answered 503,
+        // never 404 — instead of looking like a missing file. An
+        // open that succeeds after a false fileExists serves the
+        // file (a transient stat miss must not 404 a file that
+        // is really there).
+        var openProbeErrno: Int32 = 0
+        var openProbeSucceeded = false
+        if !exists {
+            let fd = open(fileURL.path, O_RDONLY)
+            if fd >= 0 {
+                close(fd)
+                openProbeSucceeded = true
+                DebugLog.log("http 404 avoided: fileExists false but open() ok for \"\(relative)\" — serving")
+            } else {
+                openProbeErrno = errno
+            }
+        }
+        guard exists || openProbeSucceeded else {
             // Encrypted name, plain sibling on disk (build 31):
             // the decrypter ran (plain file written, encrypted
             // original deleted) but the engine still asks for the
@@ -574,12 +685,32 @@ final class LocalGameServer {
             // different percent-encoding than the file on disk.
             // Log the first occurrence only — repeats are counted
             // in notFoundCounts and summarised when the server stops.
+            // Build 132 — overload is 503, never 404: an EMFILE /
+            // ENFILE / EAGAIN open (or directory scan) means the
+            // file may well exist and the engine's retry should
+            // treat it as transient, not as a missing file. The
+            // 404 line carries the diagnostics that decide it:
+            // errno of the failed open, fileExists + access()
+            // results, open-fd count, in-flight requests, and
+            // the folder's entry count. The first 404 per folder
+            // also goes to the persistent diagnostics file.
+            let overloaded = openProbeErrno == EMFILE || openProbeErrno == ENFILE || openProbeErrno == EAGAIN
+                || lastDirectoryScanErrno == EMFILE || lastDirectoryScanErrno == ENFILE
             let count = (notFoundCounts[relative] ?? 0) + 1
             notFoundCounts[relative] = count
+            let folder = Self.folder(of: relative)
+            diag404FolderCounts[folder, default: 0] += 1
             if count == 1 {
-                DebugLog.log("http 404 \"\(relative)\" raw=\"\(rawRequestPath)\" \(siblingNote(for: fileURL))")
+                DebugLog.log("http 404 \"\(relative)\" raw=\"\(rawRequestPath)\" \(siblingNote(for: fileURL)) \(Self.notFoundDiagnostics(relative: relative, root: root, fileURL: fileURL, openErrno: openProbeErrno, inFlight: activeConnections, fileReads: fileReadInFlight))")
+                if diag404FolderLogged.insert(folder).inserted {
+                    DebugLog.logDiag("http 404 folder \"\(folder)\" first: \"\(relative)\" errno=\(openProbeErrno) fds=\(Self.openFdCount()) inflight=\(activeConnections) dirEntries=\(Self.directoryEntryCount(root: root, relative: relative))")
+                }
             }
-            sendSimple(connection, status: "404 Not Found", body: "Not found")
+            if overloaded {
+                sendOverloaded(connection)
+            } else {
+                sendSimple(connection, status: "404 Not Found", body: "Not found")
+            }
             return
         }
         if isDir.boolValue {
@@ -918,7 +1049,14 @@ final class LocalGameServer {
     /// .png name is valid and is served as-is; browsers decode
     /// by magic number.
     private func sniffImage(at fileURL: URL) -> ImageSniff {
-        guard let data = try? Data(contentsOf: fileURL) else { return .valid(.unknown, width: nil, height: nil) }
+        // Build 132 — the read is a file open: take a slot from
+        // the 48-slot cap; without a slot within 2 s the sniff
+        // is skipped (valid/unknown) and serveFile answers 503
+        // if the overload persists, instead of the sniff hiding
+        // it behind a placeholder.
+        guard acquireFileReadSlot() else { return .valid(.unknown, width: nil, height: nil) }
+        defer { releaseFileReadSlot() }
+        guard let data = readFileDataWithRetry(fileURL) else { return .valid(.unknown, width: nil, height: nil) }
         // JPEG first: SOI (FF D8) at the head, EOI (FF D9) at
         // the tail. A .png name is irrelevant — the game ships
         // JPEG bytes under .png names.
@@ -1173,8 +1311,33 @@ final class LocalGameServer {
     /// queue waiting for a send — the send completion runs on this
     /// same queue, so blocking it would deadlock.
     private func streamFile(_ fileURL: URL, from start: UInt64, length: UInt64, on connection: NWConnection) {
-        guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
-            connection.cancel()
+        // Build 132 — the open is a file read: take a slot from
+        // the 48-slot cap; without one the request is 503, not a
+        // silent cancel. Retry the open on EMFILE/ENFILE/EAGAIN
+        // (a burst can starve it for a moment); a persistent
+        // overload is 503, any other failure keeps the old
+        // cancel behaviour.
+        guard acquireFileReadSlot() else {
+            sendOverloaded(connection)
+            return
+        }
+        let slot = FileReadSlot(self)
+        var handle: FileHandle? = nil
+        var lastCode = 0
+        for attempt in 0..<3 {
+            do { handle = try FileHandle(forReadingFrom: fileURL); break }
+            catch {
+                lastCode = (error as NSError).code
+                if lastCode != EMFILE && lastCode != ENFILE && lastCode != EAGAIN { break }
+                usleep(UInt32(20 << attempt) * 1000)
+            }
+        }
+        guard let handle else {
+            if lastCode == EMFILE || lastCode == ENFILE || lastCode == EAGAIN {
+                sendOverloaded(connection)
+            } else {
+                connection.cancel()
+            }
             return
         }
         do {
@@ -1184,10 +1347,10 @@ final class LocalGameServer {
             connection.cancel()
             return
         }
-        sendNextChunk(handle: handle, remaining: length, on: connection)
+        sendNextChunk(handle: handle, remaining: length, on: connection, slot: slot)
     }
 
-    private func sendNextChunk(handle: FileHandle, remaining: UInt64, on connection: NWConnection) {
+    private func sendNextChunk(handle: FileHandle, remaining: UInt64, on connection: NWConnection, slot: FileReadSlot? = nil) {
         guard remaining > 0 else {
             try? handle.close()
             connection.cancel()
@@ -1220,9 +1383,94 @@ final class LocalGameServer {
             }
             let left = remaining - UInt64(chunk.count)
             self.queue.async {
-                self.sendNextChunk(handle: handle, remaining: left, on: connection)
+                self.sendNextChunk(handle: handle, remaining: left, on: connection, slot: slot)
             }
         }))
+    }
+
+    // MARK: - Build 132 helpers (fd guard + 404 diagnostics)
+
+    /// Cap in-flight file reads at 48 (the fd guard): a read that
+    /// cannot get a slot within 2 s is queued no longer — the
+    /// caller answers 503 / defers instead.
+    private func acquireFileReadSlot() -> Bool {
+        if fileReadSemaphore.wait(timeout: .now() + 2) == .success {
+            fileReadInFlight += 1
+            return true
+        }
+        return false
+    }
+
+    private func releaseFileReadSlot() {
+        fileReadInFlight = max(0, fileReadInFlight - 1)
+        fileReadSemaphore.signal()
+    }
+
+    /// A slot holder whose deinit releases the slot — a stream
+    /// keeps one alive for the whole chunked send, so the slot
+    /// is held exactly while the file is open.
+    private final class FileReadSlot {
+        weak var server: LocalGameServer?
+        init(_ server: LocalGameServer) { self.server = server }
+        deinit { server?.releaseFileReadSlot() }
+    }
+
+    /// Read a whole file, retrying the open when the process is
+    /// out of file descriptors (EMFILE/ENFILE/EAGAIN) instead of
+    /// failing at once; nil when it still cannot be read (the
+    /// caller treats unreadable as valid/unknown and the plain
+    /// serve path answers for it).
+    private func readFileDataWithRetry(_ fileURL: URL) -> Data? {
+        var lastCode = 0
+        for attempt in 0..<3 {
+            do { return try Data(contentsOf: fileURL) }
+            catch {
+                lastCode = (error as NSError).code
+                if lastCode != EMFILE && lastCode != ENFILE && lastCode != EAGAIN { return nil }
+                usleep(UInt32(20 << attempt) * 1000)
+            }
+        }
+        _ = lastCode
+        return nil
+    }
+
+    /// Overload is 503 with Retry-After, never 404: the engine's
+    /// ResourceHandler treats it as transient and retries,
+    /// instead of showing the Loading Error screen for a file
+    /// that exists.
+    private func sendOverloaded(_ connection: NWConnection) {
+        overload503Count += 1
+        let body = "Server busy — retry"
+        let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: \(body.count)\r\nRetry-After: 1\r\nConnection: close\r\n\r\n\(body)"
+        sendBytes(connection, Data(response.utf8)) { connection.cancel() }
+    }
+
+    /// Current open-fd count (entries in /dev/fd), or -1 when it
+    /// cannot be read. A burst at the 256 soft limit shows up
+    /// here as a count near 256.
+    private static func openFdCount() -> Int {
+        (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd"))?.count ?? -1
+    }
+
+    /// Entry count of the folder holding `relative`, or -1.
+    private static func directoryEntryCount(root: URL, relative: String) -> Int {
+        let parent = (relative as NSString).deletingLastPathComponent
+        var dirURL = root
+        if !parent.isEmpty {
+            for component in parent.split(separator: "/") { dirURL.appendPathComponent(String(component)) }
+        }
+        return (try? FileManager.default.contentsOfDirectory(atPath: dirURL.path))?.count ?? -1
+    }
+
+    /// One-line 404 diagnostics: errno of the failed open,
+    /// fileExists + access() results, open-fd count, in-flight
+    /// requests, in-flight file reads, and the folder's entry
+    /// count — the fields that decide "missing file" vs
+    /// "fd exhaustion".
+    private static func notFoundDiagnostics(relative: String, root: URL, fileURL: URL, openErrno: Int32, inFlight: Int, fileReads: Int) -> String {
+        let exists = FileManager.default.fileExists(atPath: fileURL.path)
+        let readable = access(fileURL.path, R_OK) == 0
+        return "errno=\(openErrno) exists=\(exists) accessR=\(readable) fds=\(openFdCount()) inflight=\(inFlight) fileReads=\(fileReads) dirEntries=\(directoryEntryCount(root: root, relative: relative))"
     }
 
     // MARK: - Small helpers
@@ -1249,7 +1497,16 @@ final class LocalGameServer {
         }
         dirURL = dirURL.standardizedFileURL
         guard dirURL.path == root.path || dirURL.path.hasPrefix(root.path + "/") else { return nil }
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dirURL.path) else { return nil }
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: dirURL.path)
+        } catch {
+            // Build 132 — record the failure errno: a scan that
+            // throws with EMFILE/ENFILE is overload, not a
+            // missing file, and the 404 branch answers 503.
+            lastDirectoryScanErrno = Int32((error as NSError).code)
+            return nil
+        }
         let folded = name.lowercased()
         let nfc = name.precomposedStringWithCanonicalMapping
         let nfd = name.decomposedStringWithCanonicalMapping
