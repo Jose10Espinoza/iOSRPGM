@@ -897,6 +897,9 @@ enum GameImageCache {
               // repairTilemapBitmaps). The tilemap never
               // re-requests its own bitmaps, so exemption
               // alone cannot heal one that was already emptied.
+              // Build 131: install the loadTileset wrap lazily
+              // (ImageManager may not exist at script init).
+              try { wrapLoadTileset(); } catch (e) {}
               try {
                 if (n === 'Scene_Map') {
                   var rk = n + ':' + mid;
@@ -2538,22 +2541,20 @@ enum GameImageCache {
       // (tilemapSetFresh) because destroyBitmap runs in hot
       // loops; the tilemap exists for the whole map session,
       // so a 1 s-old set is still the live one.
-      // repairTilemapBitmaps (fix 2) heals bitmaps that were
-      // already emptied: in Scene_Map.start and each +0.5 s
-      // until +3 s, for each tilemap.bitmaps[i] that isReady()
-      // but empty (no width, or no _image/_canvas), delete
-      // its key from the REAL store (verified against the
-      // game's rpg_managers.js: ImageManager._imageCache.
-      // _items, key = path + ':' + hue) via
-      // deleteCacheKeyForBitmap, replace it with a fresh
-      // ImageManager.loadTileset(name) — index i maps to
-      // tilesetNames[i] (A1..A5,B,C,D,E) — then refresh() +
-      // _needsRepaint so the tiles repaint on the next
-      // frame. Counts into tilemapRepairTotal (heap
-      // tilemapRepairs) and imageReloadTotal (guardReloaded).
-      // A bitmap still loading is not ready and is skipped;
-      // a load-error bitmap is not ready either. Never
-      // throws; a missing tilemap/ImageManager is a no-op.
+      // repairTilemapBitmaps (fix 2, build 131 verified reload) heals
+      // bitmaps that were already emptied: in Scene_Map.start and
+      // each +0.5 s until +3 s, for each tilemap.bitmaps[i] that
+      // isReady() but empty (no width, or no _image/_canvas),
+      // repairOne drops the cache key AND any entry holding the
+      // bitmap by identity, loads fresh via Bitmap.load (bypassing
+      // the engine's return-cached path), installs into
+      // _imageCache._items, and repaints ONLY on the fresh
+      // bitmap's load listener. Counts into tilemapRepairTotal
+      // (heap tilemapRepairs) and imageReloadTotal
+      // (guardReloaded) ONLY when fresh !== bm. A bitmap still
+      // loading is not ready and is skipped; a load-error bitmap
+      // is not ready either. Never throws; a missing
+      // tilemap/ImageManager is a no-op.
       var tilemapSetCache = null;
       var tilemapSetCacheAt = 0;
       var TILEMAP_SET_CACHE_MS = 1000;
@@ -2615,12 +2616,172 @@ enum GameImageCache {
           return tm;
         } catch (e) { return null; }
       }
+      // Build 131: verified tilemap repair (Claude rev2, code-grounded
+      // against rpg_core.js/rpg_managers.js). Build 130's repair
+      // reported success without proving it: it counted a repair
+      // even when loadTileset returned the SAME poisoned object
+      // (fresh === bm), deleteCacheKeyForBitmap no-ops when
+      // bm._url is empty, and tm.refresh() ran immediately, before
+      // a fresh bitmap finished loading — with canvas Tilemap
+      // nothing repaints later on its own. repairOne drops BOTH
+      // the cache key and any entry holding bm by identity (never
+      // depends on bm._url), loads fresh via Bitmap.load
+      // (bypassing loadNormalBitmap's return-cached path), installs
+      // into _imageCache._items, and repaints ONLY on the fresh
+      // bitmap's load listener. A repair counts only when
+      // fresh !== bm. Retries up to 3 times (+1s/+2s/+3s) while any
+      // tilemap bitmap is still ready-but-empty, and schedules
+      // tileset state lines at +0.5s/+1.5s after a repair.
+      var tilemapRepairAttempts = {};
+      var tilemapRepairPending = {};
+      var bitmapIdNext = 0;
+      function bitmapId(b) {
+        try {
+          if (!b) return -1;
+          if (typeof b.__iosrpgmId !== 'number') b.__iosrpgmId = (++bitmapIdNext);
+          return b.__iosrpgmId;
+        } catch (e) { return -1; }
+      }
+      function dropPoisonedFromCache(im, nm, bm) {
+        // Drop BOTH the cache key for this tileset name and any
+        // entry holding bm by identity. Never depends on bm._url
+        // (empty on a cleared bitmap, which made the build-130
+        // delete silently no-op). Returns whether the keyed entry
+        // held bm before the drop (diagnostic only).
+        try {
+          var cache = im ? im._imageCache : null;
+          if (!cache) return false;
+          var items = cache._items || null;
+          if (!items) return false;
+          var path = 'img/tilesets/' + encodeURIComponent(nm) + '.png';
+          var key = null;
+          try { key = (typeof im._generateCacheKey === 'function') ? im._generateCacheKey(path, 0) : (path + ':0'); } catch (e) { key = path + ':0'; }
+          var heldByKey = false;
+          try {
+            if (typeof Map !== 'undefined' && items instanceof Map) { heldByKey = !!(items.get(key) && items.get(key).bitmap === bm); }
+            else { heldByKey = !!(items[key] && items[key].bitmap === bm); }
+          } catch (e) {}
+          try {
+            if (typeof Map !== 'undefined' && items instanceof Map) {
+              items.delete(key);
+              items.forEach(function (it, k) { try { if (it && it.bitmap === bm) items.delete(k); } catch (e) {} });
+            } else {
+              try { delete items[key]; } catch (e) {}
+              for (var k in items) { try { if (items[k] && items[k].bitmap === bm) delete items[k]; } catch (e) {} }
+            }
+          } catch (e) {}
+          return heldByKey;
+        } catch (e) { return false; }
+      }
+      function repairOne(tm, i, nm, bm) {
+        try {
+          var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          if (!im || !im._imageCache) return null;
+          var BitmapCtor = null;
+          try { BitmapCtor = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : (typeof Bitmap !== 'undefined' ? Bitmap : null); } catch (e) {}
+          if (!BitmapCtor || typeof BitmapCtor.load !== 'function') return null;
+          var path = 'img/tilesets/' + encodeURIComponent(nm) + '.png';
+          var key = null;
+          try { key = (typeof im._generateCacheKey === 'function') ? im._generateCacheKey(path, 0) : (path + ':0'); } catch (e) { key = path + ':0'; }
+          var oldUrl = '';
+          try { oldUrl = (typeof bm._url === 'string') ? bm._url : ''; } catch (e) {}
+          var heldByKey = dropPoisonedFromCache(im, nm, bm);
+          // Fresh bitmap, bypassing ImageManager.loadNormalBitmap's
+          // return-cached path.
+          var fresh = null;
+          try { fresh = BitmapCtor.load(decodeURIComponent(path)); } catch (e) { fresh = null; }
+          if (!fresh) return null;
+          try { fresh.smooth = false; } catch (e) {}
+          try {
+            var items = im._imageCache._items || null;
+            if (items) {
+              var entry = { bitmap: fresh, touch: Date.now(), key: key };
+              if (typeof Map !== 'undefined' && items instanceof Map) items.set(key, entry);
+              else items[key] = entry;
+            }
+          } catch (e) {}
+          var oldId = bitmapId(bm), newId = bitmapId(fresh);
+          var counted = (fresh !== bm);
+          try { tm.bitmaps[i] = fresh; } catch (e) {}
+          // Repaint ONLY when the fresh bitmap finishes loading.
+          // An immediate refresh would paint an unloaded source
+          // and nothing would re-trigger later.
+          try {
+            if (typeof fresh.addLoadListener === 'function') {
+              fresh.addLoadListener(function () { try { tm.refresh(); tm._needsRepaint = true; } catch (e) {} });
+            }
+          } catch (e) {}
+          // Invalidate the live-tilemap identity cache: the fresh
+          // bitmap is in tm.bitmaps, so the next tilemapSetFresh
+          // rebuild covers it.
+          try { tilemapSetCache = null; tilemapSetCacheAt = 0; } catch (e) {}
+          try {
+            if (tilemapRepairLogCount < 40) {
+              tilemapRepairLogCount++;
+              var st0 = '', w0 = -1, h0 = -1;
+              try { st0 = fresh._loadingState; w0 = fresh.width; h0 = fresh.height; } catch (e) {}
+              send('tileset', 'tilemap repair: ' + nm + ' idx=' + i + ' oldId=' + oldId + ' newId=' + newId + ' same=' + (!counted) + ' url=' + oldUrl + ' key=' + key + ' heldByKey=' + heldByKey + ' state=' + st0 + ' ' + w0 + 'x' + h0 + ' t=+0');
+              var f2 = fresh, nm2 = nm, i2 = i;
+              setTimeout(function () { try { send('tileset', 'tilemap repair: ' + nm2 + ' idx=' + i2 + ' state=' + f2._loadingState + ' ' + f2.width + 'x' + f2.height + ' t=+300ms'); } catch (e) {} }, 300);
+              setTimeout(function () { try { send('tileset', 'tilemap repair: ' + nm2 + ' idx=' + i2 + ' state=' + f2._loadingState + ' ' + f2.width + 'x' + f2.height + ' t=+1s'); } catch (e) {} }, 1000);
+            }
+          } catch (e) {}
+          return counted ? fresh : null;
+        } catch (e) { return null; }
+      }
+      // Build 131 belt-and-braces: wrap ImageManager.loadTileset so
+      // it never returns a ready-but-empty bitmap. If the engine
+      // hands back a poisoned object, repair it in place (when it
+      // is already in the live tilemap) or drop it and return a
+      // fresh Bitmap.load. Installed lazily from the poller because
+      // ImageManager may not exist at script-init time. Never
+      // throws; on any doubt returns the engine's bitmap.
+      var loadTilesetWrapped = false;
+      function wrapLoadTileset() {
+        try {
+          var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          if (!im || typeof im.loadTileset !== 'function' || loadTilesetWrapped) return;
+          var orig = im.loadTileset;
+          loadTilesetWrapped = true;
+          im.loadTileset = function (name) {
+            var b = null;
+            try { b = orig.call(im, name); } catch (e) { return b; }
+            try {
+              if (!b) return b;
+              var ready = (typeof b.isReady === 'function') ? b.isReady() : false;
+              if (!ready) return b;
+              var empty = false;
+              try { var w = (typeof b.width === 'number') ? b.width : -1; if (w >= 0 && w <= 1) empty = true; } catch (e) {}
+              if (!empty) { try { if (!b._image && !(b.__canvas && b.__canvas.width > 1)) empty = true; } catch (e) {} }
+              if (!empty) return b;
+              var tm2 = currentTilemap();
+              if (tm2 && tm2.bitmaps) {
+                for (var j = 0; j < tm2.bitmaps.length; j++) {
+                  try {
+                    if (tm2.bitmaps[j] === b) {
+                      var f = repairOne(tm2, j, name, b);
+                      return f || tm2.bitmaps[j];
+                    }
+                  } catch (e) {}
+                }
+              }
+              dropPoisonedFromCache(im, name, b);
+              var BitmapCtor2 = null;
+              try { BitmapCtor2 = (typeof window.Bitmap !== 'undefined') ? window.Bitmap : (typeof Bitmap !== 'undefined' ? Bitmap : null); } catch (e) {}
+              var fresh2 = null;
+              try { if (BitmapCtor2 && typeof BitmapCtor2.load === 'function') fresh2 = BitmapCtor2.load('img/tilesets/' + name + '.png'); } catch (e) {}
+              return fresh2 || b;
+            } catch (e) { return b; }
+          };
+        } catch (e) {}
+      }
       function repairTilemapBitmaps() {
         try {
           var tm = currentTilemap();
           if (!tm || !tm.bitmaps || typeof tm.bitmaps.length !== 'number') return 0;
           var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
           if (!im || typeof im.loadTileset !== 'function') return 0;
+          try { wrapLoadTileset(); } catch (e) {}
           var t = currentTilesets();
           var names = t.names || [];
           var repaired = 0;
@@ -2645,24 +2806,51 @@ enum GameImageCache {
               } catch (e) {}
             }
             if (!empty) continue;
-            try { deleteCacheKeyForBitmap(bm); } catch (e) {}
             var fresh = null;
-            try { fresh = im.loadTileset(nm); } catch (e) { fresh = null; }
+            try { fresh = repairOne(tm, i, nm, bm); } catch (e) { fresh = null; }
             if (!fresh) continue;
-            try { tm.bitmaps[i] = fresh; } catch (e) { continue; }
             try { tilemapRepairTotal++; imageReloadTotal++; } catch (e) {}
             repaired++;
-            try {
-              if (tilemapRepairLogCount < 20) {
-                tilemapRepairLogCount++;
-                send('tileset', 'tilemap repair: ' + nm + ' idx=' + i);
-              }
-            } catch (e) {}
           }
           if (repaired > 0) {
-            try { tm.refresh(); } catch (e) {}
-            try { tm._needsRepaint = true; } catch (e) {}
+            // Tileset state lines at +0.5s/+1.5s after the repair,
+            // for the five names (dumpTilesetStates covers all
+            // names of the current map's tileset).
+            try {
+              var now2 = Date.now();
+              tilesetDue.push({ at: now2 + 500, label: 'map' + t.mapId + '+repair+0.5s' });
+              tilesetDue.push({ at: now2 + 1500, label: 'map' + t.mapId + '+repair+1.5s' });
+            } catch (e) {}
           }
+          // Retry up to 3 times (+1s/+2s/+3s) while any tilemap
+          // bitmap is still ready-but-empty.
+          try {
+            var stillEmpty = false;
+            var nn = Math.min(tm.bitmaps.length, names.length);
+            for (var ri = 0; ri < nn; ri++) {
+              try {
+                var rb = tm.bitmaps[ri];
+                if (!rb) continue;
+                var rdy = (typeof rb.isReady === 'function') ? rb.isReady() : false;
+                if (!rdy) continue;
+                var rw = (typeof rb.width === 'number') ? rb.width : -1;
+                if ((rw >= 0 && rw <= 1) || (!rb._image && !(rb.__canvas && rb.__canvas.width > 1))) { stillEmpty = true; break; }
+              } catch (e) {}
+            }
+            if (stillEmpty) {
+              var rk = tilemapRepairKey || 'x';
+              var att = tilemapRepairAttempts[rk] || 0;
+              if (att < 3 && !tilemapRepairPending[rk]) {
+                tilemapRepairAttempts[rk] = att + 1;
+                tilemapRepairPending[rk] = true;
+                var delay = (att + 1) * 1000;
+                setTimeout(function () {
+                  try { tilemapRepairPending[rk] = false; } catch (e) {}
+                  try { repairTilemapBitmaps(); } catch (e) {}
+                }, delay);
+              }
+            }
+          } catch (e) {}
           return repaired;
         } catch (e) { return 0; }
       }
