@@ -305,6 +305,22 @@ final class GamePlayer: ObservableObject {
     /// to work with. Nil while starting / if the server failed.
     private var preloadURL: URL?
 
+    /// Build 128: wrap an injected player script so a throw
+    /// at install time is logged with the script's tag name
+    /// and stack instead of surfacing as a masked "Script
+    /// error." with no file/line (build 127: the masked
+    /// errors fire at t=14-73ms of page load, before any
+    /// game script loads — possibly from an injected
+    /// script). Every player script is an IIFE, so a
+    /// try/catch around the source is semantically neutral;
+    /// the catch posts kind 'errprobe' (reserved quota)
+    /// through the rpgConsole handler, which is registered
+    /// before any script runs. Tags are single words, so no
+    /// quoting can break out of the JS string.
+    private static func wrappedScript(_ tag: String, _ source: String) -> String {
+        "try {\n" + source + "\n} catch (e) {\n  try { window.webkit.messageHandlers.rpgConsole.postMessage({kind: 'errprobe', message: 'script-install-error tag=" + tag + " stack=' + (e && e.stack ? String(e.stack) : String(e)), source: '', line: 0}); } catch (e2) {}\n}\n"
+    }
+
     init(game: GameInfo, profile: String) {
         // Build 50: fresh error ring for this session — the
         // ring holds only this session's JS errors, so the
@@ -358,7 +374,7 @@ final class GamePlayer: ObservableObject {
         // every atDocumentStart script runs before the page's own
         // scripts, and injection order is execution order.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameVideoPlayback.neutralizeScript,
+            source: Self.wrappedScript("video-neutralize", GameVideoPlayback.neutralizeScript),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -367,7 +383,7 @@ final class GamePlayer: ObservableObject {
         // in place before any game script runs.
         config.userContentController.add(consoleHandler, name: "rpgConsole")
         config.userContentController.addUserScript(WKUserScript(
-            source: GameConsole.script,
+            source: Self.wrappedScript("console", GameConsole.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -381,7 +397,7 @@ final class GamePlayer: ObservableObject {
         // GameAudio.swift) — playback on device is still unproven.
         if let decoderSource = GameAudio.decoderScript {
             config.userContentController.addUserScript(WKUserScript(
-                source: decoderSource,
+                source: Self.wrappedScript("ogg-decoder", decoderSource),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
             ))
@@ -389,12 +405,12 @@ final class GamePlayer: ObservableObject {
             DebugLog.log("ogg decoder resource missing from bundle — audio stays silent")
         }
         config.userContentController.addUserScript(WKUserScript(
-            source: GameAudio.shimScript,
+            source: Self.wrappedScript("audio-shim", GameAudio.shimScript),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
         config.userContentController.addUserScript(WKUserScript(
-            source: GameInput.bridgeScript,
+            source: Self.wrappedScript("input-bridge", GameInput.bridgeScript),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -410,7 +426,7 @@ final class GamePlayer: ObservableObject {
         // Drill is disabled, and never changes a game whose Drill
         // buttons render fine.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameChoiceFallback.script,
+            source: Self.wrappedScript("choice-fallback", GameChoiceFallback.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -425,7 +441,7 @@ final class GamePlayer: ObservableObject {
         // button's opacity to 255 and any fold-time counter past
         // its end, so the items appear together.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameMenuDiagnostics.script,
+            source: Self.wrappedScript("menu-diagnostics", GameMenuDiagnostics.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -438,7 +454,7 @@ final class GamePlayer: ObservableObject {
         // images ready? which bitmaps/audio buffers are stuck?),
         // so the next black-screen log names the cause.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameBootDiagnostics.script,
+            source: Self.wrappedScript("boot-diagnostics", GameBootDiagnostics.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -456,7 +472,7 @@ final class GamePlayer: ObservableObject {
         // so the next log proves what the CG is doing. It never
         // touches game logic or picture content.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameRotationFit.script,
+            source: Self.wrappedScript("rotation-fit", GameRotationFit.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -471,12 +487,12 @@ final class GamePlayer: ObservableObject {
         // failure, and neither touches game logic, pictures,
         // saves, or the splash watchdog.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameFitFix.stretchFixScript,
+            source: Self.wrappedScript("fit-stretch", GameFitFix.stretchFixScript),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
         config.userContentController.addUserScript(WKUserScript(
-            source: GameFitFix.fillScreenScript,
+            source: Self.wrappedScript("fit-fill", GameFitFix.fillScreenScript),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -494,7 +510,7 @@ final class GamePlayer: ObservableObject {
         // viewport-fit=cover rewrite below closed it. Guarded
         // no-op on failure; it never touches the game.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameViewportFit.probeScript,
+            source: Self.wrappedScript("viewport-probe", GameViewportFit.probeScript),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -522,7 +538,7 @@ final class GamePlayer: ObservableObject {
         // the game. They run after the rotation script (whose
         // geometry line now also reports the Fill state).
         config.userContentController.addUserScript(WKUserScript(
-            source: GameSaveBackend.script,
+            source: Self.wrappedScript("save-backend", GameSaveBackend.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -539,12 +555,12 @@ final class GamePlayer: ObservableObject {
             DebugLog.log("bisect warning: D/E active — memory unbounded, keep this run short (~60 s) or iOS may kill the game")
         }
         config.userContentController.addUserScript(WKUserScript(
-            source: "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough),purgeFix:\(bisect.bisectPurgeStateFix),ringOff:\(bisect.bisectSequenceRingOff)};",
+            source: Self.wrappedScript("bisect-flags", "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough),purgeFix:\(bisect.bisectPurgeStateFix),ringOff:\(bisect.bisectSequenceRingOff)};"),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
         config.userContentController.addUserScript(WKUserScript(
-            source: GameImageCache.script,
+            source: Self.wrappedScript("image-cache", GameImageCache.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -562,7 +578,7 @@ final class GamePlayer: ObservableObject {
         // Diagnosis only: it never blocks boot, never changes
         // game behaviour, never patches game files.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameCrashDiagnostics.script,
+            source: Self.wrappedScript("crash-diagnostics", GameCrashDiagnostics.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -581,7 +597,7 @@ final class GamePlayer: ObservableObject {
         // the engine objects, so injection order is not load
         // order — the wrap lands before the first audio load.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameDecryptTolerance.script,
+            source: Self.wrappedScript("decrypt-tolerance", GameDecryptTolerance.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -606,7 +622,7 @@ final class GamePlayer: ObservableObject {
         if let mapData = try? JSONEncoder().encode(mp4BaseNames),
            let mapJSON = String(data: mapData, encoding: .utf8) {
             config.userContentController.addUserScript(WKUserScript(
-                source: "window.__iosrpgmMp4Movies = \(mapJSON);",
+                source: Self.wrappedScript("mp4-movies", "window.__iosrpgmMp4Movies = \(mapJSON);"),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
             ))
@@ -634,7 +650,7 @@ final class GamePlayer: ObservableObject {
         if let profileData = try? JSONEncoder().encode(profile),
            let profileJSON = String(data: profileData, encoding: .utf8) {
             config.userContentController.addUserScript(WKUserScript(
-                source: "window.__iosrpgmProfile = \(profileJSON);",
+                source: Self.wrappedScript("profile", "window.__iosrpgmProfile = \(profileJSON);"),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
             ))
@@ -645,7 +661,7 @@ final class GamePlayer: ObservableObject {
         // publishFillState() runs later (after didFinish), so
         // the flag must be in place from the start.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameFitFix.fillScreenStateScript(fillScreen: AppSettings.fillScreen(for: game.folderName)),
+            source: Self.wrappedScript("fit-fill-state", GameFitFix.fillScreenStateScript(fillScreen: AppSettings.fillScreen(for: game.folderName))),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -701,13 +717,13 @@ final class GamePlayer: ObservableObject {
         if let probeData = try? JSONEncoder().encode(probePayload),
            let probeJSON = String(data: probeData, encoding: .utf8) {
             config.userContentController.addUserScript(WKUserScript(
-                source: "window.__iosrpgmPluginProbe = \(probeJSON);",
+                source: Self.wrappedScript("plugin-probe", "window.__iosrpgmPluginProbe = \(probeJSON);"),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true
             ))
         }
         config.userContentController.addUserScript(WKUserScript(
-            source: GameVideoPlayback.script,
+            source: Self.wrappedScript("video-playback", GameVideoPlayback.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -722,7 +738,7 @@ final class GamePlayer: ObservableObject {
         // the loop state, so the next log proves whether the loop
         // was ticking. It never touches any other scene.
         config.userContentController.addUserScript(WKUserScript(
-            source: GameSplashWatchdog.script,
+            source: Self.wrappedScript("splash-watchdog", GameSplashWatchdog.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))

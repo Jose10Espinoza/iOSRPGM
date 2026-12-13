@@ -242,6 +242,47 @@ enum GameConsole {
           if (fm2 && fm2[1] && typeof window.__iosrpgmDiagnoseFailedImage === 'function') window.__iosrpgmDiagnoseFailedImage(fm2[1]);
         } catch (e) {}
       });
+      // Build 128: capture-phase error listener. Resource
+      // errors (script/img/link) never reach the bubble
+      // listener with a message, and the masked load-time
+      // "Script error." (build 127: t=14-73ms, scene none,
+      // file/line 0) fires before any game script loads —
+      // possibly from an injected script or a cross-origin
+      // resource. In capture phase event.target is the
+      // failing element: log its tagName/src/href, plus the
+      // error stack, currentScript, location, readyState
+      // and origin, on the reserved 'errprobe' quota.
+      // Capped at 10/session (a run of missing images must
+      // not eat the quota). The bubble listener below still
+      // posts the errctx for window errors; this line is
+      // the extra element-level evidence.
+      var captureErrLogs = 0;
+      window.addEventListener('error', function (ev) {
+        try {
+          if (captureErrLogs >= 10) return;
+          captureErrLogs++;
+          var tgt = ev.target || null;
+          var tag = '', tsrc = '';
+          try {
+            if (tgt) {
+              tag = tgt.tagName || '';
+              tsrc = tgt.src || tgt.href || '';
+            }
+          } catch (e) {}
+          var stk = '';
+          try {
+            if (ev.error && ev.error.stack) stk = ' stack: ' + String(ev.error.stack).split('\n').slice(0, 8).join(' | ');
+          } catch (e) {}
+          var cs = '';
+          try { if (document.currentScript && document.currentScript.src) cs = document.currentScript.src; } catch (e) {}
+          var cmsg = 'errcapture tag=' + tag + ' src=' + tsrc + ' msg=' + (ev.message || '') +
+            ' file=' + (ev.filename || '') + ' line=' + (ev.lineno || 0) + ' col=' + (ev.colno || 0) +
+            ' currentScript=' + cs + ' href=' + (location.href || '') +
+            ' readyState=' + (document.readyState || '') + ' origin=' + (window.origin || '') + stk;
+          if (cmsg.length > 2000) cmsg = cmsg.slice(0, 2000);
+          send('errprobe', cmsg, '', 0);
+        } catch (e) {}
+      }, true);
       window.addEventListener('unhandledrejection', function (ev) {
         var reason = ev.reason;
         var msg = 'unhandled promise rejection: ';

@@ -869,6 +869,16 @@ enum GameImageCache {
       // bitmap; engine = Bitmap._clearImgInstance invoked
       // outside our own clearImageAndCanvas.
       var clearPathCounts = { registry: 0, cache: 0, truncate: 0, engine: 0, ring: 0, other: 0 };
+      // Build 128 fix 1: engine-cache keys deleted when a
+      // registry clear empties a bitmap (so the next
+      // loadBitmap creates a fresh Bitmap instead of
+      // returning the emptied one). Counted separately from
+      // clearPathCounts.cache (which also counts path
+      // 'cache' clears); both are exposed in the heap line.
+      var cacheKeyDeletedTotal = 0;
+      // Build 128 fix 2: guard-reload log lines are capped
+      // separately from the guard-skip URL log (first 20).
+      var guardReloadLogCount = 0;
       var clearImgCallsTotal = 0;
       var inOurClear = false;
       var poolPushTotal = 0;
@@ -1327,6 +1337,81 @@ enum GameImageCache {
           try { maybeLookahead(url, 'present'); } catch (e) {}
         } catch (e) {}
       }
+      // Build 128 fix 2: reload a bitmap that is ready but
+      // empty. A poisoned bitmap (state 'loaded', isReady()
+      // true, no pixels, 1x1) is never re-requested by the
+      // engine — loadBitmap returns the cached object and
+      // isReady() stays true — so the draw guard just skips
+      // it forever (guardSkipped climbs, guardReloaded 0).
+      // When the guard skips such a bitmap, re-request its
+      // image into the SAME bitmap object via the engine's
+      // own _requestImage (state 'requesting' -> _onLoad ->
+      // decode() -> 'loaded', _renewCanvas rebuilds the
+      // canvas, _setDirty refreshes the texture), so sprites
+      // already holding it recover in place. Per-bitmap
+      // 2 s cooldown + the per-URL clear-loop cooldown, so
+      // a still-empty frame cannot spin. Only fires for an
+      // owner that is ready AND empty (width<=1, or no
+      // _image and no usable canvas); a legitimately-loading
+      // bitmap is not ready, and a canvas-created bitmap
+      // has no _url, so neither is touched. Counts into
+      // imageReloadTotal (heap guardReloaded).
+      function reloadEmptyReadyBitmap(image) {
+        try {
+          var owner = null;
+          try {
+            var oRef = image.__iosrpgmOwnerRef || null;
+            if (oRef && typeof oRef.deref === 'function') owner = oRef.deref();
+          } catch (e) { owner = null; }
+          if (!owner) return;
+          var url = null;
+          try { url = owner._url || null; } catch (e) { url = null; }
+          if (typeof url !== 'string' || !url) return;
+          var st = null;
+          try { st = owner._loadingState; } catch (e) { st = null; }
+          if (st !== 'loaded' && st !== 'none') return;
+          var ready = false;
+          try { ready = (typeof owner.isReady === 'function') ? owner.isReady() : false; } catch (e) { ready = false; }
+          if (!ready) return;
+          var empty = false;
+          try {
+            var w = (typeof owner.width === 'number') ? owner.width : -1;
+            if (w >= 0 && w <= 1) empty = true;
+          } catch (e) {}
+          if (!empty) {
+            try {
+              var hasImg = !!owner._image;
+              var cv = null;
+              try { cv = owner.__canvas || null; } catch (e) { cv = null; }
+              if (!hasImg && !(cv && cv.width > 1)) empty = true;
+            } catch (e) {}
+          }
+          if (!empty) return;
+          var now = Date.now();
+          try {
+            var last = owner.__iosrpgmGuardReloadAt || 0;
+            if (now - last < 2000) return;
+          } catch (e) {}
+          try {
+            var cd = clearLoopCooldownUntil[url];
+            if (typeof cd === 'number' && now < cd) return;
+          } catch (e) {}
+          try { owner.__iosrpgmGuardReloadAt = now; } catch (e) {}
+          try {
+            if (typeof owner._requestImage === 'function') owner._requestImage(url);
+            else if (typeof owner.decode === 'function') { owner._loadingState = 'purged'; owner.decode(); }
+            else return;
+          } catch (e) { return; }
+          try { imageReloadTotal++; } catch (e) {}
+          try {
+            if (guardReloadLogCount < 20) {
+              guardReloadLogCount++;
+              send('memory', 'drawImage guard: reloading empty-ready bitmap ' + url);
+            }
+          } catch (e) {}
+          try { touchRegistryBitmap(owner); } catch (e) {}
+        } catch (e) {}
+      }
       var drawImageGuardInstalled = false;
       (function installDrawImageGuard() {
         try {
@@ -1422,6 +1507,10 @@ enum GameImageCache {
                       }
                     } catch (e) {}
                     try { maybeReloadClearedImage(image); } catch (e) {}
+                    // Build 128 fix 2: if the skipped element
+                    // belongs to a bitmap that is ready but
+                    // empty, re-request its image in place.
+                    try { reloadEmptyReadyBitmap(image); } catch (e) {}
                     return;
                   }
                 } else if (typeof image.width === 'number' && typeof image.height === 'number') {
@@ -2318,6 +2407,60 @@ enum GameImageCache {
         } catch (e) { return false; }
       }
 
+      // Build 128 fix 1: delete the engine cache entry for a
+      // bitmap about to be emptied, so the next loadBitmap
+      // creates a fresh Bitmap instead of returning the
+      // emptied one (build 127: menu art cleared while on
+      // the map, the menu then reuses the poisoned cached
+      // Bitmap and guardSkipped climbs). Key =
+      // _generateCacheKey(path, hue) = path + ':' + hue
+      // (rpg_managers.js); path = folder +
+      // encodeURIComponent(filename) + '.png'. bm._url is
+      // the DECODED path (Bitmap.load decodes it), so the
+      // filename segment is re-encoded here. Hue is not
+      // stored on the bitmap (rotateHue transforms pixels
+      // in place), so hue 0 is tried first and the fallback
+      // is an identity scan of the cache — only on a miss,
+      // so the common path stays O(1). Deleting the entry
+      // is engine-consistent: _truncateCache does exactly
+      // `delete items[item.key]`. Returns true when an
+      // entry was deleted. Never throws.
+      function deleteCacheKeyForBitmap(bm) {
+        try {
+          var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          if (!im) return false;
+          var cache = im._imageCache || im._cache || null;
+          if (!cache || !cache._items) return false;
+          var items = cache._items;
+          var url = null;
+          try { url = bm._url || null; } catch (e) { url = null; }
+          if (typeof url !== 'string' || !url) return false;
+          var encPath = null;
+          try {
+            var slash = url.lastIndexOf('/');
+            if (slash >= 0) encPath = url.slice(0, slash + 1) + encodeURIComponent(url.slice(slash + 1));
+            else encPath = encodeURIComponent(url);
+          } catch (e) { encPath = url; }
+          var key0 = encPath + ':0';
+          var it0 = null;
+          try { it0 = items[key0] || null; } catch (e) { it0 = null; }
+          if (it0 && it0.bitmap === bm) {
+            try { delete items[key0]; } catch (e) { return false; }
+            return true;
+          }
+          for (var k in items) {
+            try {
+              var it = items[k];
+              if (it && it.bitmap === bm) {
+                try { delete items[k]; } catch (e) { return false; }
+                return true;
+              }
+            } catch (e) {}
+          }
+          return false;
+        } catch (e) { return false; }
+      }
+
       // Build 65 — free a bitmap's decoded pixels without
       // touching any Pixi texture: clear the canvas to 1x1
       // when one exists and clear the Image src (via
@@ -2422,6 +2565,33 @@ enum GameImageCache {
                 purgeClearsTotal++;
               }
             } catch (e) {}
+            // Build 128 fix 1: BEFORE _clearImgInstance
+            // nulls bm._image (below), delete this bitmap's
+            // engine cache entry and mark it 'none' — the
+            // build-126 'none' marking ran AFTER the clear,
+            // when bm._image was already null, so it never
+            // fired (noneMarked stayed 0 in builds 126/127)
+            // and the poisoned bitmap stayed cached. The
+            // next loadBitmap now creates a fresh Bitmap.
+            // Sequence bitmaps and ring clears are excluded
+            // (F purge / the ring own those); an already-
+            // 'purged' bitmap keeps 'purged'.
+            try {
+              if (path !== 'ring' && !isSeqUrl(bm._url) &&
+                  (bm._loadingState === 'loaded' || bm._loadingState === 'none')) {
+                var __keyDeleted = false;
+                try { __keyDeleted = deleteCacheKeyForBitmap(bm); } catch (e) { __keyDeleted = false; }
+                if (__keyDeleted) {
+                  try { clearPathCounts.cache++; cacheKeyDeletedTotal++; } catch (e) {}
+                }
+                if (bm._loadingState === 'loaded') bm._loadingState = 'none';
+                noneMarkedTotal++;
+                try { bm._image.__iosrpgmReloadUrl = bm._url || ''; } catch (e) {}
+                try { bm._image.__iosrpgmReloadNone = true; } catch (e) {}
+                try { bm._image.__iosrpgmReloading = false; } catch (e) {}
+                try { if (typeof WeakRef !== 'undefined') bm._image.__iosrpgmOwnerRef = new WeakRef(bm); } catch (e) {}
+              }
+            } catch (e) {}
             if (typeof bm._clearImgInstance === 'function') {
               inOurClear = true;
               try { bm._clearImgInstance(); } finally { inOurClear = false; }
@@ -2430,21 +2600,16 @@ enum GameImageCache {
             freed = true;
           }
         } catch (e) {}
-        // Build 126: an in-use bitmap evicted while 'loaded'
-        // must not stay poisoned (loaded, ready, no pixels,
-        // 1x1 — the build-125 tilesets). Mark it 'none' and
-        // tag its element with the reload URL + owner ref: the
-        // drawImage guard re-fetches 'none'-tagged elements on
-        // next draw even under F (see
-        // maybeReloadClearedImage), so the pixels come back
-        // instead of drawing blank forever. Sequence bitmaps
-        // and ring clears are excluded (F purge owns those);
-        // an already-'purged' bitmap keeps 'purged'. The
-        // condition accepts state 'none' too, so a bitmap
-        // cleared twice keeps its recovery tag.
+        // Build 126/128: fallback for the no-_clearImgInstance
+        // path, where bm._image survives the clear above.
+        // The primary 'none' marking now runs BEFORE
+        // _clearImgInstance (which nulls bm._image, so this
+        // block never fired in builds 126/127 — noneMarked
+        // stayed 0). Only state 'loaded' reaches here now:
+        // a bitmap already marked 'none' keeps its tag.
         try {
           if (freed && path !== 'ring' && !isSeqUrl(bm._url) &&
-              (bm._loadingState === 'loaded' || bm._loadingState === 'none') && bm._image) {
+              bm._loadingState === 'loaded' && bm._image) {
             bm._loadingState = 'none';
             noneMarkedTotal++;
             try { bm._image.__iosrpgmReloadUrl = bm._url || ''; } catch (e) {}
@@ -2894,6 +3059,9 @@ enum GameImageCache {
           try { out.bisect = bisectText(); } catch (e) {}
           try { out.clearRegistry = clearPathCounts.registry; } catch (e) {}
           try { out.clearCache = clearPathCounts.cache; } catch (e) {}
+          // Build 128 fix 1: engine-cache keys deleted on
+          // registry clears (clearCache counts those too).
+          try { out.cacheKeyDeleted = cacheKeyDeletedTotal; } catch (e) {}
           try { out.clearTruncate = clearPathCounts.truncate; } catch (e) {}
           try { out.clearEngine = clearPathCounts.engine; } catch (e) {}
           try { out.clearImgCalls = clearImgCallsTotal; } catch (e) {}

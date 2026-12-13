@@ -340,6 +340,9 @@ enum GameMemoryDiagnostics {
               if (typeof ps.tilesetExempt === 'number') out.tilesetExempt = ps.tilesetExempt;
               if (typeof ps.noneMarked === 'number') out.noneMarked = ps.noneMarked;
               if (typeof ps.evictLogged === 'number') out.evictLogged = ps.evictLogged;
+              // Build 128 fix 1: engine-cache keys deleted on
+              // registry clears.
+              if (typeof ps.cacheKeyDeleted === 'number') out.cacheKeyDeleted = ps.cacheKeyDeleted;
               // Build 109: bisect + instrumentation (Claude
               // design) — atomic snapshot timestamp + cache
               // numbers read inside the same PixiStores call,
@@ -481,6 +484,9 @@ enum GameMemoryDiagnostics {
         let tilesetExempt: Int?
         let noneMarked: Int?
         let evictLogged: Int?
+        // Build 128 fix 1: engine-cache keys deleted on
+        // registry clears.
+        let cacheKeyDeleted: Int?
         // Build 109: bisect state + instrumentation (nil when
         // the sweeper is not installed yet, or the page predates
         // build 109). snapAt is the JS snapshot timestamp (ms),
@@ -577,6 +583,7 @@ enum GameMemoryDiagnostics {
             tilesetExempt: count("tilesetExempt"),
             noneMarked: count("noneMarked"),
             evictLogged: count("evictLogged"),
+            cacheKeyDeleted: count("cacheKeyDeleted"),
             snapAt: count("snapAt"),
             bisectState: str("bisect"),
             clearRegistry: count("clearRegistry"),
@@ -762,6 +769,9 @@ enum GameMemoryDiagnostics {
         if let v = reading.tilesetExempt { parts.append("tilesetExempt=\(v)") }
         if let v = reading.noneMarked { parts.append("noneMarked=\(v)") }
         if let v = reading.evictLogged { parts.append("evictLogged=\(v)") }
+        // Build 128 fix 1: engine-cache keys deleted on
+        // registry clears.
+        if let v = reading.cacheKeyDeleted { parts.append("cacheKeyDeleted=\(v)") }
         // Build 109: bisect + instrumentation, appended after
         // the build-107 group. bisect is the switch state
         // (feature on/OFF), snapAt the atomic snapshot time.
