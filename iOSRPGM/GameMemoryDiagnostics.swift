@@ -364,6 +364,20 @@ enum GameMemoryDiagnostics {
               if (typeof ps.imageElementsAlive === 'number') out.imageElementsAlive = ps.imageElementsAlive;
               if (typeof ps.bitmapsCreated === 'number') out.bitmapsCreated = ps.bitmapsCreated;
               if (typeof ps.sweepCapHits === 'number') out.sweepCapHits = ps.sweepCapHits;
+              // Build 139: guard skip reasons, canvas
+              // recoveries, silent-empty count, COAS window
+              // (J) + no-reserve (K) counters.
+              if (typeof ps.guardSkipWhy === 'string') out.guardSkipWhy = ps.guardSkipWhy;
+              if (typeof ps.guardCanvasReloaded === 'number') out.guardCanvasReloaded = ps.guardCanvasReloaded;
+              if (typeof ps.guardCanvasSkipped === 'number') out.guardCanvasSkipped = ps.guardCanvasSkipped;
+              if (typeof ps.silentEmpty === 'number') out.silentEmpty = ps.silentEmpty;
+              if (typeof ps.coasPatched === 'number') out.coasPatched = ps.coasPatched;
+              if (typeof ps.coasSprites === 'number') out.coasSprites = ps.coasSprites;
+              if (typeof ps.coasLoaded === 'number') out.coasLoaded = ps.coasLoaded;
+              if (typeof ps.coasPlaceholders === 'number') out.coasPlaceholders = ps.coasPlaceholders;
+              if (typeof ps.coasResolved === 'number') out.coasResolved = ps.coasResolved;
+              if (typeof ps.coasReserveSkipped === 'number') out.coasReserveSkipped = ps.coasReserveSkipped;
+              if (typeof ps.coasReserveIntent === 'number') out.coasReserveIntent = ps.coasReserveIntent;
               // Build 135: registry breakdown (who holds the
               // px, by folder and eligibility class), why the
               // last registry sweep stopped, and retained
@@ -581,6 +595,22 @@ enum GameMemoryDiagnostics {
         /// exempt px). Nil when the page predates build 137.
         let seqPx: Int?
         let exemptPx: Int?
+        /// Build 139: guard skip reasons (why a skipped
+        /// draw did not reload), canvas-source recoveries,
+        /// silent-empty clears, COAS window (J) and
+        /// no-reserve (K) counters. Nil when the page
+        /// predates build 139.
+        let guardSkipWhy: String?
+        let guardCanvasReloaded: Int?
+        let guardCanvasSkipped: Int?
+        let silentEmpty: Int?
+        let coasPatched: Int?
+        let coasSprites: Int?
+        let coasLoaded: Int?
+        let coasPlaceholders: Int?
+        let coasResolved: Int?
+        let coasReserveSkipped: Int?
+        let coasReserveIntent: Int?
         /// Build 109: app-process memory at poll time, set by
         /// the caller (os_proc_available_memory + mach
         /// footprint) so the heap line carries measured
@@ -694,6 +724,17 @@ enum GameMemoryDiagnostics {
             encCovered: str("encCovered"),
             seqPx: count("seqPx"),
             exemptPx: count("exemptPx"),
+            guardSkipWhy: str("guardSkipWhy"),
+            guardCanvasReloaded: count("guardCanvasReloaded"),
+            guardCanvasSkipped: count("guardCanvasSkipped"),
+            silentEmpty: count("silentEmpty"),
+            coasPatched: count("coasPatched"),
+            coasSprites: count("coasSprites"),
+            coasLoaded: count("coasLoaded"),
+            coasPlaceholders: count("coasPlaceholders"),
+            coasResolved: count("coasResolved"),
+            coasReserveSkipped: count("coasReserveSkipped"),
+            coasReserveIntent: count("coasReserveIntent"),
             at: date
         )
     }
@@ -853,6 +894,20 @@ enum GameMemoryDiagnostics {
         // counter, and the pinned-set size (<= 16).
         if let skipped = reading.guardSkipped { parts.append("guardSkipped=\(skipped)") }
         if let reloaded = reading.guardReloaded { parts.append("guardReloaded=\(reloaded)") }
+        // Build 139: why the guard skipped without reloading,
+        // canvas-source recoveries, silent-empty clears.
+        if let v = reading.guardSkipWhy { parts.append("guardSkipWhy=\(v)") }
+        if let v = reading.guardCanvasReloaded { parts.append("guardCanvasReloaded=\(v)") }
+        if let v = reading.guardCanvasSkipped { parts.append("guardCanvasSkipped=\(v)") }
+        if let v = reading.silentEmpty { parts.append("silentEmpty=\(v)") }
+        // Build 139: COAS window (J) + no-reserve (K).
+        if let v = reading.coasPatched { parts.append("coasPatched=\(v)") }
+        if let v = reading.coasSprites { parts.append("coasSprites=\(v)") }
+        if let v = reading.coasLoaded { parts.append("coasLoaded=\(v)") }
+        if let v = reading.coasPlaceholders { parts.append("coasPlaceholders=\(v)") }
+        if let v = reading.coasResolved { parts.append("coasResolved=\(v)") }
+        if let v = reading.coasReserveSkipped { parts.append("coasReserveSkipped=\(v)") }
+        if let v = reading.coasReserveIntent { parts.append("coasReserveIntent=\(v)") }
         if let installed = reading.guardInstalled { parts.append("guardInstalled=\(installed)") }
         if let bltInstalled = reading.bltInstalled { parts.append("bltInstalled=\(bltInstalled)") }
         if let calls = reading.bltCalls { parts.append("bltCalls=\(calls)") }

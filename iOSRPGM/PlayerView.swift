@@ -555,7 +555,7 @@ final class GamePlayer: ObservableObject {
             DebugLog.log("bisect warning: D/E active — memory unbounded, keep this run short (~60 s) or iOS may kill the game")
         }
         config.userContentController.addUserScript(WKUserScript(
-            source: Self.wrappedScript("bisect-flags", "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough),purgeFix:\(bisect.bisectPurgeStateFix),ringOff:\(bisect.bisectSequenceRingOff),menuResident:\(bisect.bisectMenuResident),sweepCap:\(bisect.bisectSweepCap)};"),
+            source: Self.wrappedScript("bisect-flags", "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough),purgeFix:\(bisect.bisectPurgeStateFix),ringOff:\(bisect.bisectSequenceRingOff),menuResident:\(bisect.bisectMenuResident),sweepCap:\(bisect.bisectSweepCap),coasWindow:\(bisect.bisectCoasWindow),noSeqReserve:\(bisect.bisectNoSeqReserve)};"),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -752,6 +752,13 @@ final class GamePlayer: ObservableObject {
         // where XHR/fetch to the same origin just works.
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        // Build 139: allow Safari Web Inspector (Mac: Develop
+        // → iPhone) to attach to the game page (iOS 16.4+).
+        // Jose has no Mac, so this is for future inspection;
+        // the live path is the in-page metrics (aliveEncodedMB
+        // / recentlyDrawnMB / burst loads / peakPerSec on the
+        // heap line).
+        if #available(iOS 16.4, *) { webView.isInspectable = true }
         // The game owns touch input: no scrolling, no bounce, no
         // pull-to-refresh behaviour fighting the game's own gestures.
         webView.scrollView.isScrollEnabled = false

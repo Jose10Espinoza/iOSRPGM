@@ -45,6 +45,13 @@ final class AppSettings: ObservableObject {
         // 40 clears per sweep. Both default OFF.
         static let bisectMenuResident = "settings.bisect.menuResident"
         static let bisectSweepCap = "settings.bisect.sweepCap"
+        // Build 139 switches J/K (Claude build-142 handoff,
+        // Drill-level loading bounds): J loads COAS frames
+        // only in a ±6 window around the current frame; K
+        // registers actionSeq reserves as intent only (no
+        // Bitmaps). Both default OFF.
+        static let bisectCoasWindow = "settings.bisect.coasWindow"
+        static let bisectNoSeqReserve = "settings.bisect.noSeqReserve"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static let favorites = "favorites.folders"
         static let collections = "collections.list"
@@ -244,6 +251,33 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Build 139 switch J (Claude build-142 handoff,
+    /// option 2): COAS window loading. Default OFF =
+    /// current behaviour (a sequence sprite loads every
+    /// frame of every state/act at creation). ON loads
+    /// Bitmaps only for the current frame ±6, URL
+    /// placeholders elsewhere, resolved on demand at frame
+    /// change — the displayed frame is never deferred.
+    @Published var bisectCoasWindow: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectCoasWindow, forKey: Key.bisectCoasWindow)
+            DebugLog.log("bisect switch J COAS window: \(bisectCoasWindow ? "ON — sequence sprites load only the current frame ±6" : "off") (applies next game launch)")
+        }
+    }
+
+    /// Build 139 switch K (Claude build-142 handoff,
+    /// option 1): no actionSeq reserve. Default OFF =
+    /// current behaviour (switch A already defers the
+    /// reserve, returning one shared placeholder Bitmap).
+    /// ON registers the reserve as intent only — a plain
+    /// object, zero Bitmaps created at reserve time.
+    @Published var bisectNoSeqReserve: Bool {
+        didSet {
+            UserDefaults.standard.set(bisectNoSeqReserve, forKey: Key.bisectNoSeqReserve)
+            DebugLog.log("bisect switch K no actionSeq reserve: \(bisectNoSeqReserve ? "ON — reserves register intent only, no Bitmaps" : "off") (applies next game launch)")
+        }
+    }
+
     /// One-line switch state for the launch log: feature state,
     /// so "A:on" means reserve deferral active (107 behaviour).
     var bisectStateText: String {
@@ -256,6 +290,8 @@ final class AppSettings: ObservableObject {
             + " G sequenceRing=\(bisectSequenceRingOff ? "OFF" : "on")"
             + " H menuResident=\(bisectMenuResident ? "ON" : "off")"
             + " I sweepCap=\(bisectSweepCap ? "ON" : "off")"
+            + " J coasWindow=\(bisectCoasWindow ? "ON" : "off")"
+            + " K noSeqReserve=\(bisectNoSeqReserve ? "ON" : "off")"
     }
 
     init() {
@@ -305,6 +341,8 @@ final class AppSettings: ObservableObject {
         self.bisectSequenceRingOff = d.object(forKey: Key.bisectRingOff) as? Bool ?? false
         self.bisectMenuResident = d.object(forKey: Key.bisectMenuResident) as? Bool ?? false
         self.bisectSweepCap = d.object(forKey: Key.bisectSweepCap) as? Bool ?? false
+        self.bisectCoasWindow = d.object(forKey: Key.bisectCoasWindow) as? Bool ?? false
+        self.bisectNoSeqReserve = d.object(forKey: Key.bisectNoSeqReserve) as? Bool ?? false
         self.favoriteFolders = Set(d.object(forKey: Key.favorites) as? [String] ?? [])
         // Build 81: collections are JSON in UserDefaults (see
         // GameCollection in CollectionsView.swift). An unreadable
@@ -338,6 +376,8 @@ final class AppSettings: ObservableObject {
         bisectSequenceRingOff = false
         bisectMenuResident = false
         bisectSweepCap = false
+        bisectCoasWindow = false
+        bisectNoSeqReserve = false
     }
 
     // MARK: - Favorites (build 77)

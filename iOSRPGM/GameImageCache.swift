@@ -498,6 +498,41 @@ import Foundation
 /// exact per-URL re-fetch counts. Swift side: server bytes
 /// served, os_proc_available_memory + footprint in the heap
 /// line, memory-kind log lines keyed on full text.
+/// Build 139 (Claude build-142 handoff, 2026-12-13): stop
+/// circling — measure + diagnose + bound loading, no new
+/// freeing. (1) Silent-empty diagnostics + protection: every
+/// canvas-only (no url) clear logs w×h, owner, inLiveSet /
+/// inTilemapSet / inSpritesetSet; the Tilemap's own layer
+/// canvases (_lowerBitmap/_upperBitmap) and Sprite_Character /
+/// picture bitmaps are protected by identity via a direct
+/// SceneManager._scene._spriteset walk; the drawImage guard
+/// reload is FIXED — root cause of guardSkipped=7 /
+/// guardReloaded=0 on build 138, verified against the game's
+/// own rpg_core.js: with F ON every cleared bitmap is state
+/// 'purged', and reloadEmptyReadyBitmap refused every state
+/// except 'loaded'/'none' (plus F disables the reload tag, so
+/// the owner ref was never set) — purged-but-empty owners now
+/// reload via _requestImage, a live/tilemap/spriteset scan
+/// finds the owner when the tag is missing, every skip names
+/// its reason (heap guardSkipWhy), and the canvas branch
+/// repaints an emptied tilemap layer instead of returning;
+/// a black pixel probe triggers an immediate scene + tileset
+/// dump, and tileset state is dumped on EVERY map entry.
+/// (2) Two new bisect switches, both default OFF: J = COAS
+/// window loading (a Drill_COAS_SpriteDecorator loads Bitmaps
+/// only for current frame ±6, URL placeholders elsewhere,
+/// resolved on demand at frame change — the frame arrays are
+/// only a preload + ready gate, display re-loads by name per
+/// frame change, so no displayed frame is ever deferred); K =
+/// no actionSeq reserve (reserveBitmap for the sequence folder
+/// registers intent only — a plain-object placeholder, zero
+/// Bitmaps created — where switch A still creates one shared
+/// placeholder Bitmap). (3) webView.isInspectable = true
+/// (PlayerView); aliveEncodedMB / recentlyDrawnMB / burst
+/// loads / peakPerSec verified still on heap lines. Ring /
+/// registry freeing EXACTLY as build 138: no 135 ceiling, no
+/// 137 ring px budget, no scene-end freeing, no lookahead
+/// caps. H/I stay default OFF, F/G on as 138.
 enum GameImageCache {
     /// Injected at document start, after the save backend.
     /// Everything is guarded: no throw ever escapes, and any
@@ -576,6 +611,40 @@ enum GameImageCache {
       // line.
       var bisectSweepCap = !!BISECT.sweepCap;
       var sweepCapTotal = 0;
+      // Build 139 switch J (Claude build-142 handoff,
+      // option 2): COAS window loading. Default OFF =
+      // current behaviour (a Drill_COAS_SpriteDecorator
+      // loadBitmaps EVERY frame of every state/act at
+      // creation). ON: only the current frame ±6 are real
+      // Bitmaps; the rest are URL placeholders resolved on
+      // demand at frame change (see tryInstallCoasWindow).
+      // Never frees a displayed frame: only non-displayed
+      // frames are deferred, and display re-loads the
+      // current frame by name on every frame change anyway.
+      var bisectCoasWindow = !!BISECT.coasWindow;
+      // Build 139 switch K (Claude build-142 handoff,
+      // option 1): no actionSeq reserve. Default OFF =
+      // current behaviour (switch A already defers the
+      // reserve, returning one shared placeholder Bitmap).
+      // ON: an actionSeq reserve registers intent only —
+      // a plain-object placeholder, zero Bitmaps created
+      // at reserve time (see the reserve hook).
+      var bisectNoSeqReserve = !!BISECT.noSeqReserve;
+      var coasReserveSkippedTotal = 0;
+      var coasReserveIntentCount = 0;
+      var coasReserveIntentSeen = {};
+      var coasReserveIntentSamples = [];
+      var coasWindowInstalled = false;
+      var coasWindowSpritesTotal = 0;
+      var coasWindowLoadedTotal = 0;
+      var coasWindowPlaceholdersTotal = 0;
+      var coasWindowResolvedTotal = 0;
+      var guardSkipReasons = { noOwner: 0, noUrl: 0, wrongState: 0, notReady: 0, notEmpty: 0, cooldown: 0, noRequest: 0 };
+      var guardSkipReasonLogs = 0;
+      var guardCanvasReloadedTotal = 0;
+      var guardCanvasSkippedTotal = 0;
+      var silentEmptyTotal = 0;
+      var silentEmptyLogs = 0;
       // Build 135 (Claude test 4, build-138 handoff):
       // retained encoded size — PerformanceResourceTiming
       // keeps only the most recent ~150 resource entries
@@ -619,7 +688,9 @@ enum GameImageCache {
           ',F:' + (bisectPurgeFix ? 'ON' : 'off') +
           ',G:' + (ringActive ? 'on' : 'OFF') +
           ',H:' + (bisectMenuResident ? 'ON' : 'off') +
-          ',I:' + (bisectSweepCap ? 'ON' : 'off');
+          ',I:' + (bisectSweepCap ? 'ON' : 'off') +
+          ',J:' + (bisectCoasWindow ? 'ON' : 'off') +
+          ',K:' + (bisectNoSeqReserve ? 'ON' : 'off');
       }
       function isSeqUrl(url) {
         try { return typeof url === 'string' && url.indexOf('Special__actionSeq') !== -1; } catch (e) { return false; }
@@ -1004,6 +1075,15 @@ enum GameImageCache {
                   var mk = n + ':' + mid;
                   if (mk !== tilesetLastKey) {
                     tilesetLastKey = mk;
+                    // Build 139: tileset state for EVERY map
+                    // entered — an immediate dump at entry (the
+                    // due loop below fires at <= now in this
+                    // same tick) plus the +2s/+6s ones. The
+                    // 138 audit found dumps for only 5 maps;
+                    // an entry dump proves the map was entered
+                    // and what its tilesets looked like then,
+                    // even if the later dumps are lost.
+                    tilesetDue.push({ at: now, label: 'map' + mid + '-enter' });
                     tilesetDue.push({ at: now + 2000, label: 'map' + mid + '+2s' });
                     tilesetDue.push({ at: now + 6000, label: 'map' + mid + '+6s' });
                   }
@@ -1023,6 +1103,11 @@ enum GameImageCache {
               try { tryInstallEmptyTilesetProbe(); } catch (e) {}
               try { tryInstallSceneChangeHooks(); } catch (e) {}
               try { wrapLoadTileset(); } catch (e) {}
+              // Build 139 switch J: install the COAS window
+              // patch lazily (the plugin loads after this
+              // script); a no-op when J is OFF or COAS is
+              // absent.
+              try { tryInstallCoasWindow(); } catch (e) {}
               try {
                 if (n === 'Scene_Map') {
                   var rk = n + ':' + mid;
@@ -1441,6 +1526,16 @@ enum GameImageCache {
             probeState = state;
             send('memory', 'pixel probe: ' + state + ' maxLum=' + Math.round(maxLum) +
               ' canvas=' + canvas.width + 'x' + canvas.height + ' bisect=' + bisectText());
+            // Build 139: a black probe is the symptom — dump
+            // NOW, not only at +2s/+6s. The scene dump names
+            // every live empty/not-ready bitmap; the tileset
+            // dump names every current tileset's state. The
+            // +2s/+6s dumps still run (the poller schedules
+            // them on scene change).
+            if (state === 'black') {
+              try { dumpSceneBitmaps('black-probe'); } catch (e) {}
+              try { dumpTilesetStates('black-probe'); } catch (e) {}
+            }
           }
         } catch (e) { try { probeErrTotal++; } catch (e2) {} }
       }
@@ -1828,6 +1923,117 @@ enum GameImageCache {
           try { maybeLookahead(url, 'present'); } catch (e) {}
         } catch (e) {}
       }
+      // Build 139: find the Bitmap that owns an Image
+      // element, by identity scan of the live / tilemap /
+      // spriteset sets. The owner tag
+      // (image.__iosrpgmOwnerRef) is missing whenever F is
+      // ON (F disables tagging — see clearImageAndCanvas)
+      // or the bitmap was cleared by the engine, not by us.
+      // Without this fallback the guard can never reload,
+      // and fails silently. Bounded (three small sets).
+      function findBitmapByImage(image) {
+        try {
+          if (!image || typeof image !== 'object') return null;
+          var sets = [];
+          try { var __ls = liveSetFresh(); if (__ls) sets.push(__ls); } catch (e) {}
+          try { var __ts = tilemapSetFresh(); if (__ts) sets.push(__ts); } catch (e) {}
+          try { var __ss = spritesetSetFresh(); if (__ss) sets.push(__ss); } catch (e) {}
+          for (var i = 0; i < sets.length; i++) {
+            var found = null;
+            try {
+              sets[i].forEach(function (b) {
+                try { if (!found && b && b._image === image) found = b; } catch (e) {}
+              });
+            } catch (e) {}
+            if (found) return found;
+          }
+        } catch (e) {}
+        return null;
+      }
+      // Build 139: log the FIRST 20 guard skip reasons per
+      // session (URL when known). A guard that skips
+      // without a reason is the build-138 failure mode.
+      function logGuardSkipReason(reason, image) {
+        try {
+          if (guardSkipReasonLogs >= 20) return;
+          guardSkipReasonLogs++;
+          var u = '';
+          try { u = image.__iosrpgmReloadUrl || image.src || ''; } catch (e) {}
+          if (typeof u === 'string' && u) { var at = u.indexOf('img/'); if (at > 0) u = u.slice(at); }
+          send('memory', 'guard skip reason: ' + reason + ' url=' + (u || '(no url)'));
+        } catch (e) {}
+      }
+      // Build 139: is this canvas element one of the
+      // current tilemap's layer canvases? A layer canvas
+      // cleared to 1x1 is drawn stretched every frame
+      // (transparent black = the large black voids), and
+      // the guard's old 0-size test never saw it.
+      function isTilemapLayerCanvas(el) {
+        try {
+          if (!el || typeof el !== 'object') return false;
+          var tm = null;
+          try { tm = currentTilemap(); } catch (e) { tm = null; }
+          if (!tm) return false;
+          try { if (tm._lowerBitmap && tm._lowerBitmap.__canvas === el) return true; } catch (e) {}
+          try { if (tm._upperBitmap && tm._upperBitmap.__canvas === el) return true; } catch (e) {}
+        } catch (e) {}
+        return false;
+      }
+      // Build 139: recover an emptied canvas draw source.
+      // A tilemap layer canvas is repainted in place
+      // (refresh() clears _lastTiles, forcing a repaint on
+      // the tilemap's next update — rpg_core.js). Any other
+      // Bitmap's canvas re-requests the bitmap's image via
+      // the same path as the image branch. Counts into
+      // guardCanvasReloaded / guardCanvasSkipped.
+      function reloadEmptyCanvas(canvasEl) {
+        try {
+          if (!canvasEl || typeof canvasEl !== 'object') return false;
+          var tm = null;
+          try { tm = currentTilemap(); } catch (e) { tm = null; }
+          if (tm) {
+            var isLayer = false;
+            try { isLayer = (tm._lowerBitmap && tm._lowerBitmap.__canvas === canvasEl) || (tm._upperBitmap && tm._upperBitmap.__canvas === canvasEl); } catch (e) {}
+            if (isLayer) {
+              try { tm._needsRepaint = true; if (typeof tm.refresh === 'function') tm.refresh(); } catch (e) {}
+              try { guardCanvasReloadedTotal++; } catch (e) {}
+              try {
+                if (guardSkipReasonLogs < 20) {
+                  guardSkipReasonLogs++;
+                  send('memory', 'drawImage guard: repainting emptied tilemap layer canvas');
+                }
+              } catch (e) {}
+              return true;
+            }
+          }
+          var owner = null;
+          try {
+            var sets = [];
+            try { var __ls2 = liveSetFresh(); if (__ls2) sets.push(__ls2); } catch (e) {}
+            try { var __ts2 = tilemapSetFresh(); if (__ts2) sets.push(__ts2); } catch (e) {}
+            try { var __ss2 = spritesetSetFresh(); if (__ss2) sets.push(__ss2); } catch (e) {}
+            for (var i = 0; i < sets.length; i++) {
+              var f = null;
+              try {
+                sets[i].forEach(function (b) {
+                  try { if (!f && b && b.__canvas === canvasEl) f = b; } catch (e) {}
+                });
+              } catch (e) {}
+              if (f) { owner = f; break; }
+            }
+          } catch (e) {}
+          if (owner) {
+            try {
+              if (reRequestBitmap(owner, 'guard-canvas')) {
+                guardCanvasReloadedTotal++;
+                return true;
+              }
+            } catch (e) {}
+          }
+          try { guardCanvasSkippedTotal++; } catch (e) {}
+          return false;
+        } catch (e) { return false; }
+      }
       // Build 128 fix 2: reload a bitmap that is ready but
       // empty. A poisoned bitmap (state 'loaded', isReady()
       // true, no pixels, 1x1) is never re-requested by the
@@ -1847,6 +2053,23 @@ enum GameImageCache {
       // bitmap is not ready, and a canvas-created bitmap
       // has no _url, so neither is touched. Counts into
       // imageReloadTotal (heap guardReloaded).
+      // Build 139 — the build-138 guard fix. Root cause of
+      // guardSkipped=7 / guardReloaded=0, verified against
+      // the game's own rpg_core.js: with F ON (138
+      // behaviour) every cleared bitmap is state 'purged',
+      // and this function accepted only 'loaded'/'none' —
+      // so a purged owner could never reload. A purged
+      // bitmap IS reloadable: decode() on 'purged' calls
+      // _requestImage, and _requestImage re-fetches into
+      // the SAME bitmap object, so holders recover in
+      // place. 'purged' is now accepted (and the isReady
+      // check skipped for it — purged is never ready by
+      // definition). The owner tag is also missing under F
+      // (tagging is disabled when F is ON), so the owner is
+      // found by identity scan when the tag is absent.
+      // Every refusal now names its reason (heap
+      // guardSkipWhy + first-20 log lines) instead of
+      // failing silently.
       function reloadEmptyReadyBitmap(image) {
         try {
           var owner = null;
@@ -1854,7 +2077,8 @@ enum GameImageCache {
             var oRef = image.__iosrpgmOwnerRef || null;
             if (oRef && typeof oRef.deref === 'function') owner = oRef.deref();
           } catch (e) { owner = null; }
-          if (!owner) return;
+          if (!owner) { try { owner = findBitmapByImage(image); } catch (e) { owner = null; } }
+          if (!owner) { try { guardSkipReasons.noOwner++; } catch (e) {} try { logGuardSkipReason('noOwner', image); } catch (e) {} return; }
           // Build 132: the shared empty bitmap (or any
           // never-requested bitmap) is legitimately empty —
           // never re-request it. The URL guard below already
@@ -1862,13 +2086,13 @@ enum GameImageCache {
           try { if (isSharedEmptyBitmap(owner)) return; } catch (e) {}
           var url = null;
           try { url = owner._url || null; } catch (e) { url = null; }
-          if (typeof url !== 'string' || !url) return;
+          if (typeof url !== 'string' || !url) { try { guardSkipReasons.noUrl++; } catch (e) {} try { logGuardSkipReason('noUrl', image); } catch (e) {} return; }
           var st = null;
           try { st = owner._loadingState; } catch (e) { st = null; }
-          if (st !== 'loaded' && st !== 'none') return;
+          if (st !== 'loaded' && st !== 'none' && st !== 'purged') { try { guardSkipReasons.wrongState++; } catch (e) {} try { logGuardSkipReason('wrongState:' + st, image); } catch (e) {} return; }
           var ready = false;
           try { ready = (typeof owner.isReady === 'function') ? owner.isReady() : false; } catch (e) { ready = false; }
-          if (!ready) return;
+          if (st !== 'purged' && !ready) { try { guardSkipReasons.notReady++; } catch (e) {} try { logGuardSkipReason('notReady', image); } catch (e) {} return; }
           var empty = false;
           try {
             var w = (typeof owner.width === 'number') ? owner.width : -1;
@@ -1882,27 +2106,27 @@ enum GameImageCache {
               if (!hasImg && !(cv && cv.width > 1)) empty = true;
             } catch (e) {}
           }
-          if (!empty) return;
+          if (!empty) { try { guardSkipReasons.notEmpty++; } catch (e) {} return; }
           var now = Date.now();
           try {
             var last = owner.__iosrpgmGuardReloadAt || 0;
-            if (now - last < 2000) return;
+            if (now - last < 2000) { try { guardSkipReasons.cooldown++; } catch (e) {} return; }
           } catch (e) {}
           try {
             var cd = clearLoopCooldownUntil[url];
-            if (typeof cd === 'number' && now < cd) return;
+            if (typeof cd === 'number' && now < cd) { try { guardSkipReasons.cooldown++; } catch (e) {} return; }
           } catch (e) {}
           try { owner.__iosrpgmGuardReloadAt = now; } catch (e) {}
           try {
             if (typeof owner._requestImage === 'function') owner._requestImage(url);
             else if (typeof owner.decode === 'function') { owner._loadingState = 'purged'; owner.decode(); }
-            else return;
-          } catch (e) { return; }
+            else { try { guardSkipReasons.noRequest++; } catch (e) {} try { logGuardSkipReason('noRequest', image); } catch (e) {} return; }
+          } catch (e) { try { guardSkipReasons.noRequest++; } catch (e) {} return; }
           try { imageReloadTotal++; } catch (e) {}
           try {
             if (guardReloadLogCount < 20) {
               guardReloadLogCount++;
-              send('memory', 'drawImage guard: reloading empty-ready bitmap ' + url);
+              send('memory', 'drawImage guard: reloading empty-ready bitmap ' + url + ' state=' + st);
             }
           } catch (e) {}
           try { touchRegistryBitmap(owner); } catch (e) {}
@@ -2068,15 +2292,28 @@ enum GameImageCache {
                     return;
                   }
                 } else if (typeof image.width === 'number' && typeof image.height === 'number') {
-                  if (image.width === 0 || image.height === 0) {
+                  // Build 139: a 1x1 canvas is also empty when
+                  // it is a tilemap layer canvas (cleared to
+                  // 1x1 by clearImageAndCanvas, then drawn
+                  // stretched = transparent black). Any other
+                  // 1x1 canvas is left alone (the shared empty
+                  // bitmap's canvas is legitimately tiny).
+                  var __isLayer = false;
+                  try { __isLayer = isTilemapLayerCanvas(image); } catch (e) {}
+                  if (image.width === 0 || image.height === 0 ||
+                      (image.width <= 1 && image.height <= 1 && __isLayer)) {
                     try { drawImageGuardSkippedTotal++; } catch (e) {}
                     try {
                       if (guardSkipUrlLogs < 20) {
                         guardSkipUrlLogs++;
                         var skipUrl2 = image.__iosrpgmReloadUrl || image.src || '(no url)';
-                        send('memory', 'guard skip #' + guardSkipUrlLogs + ' url=' + skipUrl2);
+                        send('memory', 'guard skip #' + guardSkipUrlLogs + ' url=' + skipUrl2 + (__isLayer ? ' tilemap-layer-canvas' : ''));
                       }
                     } catch (e) {}
+                    // Build 139: a canvas source can recover
+                    // too — repaint an emptied tilemap layer,
+                    // or re-request a Bitmap's image in place.
+                    try { reloadEmptyCanvas(image); } catch (e) {}
                     return;
                   }
                 }
@@ -3277,6 +3514,109 @@ enum GameImageCache {
           return tm;
         } catch (e) { return null; }
       }
+      // Build 139 — spriteset protected set. The live walk
+      // (__iosrpgmLiveBitmaps) reaches these bitmaps through
+      // node.bitmap / children in theory, but the 138 audit
+      // found black maps with clean tilesets and a face-only
+      // character sprite — bitmaps the walk can miss when it
+      // is stale, null, or the holder is not on the walked
+      // tree. This reads them DIRECTLY from the spriteset,
+      // by field, so protection does not depend on the walk:
+      // the Tilemap's own layer canvases (_lowerBitmap /
+      // _upperBitmap — a cleared layer stays black because
+      // the tilemap repaints only on _needsRepaint / frame
+      // change), the Tilemap's tileset bitmaps, every
+      // Sprite_Character bitmap, and every picture-sprite
+      // bitmap. Cached 1 s like the live/tilemap sets. The
+      // owners map names the holder for the (no url) clear
+      // log (w×h + owner + membership flags) — a canvas-only
+      // bitmap is never cleared anonymously again. Checked
+      // in destroyBitmap (every path) and in the registry
+      // victim scan; also used by the guard's owner fallback
+      // and the silent-empty log.
+      var spritesetSetCache = null;
+      var spritesetSetCacheAt = 0;
+      var spritesetOwnersCache = null;
+      var SPRITESET_SET_CACHE_MS = 1000;
+      function liveSpritesetBitmaps() {
+        try {
+          var sm = (typeof SceneManager !== 'undefined') ? SceneManager : null;
+          if (!sm) return null;
+          var scenes = [];
+          try { if (sm._scene) scenes.push(sm._scene); } catch (e) {}
+          try { if (sm._nextScene) scenes.push(sm._nextScene); } catch (e) {}
+          try {
+            if (sm._stack && typeof sm._stack.length === 'number') {
+              for (var si = 0; si < sm._stack.length && si < 4; si++) {
+                try { if (sm._stack[si]) scenes.push(sm._stack[si]); } catch (e) {}
+              }
+            }
+          } catch (e) {}
+          var out = new Set();
+          var owners = new Map();
+          function __add(b, desc) {
+            try {
+              if (b && typeof b === 'object' && !out.has(b)) { out.add(b); owners.set(b, desc); }
+            } catch (e) {}
+          }
+          for (var s = 0; s < scenes.length; s++) {
+            try {
+              var ss = null;
+              try { ss = scenes[s]._spriteset || null; } catch (e) {}
+              if (!ss) continue;
+              var tm = null;
+              try { tm = ss._tilemap || null; } catch (e) {}
+              if (tm) {
+                try { if (tm.bitmaps && typeof tm.bitmaps.length === 'number') { for (var j = 0; j < tm.bitmaps.length; j++) __add(tm.bitmaps[j], 'Tilemap.bitmaps[' + j + ']'); } } catch (e) {}
+                try { __add(tm._lowerBitmap, 'Tilemap._lowerBitmap'); } catch (e) {}
+                try { __add(tm._upperBitmap, 'Tilemap._upperBitmap'); } catch (e) {}
+              }
+              try {
+                var ch = ss._characterSprites || null;
+                if (ch && typeof ch.length === 'number') {
+                  for (var c = 0; c < ch.length; c++) {
+                    try { var __cb = ch[c] ? (ch[c].bitmap || ch[c]._bitmap || null) : null; __add(__cb, 'Sprite_Character'); } catch (e) {}
+                  }
+                }
+              } catch (e) {}
+              try {
+                var pc = ss._pictureContainer || null;
+                if (pc && pc.children && typeof pc.children.length === 'number') {
+                  for (var p = 0; p < pc.children.length; p++) {
+                    try { var __pb = pc.children[p] ? (pc.children[p].bitmap || pc.children[p]._bitmap || null) : null; __add(__pb, 'Sprite_Picture'); } catch (e) {}
+                  }
+                }
+              } catch (e) {}
+            } catch (e) {}
+          }
+          return { set: out, owners: owners };
+        } catch (e) { return null; }
+      }
+      function spritesetSetFresh() {
+        try {
+          var now = Date.now();
+          if (spritesetSetCacheAt && (now - spritesetSetCacheAt) < SPRITESET_SET_CACHE_MS) return spritesetSetCache;
+          var r = null;
+          try { r = liveSpritesetBitmaps(); } catch (e) { r = null; }
+          spritesetSetCache = r ? r.set : null;
+          spritesetOwnersCache = r ? r.owners : null;
+          spritesetSetCacheAt = now;
+          return spritesetSetCache;
+        } catch (e) { return null; }
+      }
+      function spritesetOwnerDesc(bm) {
+        try {
+          if (!bm || typeof bm !== 'object') return '';
+          try { spritesetSetFresh(); } catch (e) {}
+          if (spritesetOwnersCache) {
+            try {
+              var d = spritesetOwnersCache.get(bm);
+              if (typeof d === 'string' && d) return d;
+            } catch (e) {}
+          }
+          return '';
+        } catch (e) { return ''; }
+      }
       // Build 131: verified tilemap repair (Claude rev2, code-grounded
       // against rpg_core.js/rpg_managers.js). Build 130's repair
       // reported success without proving it: it counted a repair
@@ -3848,6 +4188,39 @@ enum GameImageCache {
           }
         } catch (e) {}
         var freed = false;
+        // Build 139: log silent emptiness — a bitmap that is
+        // referenced by a displayed sprite or the tilemap
+        // (live / tilemap / spriteset set, or drawn within
+        // the last 10 s) is about to be emptied. Folder,
+        // path, scene, map, size and owner — the line the
+        // 138 audit was missing for the black maps. Capped
+        // at 40 lines per session; the counter is uncapped.
+        try {
+          var __seLive = false, __seTm = false, __seSs = false, __seDrawn = false;
+          try { var __seLs = liveSetFresh(); __seLive = !!(__seLs && __seLs.has(bm)); } catch (e) {}
+          try { var __seTs = tilemapSetFresh(); __seTm = !!(__seTs && __seTs.has(bm)); } catch (e) {}
+          try { var __seSs2 = spritesetSetFresh(); __seSs = !!(__seSs2 && __seSs2.has(bm)); } catch (e) {}
+          try {
+            var __seEl = bm._image || bm.__canvas || null;
+            if (__seEl && typeof __seEl.__iosrpgmDrawnAt === 'number' && (drawNow() - __seEl.__iosrpgmDrawnAt) <= 10000) __seDrawn = true;
+          } catch (e) {}
+          if (__seLive || __seTm || __seSs || __seDrawn) {
+            try { silentEmptyTotal++; } catch (e) {}
+            if (silentEmptyLogs < 40) {
+              silentEmptyLogs++;
+              var __seW = -1, __seH = -1;
+              try { __seW = bm.width; __seH = bm.height; } catch (e) {}
+              var __seOwner = '';
+              try { __seOwner = spritesetOwnerDesc(bm); } catch (e) {}
+              var __seMap = -1;
+              try { __seMap = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e) {}
+              var __seUrl = '';
+              try { __seUrl = (typeof bm._url === 'string') ? bm._url : ''; } catch (e) {}
+              try { if (__seUrl) { var __at = __seUrl.indexOf('img/'); if (__at >= 0) __seUrl = __seUrl.slice(__at); } } catch (e) {}
+              send('evictlog', 'silent-empty: ' + (__seUrl || '(no url)') + ' ' + __seW + 'x' + __seH + ' owner=' + (__seOwner || 'unknown') + ' live=' + (__seLive ? 1 : 0) + ' tilemap=' + (__seTm ? 1 : 0) + ' spriteset=' + (__seSs ? 1 : 0) + ' drawn10s=' + (__seDrawn ? 1 : 0) + ' path=' + path + ' scene=' + currentSceneName() + ' mapId=' + __seMap);
+            }
+          }
+        } catch (e) {}
         // Build 129 fix 3: remember whether this bitmap was
         // a loaded, image-backed bitmap before the clear, so
         // a still-live one can be re-requested below. (Never
@@ -4013,7 +4386,19 @@ enum GameImageCache {
                 if (__src130) { try { __src130 = __src130.slice(-160); } catch (e) {} }
                 var __inTm130 = false;
                 try { var __tm130b = tilemapSetFresh(); __inTm130 = !!(__tm130b && __tm130b.has(bm)); } catch (e) {}
-                __extra130 = ' key=' + (__ck130 || '-') + ' src=' + (__src130 || '-') + ' inTilemap=' + __inTm130;
+                // Build 139: a (no url) clear is a canvas-only
+                // bitmap — name its size, its owner, and
+                // whether it was in the live / tilemap /
+                // spriteset sets at clear time. Never clear
+                // anonymously again.
+                var __wh139 = '?x?';
+                try { __wh139 = bm.width + 'x' + bm.height; } catch (e) {}
+                var __own139 = '';
+                try { __own139 = spritesetOwnerDesc(bm); } catch (e) {}
+                var __inLive139 = false, __inSs139 = false;
+                try { var __ls139 = liveSetFresh(); __inLive139 = !!(__ls139 && __ls139.has(bm)); } catch (e) {}
+                try { var __ss139b = spritesetSetFresh(); __inSs139 = !!(__ss139b && __ss139b.has(bm)); } catch (e) {}
+                __extra130 = ' key=' + (__ck130 || '-') + ' src=' + (__src130 || '-') + ' inTilemap=' + __inTm130 + ' ' + __wh139 + ' owner=' + (__own139 || 'unknown') + ' inLiveSet=' + (__inLive139 ? 1 : 0) + ' inTilemapSet=' + (__inTm130 ? 1 : 0) + ' inSpritesetSet=' + (__inSs139 ? 1 : 0);
               }
             } catch (e) {}
             send('evictlog', 'clear: ' + (bm._url || '(no url)') + ' path=' + path + ' scene=' + currentSceneName() + ' started=' + sceneStartedNow() + __extra130);
@@ -4065,6 +4450,15 @@ enum GameImageCache {
           // live set is a stale 1 s cache. The tilemap set is
           // cached 1 s like the live set (tilemapSetFresh).
           try { var __tm130 = tilemapSetFresh(); if (__tm130 && __tm130.has(bm)) return false; } catch (e) {}
+          // Build 139: same, for the spriteset protected
+          // set — the Tilemap's layer canvases
+          // (_lowerBitmap/_upperBitmap), character sprites
+          // and picture sprites, read directly from the
+          // spriteset by field (see liveSpritesetBitmaps).
+          // A cleared layer canvas stays black (the tilemap
+          // repaints only on demand), so it is never a
+          // victim on any path.
+          try { var __ss139 = spritesetSetFresh(); if (__ss139 && __ss139.has(bm)) return false; } catch (e) {}
           // Build 103 B — pin: a bitmap drawn within the last
           // 300 ms (or with a live PinUntil) is never cleared,
           // on any path (registry eviction, _truncateCache
@@ -4419,6 +4813,26 @@ enum GameImageCache {
           // many elements are currently pinned (<= 16).
           try { out.guardSkipped = drawImageGuardSkippedTotal; } catch (e) {}
           try { out.guardReloaded = imageReloadTotal; } catch (e) {}
+          // Build 139: why the guard skipped without
+          // reloading (heap guardSkipWhy), canvas-source
+          // recoveries, and the silent-empty count.
+          try {
+            var __gsw = [];
+            for (var __gk in guardSkipReasons) { try { __gsw.push(__gk + ':' + guardSkipReasons[__gk]); } catch (e) {} }
+            out.guardSkipWhy = __gsw.join(',');
+          } catch (e) {}
+          try { out.guardCanvasReloaded = guardCanvasReloadedTotal; } catch (e) {}
+          try { out.guardCanvasSkipped = guardCanvasSkippedTotal; } catch (e) {}
+          try { out.silentEmpty = silentEmptyTotal; } catch (e) {}
+          // Build 139: COAS window (J) + no-reserve (K)
+          // counters.
+          try { out.coasPatched = coasWindowInstalled ? 1 : 0; } catch (e) {}
+          try { out.coasSprites = coasWindowSpritesTotal; } catch (e) {}
+          try { out.coasLoaded = coasWindowLoadedTotal; } catch (e) {}
+          try { out.coasPlaceholders = coasWindowPlaceholdersTotal; } catch (e) {}
+          try { out.coasResolved = coasWindowResolvedTotal; } catch (e) {}
+          try { out.coasReserveSkipped = coasReserveSkippedTotal; } catch (e) {}
+          try { out.coasReserveIntent = coasReserveIntentCount; } catch (e) {}
           try { out.guardInstalled = drawImageGuardInstalled ? 'yes' : 'no'; } catch (e) {}
           try { out.bltInstalled = bltTouchHookInstalled ? 'yes' : 'no'; } catch (e) {}
           try { out.bltCalls = bltTouchHookCalls; } catch (e) {}
@@ -5099,6 +5513,12 @@ enum GameImageCache {
           // eviction (see liveTilemapBitmaps).
           var tilemapSet = null;
           try { tilemapSet = tilemapSetFresh(); } catch (e) { tilemapSet = null; }
+          // Build 139: spriteset protected set, read once
+          // per eviction (see liveSpritesetBitmaps) — the
+          // tilemap layer canvases, character and picture
+          // sprites.
+          var spritesetSet = null;
+          try { spritesetSet = spritesetSetFresh(); } catch (e) { spritesetSet = null; }
           // Build 129: menu-scene recency, read once per eviction.
           var menuRecent = false;
           try { menuRecent = menuSceneRecent(); } catch (e) { menuRecent = false; }
@@ -5124,6 +5544,10 @@ enum GameImageCache {
               // Build 130 fix 1: a bitmap in the live tilemap
               // is never an eviction victim, by identity.
               if (tilemapSet && bm && tilemapSet.has(bm)) continue;
+              // Build 139: same for the spriteset protected
+              // set (tilemap layer canvases, character and
+              // picture sprites).
+              if (spritesetSet && bm && spritesetSet.has(bm)) continue;
               var ready = true;
               try { ready = bm && typeof bm.isReady === 'function' ? bm.isReady() : true; } catch (e) { ready = false; }
               if (!ready) continue;
@@ -5180,6 +5604,8 @@ enum GameImageCache {
               // Build 130 fix 1: a bitmap in the live tilemap
               // is never an eviction victim, by identity.
               if (tilemapSet && bm2 && tilemapSet.has(bm2)) return;
+              // Build 139: same for the spriteset protected set.
+              if (spritesetSet && bm2 && spritesetSet.has(bm2)) return;
               var rdy2 = true;
               try { rdy2 = bm2 && typeof bm2.isReady === 'function' ? bm2.isReady() : true; } catch (e) { rdy2 = false; }
               if (!rdy2) return;
@@ -5292,6 +5718,12 @@ enum GameImageCache {
           // eviction (see liveTilemapBitmaps).
           var tilemapSet = null;
           try { tilemapSet = tilemapSetFresh(); } catch (e) { tilemapSet = null; }
+          // Build 139: spriteset protected set, read once
+          // per eviction (see liveSpritesetBitmaps) — the
+          // tilemap layer canvases, character and picture
+          // sprites.
+          var spritesetSet = null;
+          try { spritesetSet = spritesetSetFresh(); } catch (e) { spritesetSet = null; }
           // Bitmap -> cache keys, for the hot check and for
           // deleting the entry (or entries) on free. Built
           // once per eviction from a snapshot (the cache is
@@ -5368,6 +5800,16 @@ enum GameImageCache {
             // scan's live-set check uses a 1 s-cached walk
             // that can be stale across a map transfer).
             if (tilemapSet && tilemapSet.has(b)) continue;
+            // Build 139: a bitmap in the spriteset protected
+            // set (tilemap layer canvases, character and
+            // picture sprites) is never a victim, by
+            // identity. Its px is exempt from the cap target
+            // like tileset px — it cannot be freed, so it
+            // must not count toward what the loop has to free.
+            if (spritesetSet && spritesetSet.has(b)) {
+              try { var __sspx = (typeof b.width === 'number' && typeof b.height === 'number') ? b.width * b.height : 0; exemptPx += __sspx; } catch (e) {}
+              continue;
+            }
             var keys = null;
             if (bitmapToKeys) { try { keys = bitmapToKeys.get(b) || null; } catch (e) { keys = null; } }
             var hot = false;
@@ -5673,6 +6115,182 @@ enum GameImageCache {
           return { width: 0, height: 0, isReady: function () { return true; } };
         }
       }
+      // Build 139 switch K: the intent-only placeholder —
+      // a plain object, never a Bitmap. Shared: Drill's
+      // preload tank holds one reference per frame and
+      // never reads or mutates it.
+      var coasIntentPlaceholderObj = null;
+      function coasIntentPlaceholder() {
+        try {
+          if (!coasIntentPlaceholderObj) {
+            coasIntentPlaceholderObj = { width: 0, height: 0, isReady: function () { return true; }, addLoadListener: function () {} };
+          }
+          return coasIntentPlaceholderObj;
+        } catch (e) {
+          return { width: 0, height: 0, isReady: function () { return true; }, addLoadListener: function () {} };
+        }
+      }
+
+      // Build 139 switch J — COAS window loading.
+      // Read of the frame path (Drill_CoreOfActionSequence.js,
+      // verified against the plugin source, not Claude's
+      // summary): drill_spriteMain_initAttr loads EVERY frame
+      // of every state/act into the flat
+      // _drill_COAS_stateBitmap / _drill_COAS_actBitmap
+      // arrays at sprite creation. Those arrays are read ONLY
+      // by drill_spriteMain_isAllBitmapReady (the
+      // wait-for-preload gate); display never reads them —
+      // drill_spriteMain_updateParentBitmap re-loads the
+      // CURRENT frame by name via ImageManager.loadBitmap on
+      // every frame change (controller _drill_curBitmapName).
+      // So the arrays are a preload + ready gate, and
+      // deferring all but a sliding window (current index ±6)
+      // cannot blank a displayed frame: the displayed frame
+      // is always loaded by name at frame-change time, and a
+      // placeholder reports isReady() true so the gate never
+      // blocks on a deferred frame. Resolution runs in the
+      // updateParentBitmap wrap, only when the current frame
+      // name changes. Installed lazily from the scene-dump
+      // poller (the plugin loads after this script); a no-op
+      // when J is OFF or COAS is absent. Decorators created
+      // before the patch installs keep the original loader.
+      var COAS_WINDOW = 6;
+      function coasPlaceholderEntry(folder, file, tint, smooth) {
+        return {
+          width: 0, height: 0,
+          _url: String(folder || '') + encodeURIComponent(String(file || '')) + '.png',
+          __iosrpgmCoasPlaceholder: true,
+          __iosrpgmCoasFolder: folder, __iosrpgmCoasFile: file,
+          __iosrpgmCoasTint: tint, __iosrpgmCoasSmooth: smooth,
+          isReady: function () { return true; }
+        };
+      }
+      function coasLoadFrame(folder, file, tint, smooth) {
+        try {
+          var im = (typeof window.ImageManager !== 'undefined') ? window.ImageManager : null;
+          if (!im || typeof im.loadBitmap !== 'function') return null;
+          return im.loadBitmap(folder, file, tint, smooth);
+        } catch (e) { return null; }
+      }
+      // Resolve placeholders within ±COAS_WINDOW of the
+      // decorator's current frame name, in both flat arrays.
+      // Runs on frame change only (name cached on the
+      // decorator). Placeholders outside the window stay
+      // placeholders — they are never drawn, only gated on.
+      function coasResolveWindow(decorator) {
+        try {
+          if (!decorator || !decorator._drill_controller) return;
+          var cur = '';
+          try { cur = decorator._drill_controller._drill_curBitmapName || ''; } catch (e) {}
+          if (!cur) return;
+          if (cur === decorator.__iosrpgmCoasLastCur) return;
+          decorator.__iosrpgmCoasLastCur = cur;
+          var arrs = [];
+          try { if (decorator._drill_COAS_stateBitmap) arrs.push(decorator._drill_COAS_stateBitmap); } catch (e) {}
+          try { if (decorator._drill_COAS_actBitmap) arrs.push(decorator._drill_COAS_actBitmap); } catch (e) {}
+          for (var a = 0; a < arrs.length; a++) {
+            var arr = arrs[a];
+            var idx = -1;
+            for (var i = 0; i < arr.length; i++) {
+              try {
+                var e0 = arr[i];
+                if (!e0) continue;
+                var nm = '';
+                if (e0.__iosrpgmCoasPlaceholder) nm = e0.__iosrpgmCoasFile || '';
+                else if (typeof e0._url === 'string') {
+                  var u = e0._url;
+                  try { u = decodeURIComponent(u); } catch (e2) {}
+                  var slash = u.lastIndexOf('/');
+                  nm = (slash >= 0) ? u.slice(slash + 1) : u;
+                  if (nm.slice(-4) === '.png') nm = nm.slice(0, -4);
+                }
+                if (nm === cur) { idx = i; break; }
+              } catch (e) {}
+            }
+            if (idx < 0) continue;
+            for (var j = Math.max(0, idx - COAS_WINDOW); j <= Math.min(arr.length - 1, idx + COAS_WINDOW); j++) {
+              try {
+                var ent = arr[j];
+                if (ent && ent.__iosrpgmCoasPlaceholder) {
+                  var real = coasLoadFrame(ent.__iosrpgmCoasFolder, ent.__iosrpgmCoasFile, ent.__iosrpgmCoasTint, ent.__iosrpgmCoasSmooth);
+                  if (real) { arr[j] = real; try { coasWindowResolvedTotal++; } catch (e) {} }
+                }
+              } catch (e) {}
+            }
+          }
+        } catch (e) {}
+      }
+      function tryInstallCoasWindow() {
+        try {
+          if (!bisectCoasWindow) return;
+          if (coasWindowInstalled) return;
+          var D = (typeof window.Drill_COAS_SpriteDecorator !== 'undefined') ? window.Drill_COAS_SpriteDecorator : null;
+          if (!D || !D.prototype || typeof D.prototype.drill_spriteMain_initAttr !== 'function') return;
+          if (D.prototype.drill_spriteMain_initAttr.__iosrpgmCoasWindow) { coasWindowInstalled = true; return; }
+          coasWindowInstalled = true;
+          // Windowed initAttr: same shape as the original
+          // (flat per-state/per-act arrays, same order), but
+          // only frames within ±COAS_WINDOW of the current
+          // frame name are real Bitmaps; the rest are URL
+          // placeholders. At creation the current name is
+          // usually '' (the controller sets it on its first
+          // update, before the decorator's first frame
+          // change resolves the window) — then the window is
+          // anchored at index 0 of each array.
+          D.prototype.drill_spriteMain_initAttr = function () {
+            try {
+              var data = this._drill_controller.drill_data();
+              this._drill_COAS_stateBitmap = [];
+              this._drill_COAS_actBitmap = [];
+              var curName = '';
+              try { curName = this._drill_controller._drill_curBitmapName || ''; } catch (e) {}
+              try { coasWindowSpritesTotal++; } catch (e2) {}
+              var self = this;
+              function __build(tank, arrName) {
+                var flat = [];
+                for (var i = 0; i < tank.length; i++) {
+                  var t = tank[i];
+                  var names = (t && t['gif_src']) ? t['gif_src'] : [];
+                  for (var j = 0; j < names.length; j++) flat.push({ file: names[j], folder: t['gif_src_file'], tint: t['tint'], smooth: t['smooth'] });
+                }
+                var anchor = -1;
+                if (curName) { for (var k = 0; k < flat.length; k++) { if (flat[k].file === curName) { anchor = k; break; } } }
+                if (anchor < 0) anchor = 0;
+                var out = [];
+                for (var m = 0; m < flat.length; m++) {
+                  if (Math.abs(m - anchor) <= COAS_WINDOW) {
+                    var real = coasLoadFrame(flat[m].folder, flat[m].file, flat[m].tint, flat[m].smooth);
+                    if (real) { out.push(real); try { coasWindowLoadedTotal++; } catch (e) {} }
+                    else { out.push(coasPlaceholderEntry(flat[m].folder, flat[m].file, flat[m].tint, flat[m].smooth)); try { coasWindowPlaceholdersTotal++; } catch (e) {} }
+                  } else {
+                    out.push(coasPlaceholderEntry(flat[m].folder, flat[m].file, flat[m].tint, flat[m].smooth));
+                    try { coasWindowPlaceholdersTotal++; } catch (e) {}
+                  }
+                }
+                self[arrName] = out;
+              }
+              try { __build(data['state_tank'] || [], '_drill_COAS_stateBitmap'); } catch (e) {}
+              try { __build(data['act_tank'] || [], '_drill_COAS_actBitmap'); } catch (e) {}
+            } catch (e) {}
+          };
+          try { D.prototype.drill_spriteMain_initAttr.__iosrpgmCoasWindow = true; } catch (e) {}
+          // Frame-change resolution: after the original sets
+          // the parent bitmap for the new current frame,
+          // resolve the window around it.
+          if (typeof D.prototype.drill_spriteMain_updateParentBitmap === 'function' &&
+              !D.prototype.drill_spriteMain_updateParentBitmap.__iosrpgmCoasWindow) {
+            var origUpdateParent = D.prototype.drill_spriteMain_updateParentBitmap;
+            var wrappedUpdateParent = function () {
+              var r = origUpdateParent.apply(this, arguments);
+              try { coasResolveWindow(this); } catch (e) {}
+              return r;
+            };
+            try { wrappedUpdateParent.__iosrpgmCoasWindow = true; } catch (e) {}
+            D.prototype.drill_spriteMain_updateParentBitmap = wrappedUpdateParent;
+          }
+          try { send('memory', 'coas window: patched Drill_COAS_SpriteDecorator (J ON, window ±' + COAS_WINDOW + ')'); } catch (e) {}
+        } catch (e) {}
+      }
 
       // Build 71 — wrap the Bitmap constructor so EVERY
       // `new Bitmap()` registers in the WeakRef registry
@@ -5891,6 +6509,10 @@ enum GameImageCache {
               // per truncation (see liveTilemapBitmaps).
               var tilemapSetT = null;
               try { tilemapSetT = tilemapSetFresh(); } catch (e) { tilemapSetT = null; }
+              // Build 139: spriteset protected set, read once
+              // per truncation (see liveSpritesetBitmaps).
+              var spritesetSetT = null;
+              try { spritesetSetT = spritesetSetFresh(); } catch (e) { spritesetSetT = null; }
               // Build 129: menu-scene recency, read once per truncation.
               var menuRecent = false;
               try { menuRecent = menuSceneRecent(); } catch (e) { menuRecent = false; }
@@ -5912,6 +6534,10 @@ enum GameImageCache {
                   // Build 130 fix 1: a bitmap in the live
                   // tilemap is never freed here, by identity.
                   if (tilemapSetT && tilemapSetT.has(bm)) continue;
+                  // Build 139: same for the spriteset
+                  // protected set (tilemap layer canvases,
+                  // character and picture sprites).
+                  if (spritesetSetT && spritesetSetT.has(bm)) continue;
                   if (canvasMode) {
                     if (!liveSet) continue;
                     if (liveSet.has(bm)) continue;
@@ -5967,6 +6593,30 @@ enum GameImageCache {
           var origReserve = im.reserveBitmap;
           var origLoad = im.loadBitmap;
           im.reserveBitmap = function (folder, filename, hue, smooth, reservationId) {
+            // Build 139 switch K — no actionSeq reserve:
+            // register intent only, do not create Bitmaps.
+            // Takes precedence over switch A (which returns
+            // one shared placeholder Bitmap). The intent is
+            // recorded (folder + filename, capped samples)
+            // for the heap line; the returned plain object
+            // only needs isReady() — Drill's preload tank
+            // holds it and never reads it (playback loads
+            // the current frame via loadBitmap on every
+            // frame change). A shared object: the tank holds
+            // one reference per frame, and nothing mutates
+            // it; addLoadListener is a no-op for safety.
+            if (bisectNoSeqReserve && isActionSeqFolder(folder)) {
+              try {
+                coasReserveSkippedTotal++;
+                var __ikey = String(folder || '') + String(filename || '');
+                if (!coasReserveIntentSeen[__ikey]) {
+                  coasReserveIntentSeen[__ikey] = true;
+                  coasReserveIntentCount++;
+                  if (coasReserveIntentSamples.length < 50) coasReserveIntentSamples.push(__ikey);
+                }
+              } catch (e) {}
+              return coasIntentPlaceholder();
+            }
             // Build 71 — defer the action-sequence preload:
             // a reserve for img/Special__actionSeq/ is NOT
             // executed (no cache entry, no reservation, no
