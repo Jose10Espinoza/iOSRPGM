@@ -557,6 +557,7 @@ enum GameMemoryDiagnostics {
         let drawImgSeq: Int?
         let bltSeq: Int?
         let probeBlack: Int?
+        let probeBlackLoad: Int?
         let probeLit: Int?
         let probeErr: Int?
         let probeState: String?
@@ -604,6 +605,7 @@ enum GameMemoryDiagnostics {
         let guardCanvasReloaded: Int?
         let guardCanvasSkipped: Int?
         let silentEmpty: Int?
+        let silentEmptyTitles: Int?
         let coasPatched: Int?
         let coasSprites: Int?
         let coasLoaded: Int?
@@ -705,6 +707,7 @@ enum GameMemoryDiagnostics {
             drawImgSeq: count("drawImgSeq"),
             bltSeq: count("bltSeq"),
             probeBlack: count("probeBlack"),
+            probeBlackLoad: count("probeBlackLoad"),
             probeLit: count("probeLit"),
             probeErr: count("probeErr"),
             probeState: str("probeState"),
@@ -728,6 +731,7 @@ enum GameMemoryDiagnostics {
             guardCanvasReloaded: count("guardCanvasReloaded"),
             guardCanvasSkipped: count("guardCanvasSkipped"),
             silentEmpty: count("silentEmpty"),
+            silentEmptyTitles: count("silentEmptyTitles"),
             coasPatched: count("coasPatched"),
             coasSprites: count("coasSprites"),
             coasLoaded: count("coasLoaded"),
@@ -900,6 +904,10 @@ enum GameMemoryDiagnostics {
         if let v = reading.guardCanvasReloaded { parts.append("guardCanvasReloaded=\(v)") }
         if let v = reading.guardCanvasSkipped { parts.append("guardCanvasSkipped=\(v)") }
         if let v = reading.silentEmpty { parts.append("silentEmpty=\(v)") }
+        // Build 142: title-art clears counted separately (see
+        // GameImageCache silentEmptyTitlesTotal) — they are
+        // expected teardown, not layer clears.
+        if let v = reading.silentEmptyTitles { parts.append("silentEmptyTitles=\(v)") }
         // Build 139: COAS window (J) + no-reserve (K).
         if let v = reading.coasPatched { parts.append("coasPatched=\(v)") }
         if let v = reading.coasSprites { parts.append("coasSprites=\(v)") }
@@ -958,7 +966,10 @@ enum GameMemoryDiagnostics {
         if let v = reading.drawImgSeq { parts.append("drawImgSeq=\(v)") }
         if let v = reading.bltSeq { parts.append("bltSeq=\(v)") }
         if let b = reading.probeBlack, let l = reading.probeLit, let e = reading.probeErr {
-            parts.append("probe=black:\(b),lit:\(l),err:\(e):\(reading.probeState ?? "?")")
+            // Build 142: black samples taken while loading/fading
+            // count separately (loadBlack), so the headline black
+            // count means black during steady gameplay.
+            parts.append("probe=black:\(b),loadBlack:\(reading.probeBlackLoad ?? 0),lit:\(l),err:\(e):\(reading.probeState ?? "?")")
         }
         if let ring = reading.presRing, !ring.isEmpty { parts.append("presRing=\(ring)") }
         if let v = reading.refetchUrls { parts.append("refetchUrls=\(v)") }
@@ -1065,7 +1076,10 @@ enum GameMemoryDiagnostics {
         // mismatch, engine-initiated clears, server bytes.
         if let bisect = reading.bisectState { parts.append("bisect=\(bisect)") }
         if let b = reading.probeBlack, let l = reading.probeLit, let e = reading.probeErr {
-            parts.append("probe=black:\(b),lit:\(l),err:\(e):\(reading.probeState ?? "?")")
+            // Build 142: black samples taken while loading/fading
+            // count separately (loadBlack), so the headline black
+            // count means black during steady gameplay.
+            parts.append("probe=black:\(b),loadBlack:\(reading.probeBlackLoad ?? 0),lit:\(l),err:\(e):\(reading.probeState ?? "?")")
         }
         if let v = reading.tagMismatch { parts.append("tagMismatch=\(v)") }
         if let v = reading.clearEngine { parts.append("clearEngine=\(v)") }

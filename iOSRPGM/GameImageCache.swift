@@ -645,6 +645,11 @@ enum GameImageCache {
       var guardCanvasSkippedTotal = 0;
       var silentEmptyTotal = 0;
       var silentEmptyLogs = 0;
+      // Build 142: title-art clears counted separately —
+      // they are expected teardown when leaving the title
+      // and drowned the layer signal (39 of 46 in the
+      // 141 run-1 log).
+      var silentEmptyTitlesTotal = 0;
       // Build 135 (Claude test 4, build-138 handoff):
       // retained encoded size — PerformanceResourceTiming
       // keeps only the most recent ~150 resource entries
@@ -1034,6 +1039,19 @@ enum GameImageCache {
             if (typeof nm !== 'string' || !nm.trim()) { send('tileset', 'tileset state ' + label + ' img/tilesets/.png (blank slot — no request)'); continue; }
             var key = 'img/tilesets/' + nm + '.png';
             var b = found[key] || null;
+            // Build 142: at map-enter the live-set walk has
+            // not picked up the just-created tilemap's
+            // bitmaps yet, so every tileset read "missing"
+            // (141 run 1, map 426) while +2s showed them
+            // loaded. Fall back to the tilemap's own
+            // bitmaps[] by slot index (names[] and bitmaps[]
+            // share the tileset order).
+            if (!b) {
+              try {
+                var __tm4 = currentTilemap();
+                if (__tm4 && __tm4.bitmaps && typeof __tm4.bitmaps.length === 'number' && __tm4.bitmaps[i]) b = __tm4.bitmaps[i];
+              } catch (e) {}
+            }
             if (!b) { send('tileset', 'tileset state ' + label + ' ' + key + ' missing'); continue; }
             var hasImg = false, hasCv = false;
             try { hasImg = !!(b._image && b._image.src); } catch (e) {}
@@ -1455,6 +1473,14 @@ enum GameImageCache {
       var probeLitTotal = 0;
       var probeErrTotal = 0;
       var probeState = 'none';
+      // Build 142: black samples taken while loading or
+      // fading (Scene_Load/Boot/Title, or < 3 s after a
+      // scene change) are expected blackness, counted
+      // separately so the headline black count means
+      // black during steady gameplay.
+      var probeBlackLoadTotal = 0;
+      var probeLastSceneName = '';
+      var probeLastSceneChangeAt = 0;
       var presentedRing = [];
       var reloadCountByUrl = {};
       function poolLenNow() {
@@ -1521,11 +1547,29 @@ enum GameImageCache {
             if (lum > maxLum) maxLum = lum;
           }
           var state = (maxLum < 12) ? 'black' : 'lit';
-          if (state === 'black') probeBlackTotal++; else probeLitTotal++;
+          // Build 142: black during a load/fade is expected
+          // blackness, not a broken map (the 141 run-1 log's
+          // four black probes were all at boot / Scene_Load
+          // / transfer fades). Track the scene and the age
+          // since the last scene change; black on a load
+          // scene, or within 3 s of a change, counts
+          // separately so the headline black count means
+          // black during steady gameplay.
+          var __pScene = '';
+          var __pAgeS = -1;
+          try {
+            __pScene = currentSceneName() || '';
+            var __pNow = Date.now();
+            if (__pScene && __pScene !== probeLastSceneName) { probeLastSceneName = __pScene; probeLastSceneChangeAt = __pNow; }
+            if (probeLastSceneChangeAt) __pAgeS = Math.round((__pNow - probeLastSceneChangeAt) / 1000);
+          } catch (e) {}
+          var __pIsLoad = false;
+          try { __pIsLoad = (__pScene === 'Scene_Load' || __pScene === 'Scene_Boot' || __pScene === 'Scene_Title' || (__pAgeS >= 0 && __pAgeS < 3)); } catch (e) {}
+          if (state === 'black') { if (__pIsLoad) probeBlackLoadTotal++; else probeBlackTotal++; } else probeLitTotal++;
           if (state !== probeState) {
             probeState = state;
             send('memory', 'pixel probe: ' + state + ' maxLum=' + Math.round(maxLum) +
-              ' canvas=' + canvas.width + 'x' + canvas.height + ' bisect=' + bisectText());
+              ' canvas=' + canvas.width + 'x' + canvas.height + ' scene=' + (__pScene || '?') + ' age=' + (__pAgeS >= 0 ? (__pAgeS + 's') : '?') + ' bisect=' + bisectText());
             // Build 139: a black probe is the symptom — dump
             // NOW, not only at +2s/+6s. The scene dump names
             // every live empty/not-ready bitmap; the tileset
@@ -3531,6 +3575,70 @@ enum GameImageCache {
           return tm;
         } catch (e) { return null; }
       }
+      // Build 142: tilemaps buried in the scene stack
+      // (Menu/Load pushed over Scene_Map). currentTilemap()
+      // reads _scene/_nextScene only, so a buried map's
+      // layers were protected only by the 1 s-cached
+      // spriteset set. Read them by field, no cache, same
+      // pattern as currentTilemap(). Capped at 4 scenes
+      // like the live walk.
+      function stackTilemaps() {
+        try {
+          var sm = (typeof SceneManager !== 'undefined') ? SceneManager : null;
+          if (!sm) return [];
+          var out = [];
+          try {
+            if (sm._stack && typeof sm._stack.length === 'number') {
+              for (var si = 0; si < sm._stack.length && si < 4; si++) {
+                try {
+                  var sc2 = sm._stack[si] || null;
+                  if (!sc2) continue;
+                  var tm2 = null;
+                  try { var ss2 = sc2._spriteset || null; if (ss2) tm2 = ss2._tilemap || null; } catch (e2) {}
+                  if (!tm2) { try { tm2 = sc2._tilemap || null; } catch (e2) {} }
+                  if (tm2) out.push(tm2);
+                } catch (e2) {}
+              }
+            }
+          } catch (e) {}
+          return out;
+        } catch (e) { return []; }
+      }
+      // Build 142: is this bitmap a layer of any live
+      // tilemap (current, next, or buried in the stack)?
+      // Returns the tilemap or null. Used by the
+      // destroyBitmap guard and by the silent-empty
+      // classification. Uncached field reads only.
+      function tilemapHoldingLayer(bm) {
+        try {
+          if (!bm) return null;
+          var tms = [];
+          try { var __ctm = currentTilemap(); if (__ctm) tms.push(__ctm); } catch (e) {}
+          try {
+            var __stm = stackTilemaps();
+            for (var i = 0; i < __stm.length; i++) { try { if (__stm[i] && tms.indexOf(__stm[i]) < 0) tms.push(__stm[i]); } catch (e2) {} }
+          } catch (e) {}
+          // _nextScene's tilemap, when it is not _scene yet
+          // (currentTilemap prefers _scene).
+          try {
+            var sm = (typeof SceneManager !== 'undefined') ? SceneManager : null;
+            if (sm && sm._nextScene && sm._nextScene !== sm._scene) {
+              var __ntm = null;
+              try { var __nss = sm._nextScene._spriteset || null; if (__nss) __ntm = __nss._tilemap || null; } catch (e2) {}
+              if (!__ntm) { try { __ntm = sm._nextScene._tilemap || null; } catch (e2) {} }
+              if (__ntm && tms.indexOf(__ntm) < 0) tms.push(__ntm);
+            }
+          } catch (e) {}
+          for (var j = 0; j < tms.length; j++) {
+            try {
+              var tm = tms[j];
+              if (!tm) continue;
+              if ((tm._lowerBitmap && tm._lowerBitmap === bm) || (tm._upperBitmap && tm._upperBitmap === bm)) return tm;
+            } catch (e2) {}
+          }
+        } catch (e) {}
+        return null;
+      }
       // Build 139 — spriteset protected set. The live walk
       // (__iosrpgmLiveBitmaps) reaches these bitmaps through
       // node.bitmap / children in theory, but the 138 audit
@@ -4222,19 +4330,39 @@ enum GameImageCache {
             if (__seEl && typeof __seEl.__iosrpgmDrawnAt === 'number' && (drawNow() - __seEl.__iosrpgmDrawnAt) <= 10000) __seDrawn = true;
           } catch (e) {}
           if (__seLive || __seTm || __seSs || __seDrawn) {
-            try { silentEmptyTotal++; } catch (e) {}
+            var __seW0 = -1, __seH0 = -1;
+            try { __seW0 = bm.width; __seH0 = bm.height; } catch (e) {}
+            var __seUrl0 = '';
+            try { __seUrl0 = (typeof bm._url === 'string') ? bm._url : ''; } catch (e) {}
+            // Build 142: classify before counting. Title art
+            // (img/titles1/) is expected teardown when the
+            // game leaves the title — it was 39 of the 46 in
+            // the 141 run-1 log and drowned the layer signal,
+            // so it is counted separately. layer = a layer
+            // of a live tilemap (current/next/stack); a
+            // layer-sized (1536x1104, engine _createLayers:
+            // screen+margin) bitmap with no live holder is an
+            // orphan layer from a dead tilemap.
+            var __seKind = 'canvas', __seOrphan = 0;
+            try {
+              if (__seUrl0 && __seUrl0.indexOf('img/titles1/') >= 0) __seKind = 'title';
+              else if (tilemapHoldingLayer(bm)) __seKind = 'layer';
+              else if (!__seUrl0 && __seW0 === 1536 && __seH0 === 1104) { __seKind = 'layer'; __seOrphan = 1; }
+            } catch (e) {}
+            try {
+              if (__seKind === 'title') silentEmptyTitlesTotal++;
+              else silentEmptyTotal++;
+            } catch (e) {}
             if (silentEmptyLogs < 40) {
               silentEmptyLogs++;
-              var __seW = -1, __seH = -1;
-              try { __seW = bm.width; __seH = bm.height; } catch (e) {}
+              var __seW = __seW0, __seH = __seH0;
               var __seOwner = '';
               try { __seOwner = spritesetOwnerDesc(bm); } catch (e) {}
               var __seMap = -1;
               try { __seMap = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e) {}
-              var __seUrl = '';
-              try { __seUrl = (typeof bm._url === 'string') ? bm._url : ''; } catch (e) {}
+              var __seUrl = __seUrl0;
               try { if (__seUrl) { var __at = __seUrl.indexOf('img/'); if (__at >= 0) __seUrl = __seUrl.slice(__at); } } catch (e) {}
-              send('evictlog', 'silent-empty: ' + (__seUrl || '(no url)') + ' ' + __seW + 'x' + __seH + ' owner=' + (__seOwner || 'unknown') + ' live=' + (__seLive ? 1 : 0) + ' tilemap=' + (__seTm ? 1 : 0) + ' spriteset=' + (__seSs ? 1 : 0) + ' drawn10s=' + (__seDrawn ? 1 : 0) + ' path=' + path + ' scene=' + currentSceneName() + ' mapId=' + __seMap);
+              send('evictlog', 'silent-empty: ' + (__seUrl || '(no url)') + ' ' + __seW + 'x' + __seH + ' kind=' + __seKind + ' orphan=' + __seOrphan + ' owner=' + (__seOwner || 'unknown') + ' live=' + (__seLive ? 1 : 0) + ' tilemap=' + (__seTm ? 1 : 0) + ' spriteset=' + (__seSs ? 1 : 0) + ' drawn10s=' + (__seDrawn ? 1 : 0) + ' path=' + path + ' scene=' + currentSceneName() + ' mapId=' + __seMap);
             }
           }
         } catch (e) {}
@@ -4473,6 +4601,14 @@ enum GameImageCache {
                   (__tm141._upperBitmap && __tm141._upperBitmap === bm)) return false;
             }
           } catch (e) {}
+          // Build 142: same, for tilemaps buried in the
+          // scene stack (Menu/Load pushed over Scene_Map).
+          // currentTilemap() reads _scene/_nextScene only,
+          // so a buried map's layers were protected only by
+          // the 1 s-cached spriteset set. Refuse-only: it
+          // can delay freeing ~14 MB of buried layers, never
+          // black-screen anything.
+          try { if (tilemapHoldingLayer(bm)) return false; } catch (e) {}
           // Build 130 fix 1: never clear a bitmap the live
           // tilemap holds, by identity — the tilemap keeps
           // its bitmap objects and never re-requests them, so
@@ -4857,6 +4993,7 @@ enum GameImageCache {
           try { out.guardCanvasReloaded = guardCanvasReloadedTotal; } catch (e) {}
           try { out.guardCanvasSkipped = guardCanvasSkippedTotal; } catch (e) {}
           try { out.silentEmpty = silentEmptyTotal; } catch (e) {}
+          try { out.silentEmptyTitles = silentEmptyTitlesTotal; } catch (e) {}
           // Build 139: COAS window (J) + no-reserve (K)
           // counters.
           try { out.coasPatched = coasWindowInstalled ? 1 : 0; } catch (e) {}
@@ -4958,6 +5095,7 @@ enum GameImageCache {
           try { out.drawImgSeq = drawImgSeqTotal; } catch (e) {}
           try { out.bltSeq = bltSeqTotal; } catch (e) {}
           try { out.probeBlack = probeBlackTotal; } catch (e) {}
+          try { out.probeBlackLoad = probeBlackLoadTotal; } catch (e) {}
           try { out.probeLit = probeLitTotal; } catch (e) {}
           try { out.probeErr = probeErrTotal; } catch (e) {}
           try { out.probeState = probeState; } catch (e) {}
