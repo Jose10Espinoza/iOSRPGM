@@ -164,8 +164,9 @@ enum DebugLog {
     private static var http200FlushScheduled = false
 
     /// Highest dropped count already reported into the log.
-    /// logQueue-owned.
-    private static var lastReportedDropped: Int32 = 0
+    /// logQueue-owned. Int (the atomic storage underneath is Int32;
+    /// droppedLineCount already converts).
+    private static var lastReportedDropped: Int = 0
 
     /// Shared timestamp formatter. Only ever used on logQueue, so
     /// one instance is safe (and far cheaper than building one per
