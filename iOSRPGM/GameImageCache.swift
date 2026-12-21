@@ -1995,12 +1995,29 @@ enum GameImageCache {
             var isLayer = false;
             try { isLayer = (tm._lowerBitmap && tm._lowerBitmap.__canvas === canvasEl) || (tm._upperBitmap && tm._upperBitmap.__canvas === canvasEl); } catch (e) {}
             if (isLayer) {
+              // Build 141: a repaint alone cannot heal a 1x1 layer —
+              // _paintAllTiles blits onto the layer's own 1x1 context
+              // (rpg_core.js bltImage), so the repaint is clipped to
+              // 1x1. Restore the canvas to the layer's real size
+              // first (engine _createCanvas, same element in place),
+              // then repaint.
+              var __lw141 = 0, __lh141 = 0;
+              try {
+                var __lb141 = (tm._lowerBitmap && tm._lowerBitmap.__canvas === canvasEl) ? tm._lowerBitmap : tm._upperBitmap;
+                try { if (typeof tm._layerWidth === 'number' && tm._layerWidth > 1) __lw141 = tm._layerWidth; } catch (e2) {}
+                try { if (typeof tm._layerHeight === 'number' && tm._layerHeight > 1) __lh141 = tm._layerHeight; } catch (e2) {}
+                if ((!__lw141 || !__lh141) && tm._width && tm._tileWidth && tm._height && tm._tileHeight) {
+                  try { __lw141 = (Math.ceil(tm._width / tm._tileWidth) + 1) * tm._tileWidth; } catch (e2) {}
+                  try { __lh141 = (Math.ceil(tm._height / tm._tileHeight) + 1) * tm._tileHeight; } catch (e2) {}
+                }
+                if (__lb141 && __lw141 > 1 && __lh141 > 1 && typeof __lb141._createCanvas === 'function') __lb141._createCanvas(__lw141, __lh141);
+              } catch (e) {}
               try { tm._needsRepaint = true; if (typeof tm.refresh === 'function') tm.refresh(); } catch (e) {}
               try { guardCanvasReloadedTotal++; } catch (e) {}
               try {
                 if (guardSkipReasonLogs < 20) {
                   guardSkipReasonLogs++;
-                  send('memory', 'drawImage guard: repainting emptied tilemap layer canvas');
+                  send('memory', 'drawImage guard: repainting emptied tilemap layer canvas ' + (__lw141 > 1 && __lh141 > 1 ? (__lw141 + 'x' + __lh141) : 'size-unknown'));
                 }
               } catch (e) {}
               return true;
@@ -4440,6 +4457,22 @@ enum GameImageCache {
       function destroyBitmap(bm, liveSet, canvasMode, path) {
         try {
           if (!bm) return false;
+          // Build 141: direct (uncached) layer check. The 1 s-cached
+          // live/tilemap/spriteset sets go stale across a map transfer
+          // (SceneManager.goto creates a new Scene_Map + Tilemap; the
+          // load-burst sync eviction runs inside the stale window), so
+          // a just-created layer bitmap is in NO set at clear time
+          // (build-140 run 1: silentEmpty=79, all (no url), map-sized,
+          // drawn10s=1, live/tilemap/spriteset 0). Read the CURRENT
+          // tilemap's layers by field, no cache: a layer canvas is
+          // never a victim on any path.
+          try {
+            var __tm141 = currentTilemap();
+            if (__tm141) {
+              if ((__tm141._lowerBitmap && __tm141._lowerBitmap === bm) ||
+                  (__tm141._upperBitmap && __tm141._upperBitmap === bm)) return false;
+            }
+          } catch (e) {}
           // Build 130 fix 1: never clear a bitmap the live
           // tilemap holds, by identity — the tilemap keeps
           // its bitmap objects and never re-requests them, so
