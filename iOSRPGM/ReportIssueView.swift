@@ -93,6 +93,9 @@ struct ReportIssueView: View {
         }
         var urls = [tmp]
         if includeLog {
+            // Flush queued lines first (build 140: logging is
+            // async), so the attached logs hold everything.
+            DebugLog.flush()
             if FileManager.default.fileExists(atPath: DebugLog.url.path) {
                 urls.append(DebugLog.url)
             }

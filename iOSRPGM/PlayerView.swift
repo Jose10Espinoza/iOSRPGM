@@ -60,6 +60,9 @@ enum DebugLog {
     }
 
     static func read() -> String {
+        // Flush first, so lines still queued (or coalesced) are in
+        // the file before anyone reads it.
+        flush()
         if let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty {
             return text
         }
@@ -67,50 +70,310 @@ enum DebugLog {
     }
 
     static func log(_ message: String) {
-        append(timestamped(message), to: url, maxLines: maxLines)
+        enqueue(message, to: mainFile)
     }
 
     /// Append one line to the error ring (same timestamp format
     /// as the main log). Never throws, never affects play.
     static func logError(_ message: String) {
-        append(timestamped(message), to: errorURL, maxLines: maxErrorLines)
+        enqueue(message, to: errorFile)
     }
 
     /// Clear the ring (new player session).
     static func clearErrors() {
-        try? FileManager.default.removeItem(at: errorURL)
+        clear(file: errorFile)
     }
 
     /// Append one line to the persistent diagnostics file (same
     /// timestamp format as the main log). Never throws.
     static func logDiag(_ message: String) {
-        append(timestamped(message), to: diagURL, maxLines: maxDiagLines)
+        enqueue(message, to: diagFile)
     }
 
     /// Clear the diagnostics file (new player session).
     static func clearDiagnostics() {
-        try? FileManager.default.removeItem(at: diagURL)
+        clear(file: diagFile)
     }
 
-    private static func timestamped(_ message: String) -> String {
+    // MARK: - Build 140: append-only logger
+    //
+    // Before: append() read the WHOLE file, split it, joined it and
+    // rewrote it atomically on EVERY line (~230 KB read + rewrite
+    // per line; ~4.7k appends = ~1 GB of file churn in a 10-min
+    // session, proven by a diskwrites_resource report). It also ran
+    // synchronously on the caller's thread — the HTTP server's
+    // serial queue and the main thread — with no lock, so concurrent
+    // appends raced and lost lines.
+    //
+    // Now: log()/logError()/logDiag() only enqueue on one background
+    // serial queue and return immediately, so the server queue and
+    // the main thread never touch the disk and never block. That
+    // queue owns an in-memory ring per file plus an append-only
+    // FileHandle; the file is rewritten from the ring only in
+    // batches (every 500 lines or 10 s), via an atomic swap, so a
+    // failed trim can never truncate the log. `http 200` flood lines
+    // are coalesced per folder per second. Files, paths, timestamp
+    // format and caps are unchanged.
+
+    /// One background serial queue owns ALL log state (rings,
+    /// handles, coalescing). Callers never touch the disk.
+    private static let queueKey = DispatchSpecificKey<Void>()
+    private static let logQueue: DispatchQueue = {
+        let queue = DispatchQueue(label: "iOSRPGM.DebugLog", qos: .utility)
+        queue.setSpecific(key: queueKey, value: ())
+        return queue
+    }()
+
+    /// Bounds the pending queue: a burst faster than the disk can
+    /// absorb drops lines instead of growing memory without bound.
+    private static let pendingSemaphore = DispatchSemaphore(value: 5000)
+
+    /// Lines dropped because the pending queue was full. Lock-free:
+    /// incremented with OSAtomic from any thread (Synchronization.
+    /// Atomic is iOS 18+ and this app targets iOS 17).
+    private static var droppedStorage: Int32 = 0
+    static var droppedLineCount: Int {
+        Int(OSAtomicAdd32Barrier(0, &droppedStorage))
+    }
+
+    /// Per-file state. Everything here is touched ONLY on logQueue.
+    private final class LogFile {
+        let url: URL
+        let maxLines: Int
+        var ring: [String] = []
+        var handle: FileHandle?
+        var linesSinceTrim = 0
+        var lastTrim = Date()
+        var loaded = false
+        init(url: URL, maxLines: Int) {
+            self.url = url
+            self.maxLines = maxLines
+        }
+    }
+
+    private static let mainFile = LogFile(url: url, maxLines: maxLines)
+    private static let errorFile = LogFile(url: errorURL, maxLines: maxErrorLines)
+    private static let diagFile = LogFile(url: diagURL, maxLines: maxDiagLines)
+
+    /// Pending coalesced `http 200` counts, by folder (same folder
+    /// definition as LocalGameServer.folder(of:): the path up to the
+    /// last `/`). Value is the second the count belongs to, and how
+    /// many lines AFTER the first (already written) line were
+    /// swallowed in that second. logQueue-owned.
+    private static var http200Pending: [String: (second: Int, count: Int)] = [:]
+    private static var http200FlushScheduled = false
+
+    /// Highest dropped count already reported into the log.
+    /// logQueue-owned.
+    private static var lastReportedDropped: Int32 = 0
+
+    /// Shared timestamp formatter. Only ever used on logQueue, so
+    /// one instance is safe (and far cheaper than building one per
+    /// line, as the old timestamped() did).
+    private static let timestampFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return "\(formatter.string(from: Date())) \(message)"
+        return formatter
+    }()
+
+    private static func timestamped(_ message: String) -> String {
+        "\(timestampFormatter.string(from: Date())) \(message)"
     }
 
-    private static func append(_ line: String, to url: URL, maxLines: Int) {
-        do {
-            var lines: [String] = []
-            if let existing = try? String(contentsOf: url, encoding: .utf8) {
-                lines = existing.components(separatedBy: .newlines)
-            }
-            lines.append(line)
-            let kept = lines.filter { !$0.isEmpty }.suffix(maxLines)
-            try kept.joined(separator: "\n").appending("\n")
-                .write(to: url, atomically: true, encoding: .utf8)
-        } catch {
-            // Never let logging break the game.
+    /// Enqueue one line. Never blocks the caller and never touches
+    /// the disk; the line is timestamped and written on logQueue.
+    private static func enqueue(_ message: String, to file: LogFile) {
+        guard pendingSemaphore.wait(timeout: .now()) == .success else {
+            OSAtomicAdd32Barrier(1, &droppedStorage)
+            return
         }
+        logQueue.async {
+            defer { pendingSemaphore.signal() }
+            appendOnQueue(timestamped(message), to: file)
+        }
+    }
+
+    /// Wait until every queued line is on disk, and flush any
+    /// coalesced `http 200` counts. Called by read() and by
+    /// ReportIssueView before attaching the logs, so a shared
+    /// report is complete. Safe to call from logQueue itself.
+    static func flush() {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            flushHTTP200Counts()
+            return
+        }
+        logQueue.sync { flushHTTP200Counts() }
+    }
+
+    private static func clear(file: LogFile) {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            clearOnQueue(file)
+            return
+        }
+        logQueue.sync { clearOnQueue(file) }
+    }
+
+    private static func clearOnQueue(_ file: LogFile) {
+        file.handle?.closeFile()
+        file.handle = nil
+        file.ring.removeAll()
+        file.loaded = false
+        file.linesSinceTrim = 0
+        try? FileManager.default.removeItem(at: file.url)
+    }
+
+    /// Runs on logQueue. Routes `http 200` flood lines through the
+    /// coalescer; everything else flushes pending counts first so
+    /// ordering is preserved, then appends. (Lines arrive already
+    /// timestamped, so the check is `contains`, not `hasPrefix`.)
+    private static func appendOnQueue(_ line: String, to file: LogFile) {
+        if line.contains("http 200 \"") {
+            if coalesceHTTP200(line, to: file) { return }
+        } else {
+            flushHTTP200Counts()
+        }
+        appendLineOnQueue(line, to: file)
+        reportDropsIfNeeded(file: file)
+    }
+
+    /// Coalesce one `http 200 "<relative-path>"` line. The first
+    /// line of a folder-second is written as before (returns false);
+    /// further lines for the same folder in the same second are
+    /// swallowed into the pending count (returns true).
+    private static func coalesceHTTP200(_ line: String, to file: LogFile) -> Bool {
+        guard let firstQuote = line.firstIndex(of: "\""),
+              let lastQuote = line.lastIndex(of: "\""),
+              firstQuote != lastQuote else { return false }
+        let relative = String(line[line.index(after: firstQuote)..<lastQuote])
+        let folder = folderOf(relative)
+        let second = Int(Date().timeIntervalSince1970)
+        if var pending = http200Pending[folder], pending.second == second {
+            pending.count += 1
+            http200Pending[folder] = pending
+            return true
+        }
+        // New second for this folder: flush the old count first.
+        if let pending = http200Pending[folder], pending.count > 0 {
+            appendLineOnQueue(http200Summary(folder: folder, count: pending.count), to: file)
+        }
+        http200Pending[folder] = (second: second, count: 0)
+        scheduleHTTP200Flush()
+        return false
+    }
+
+    private static func folderOf(_ relativePath: String) -> String {
+        if let idx = relativePath.lastIndex(of: "/") {
+            return String(relativePath[..<idx])
+        }
+        return ""
+    }
+
+    private static func http200Summary(folder: String, count: Int) -> String {
+        "http 200 \(folder)/ (+\(count) more in 1s)"
+    }
+
+    private static func scheduleHTTP200Flush() {
+        guard !http200FlushScheduled else { return }
+        http200FlushScheduled = true
+        logQueue.asyncAfter(deadline: .now() + 1.1) {
+            http200FlushScheduled = false
+            flushHTTP200Counts()
+        }
+    }
+
+    /// Write one summary line per folder with swallowed lines, then
+    /// drop all pending counts. Summaries start with `http 200 `
+    /// but not `http 200 "`, so they never re-trigger coalescing.
+    private static func flushHTTP200Counts() {
+        guard !http200Pending.isEmpty else { return }
+        let pending = http200Pending
+        http200Pending.removeAll()
+        for (folder, entry) in pending where entry.count > 0 {
+            appendLineOnQueue(http200Summary(folder: folder, count: entry.count), to: mainFile)
+        }
+    }
+
+    /// Append one line to the ring and to the file. Runs on logQueue.
+    private static func appendLineOnQueue(_ line: String, to file: LogFile) {
+        ensureOpenOnQueue(file)
+        file.ring.append(line)
+        if file.ring.count > file.maxLines {
+            file.ring.removeFirst(file.ring.count - file.maxLines)
+        }
+        if let data = (line + "\n").data(using: .utf8) {
+            do {
+                try file.handle?.write(contentsOf: data)
+                file.linesSinceTrim += 1
+            } catch {
+                OSAtomicAdd32Barrier(1, &droppedStorage)
+                return
+            }
+        }
+        if file.linesSinceTrim >= 500 ||
+            Date().timeIntervalSince(file.lastTrim) >= 10 {
+            trimOnQueue(file)
+        }
+    }
+
+    /// Open the file on first use: the existing tail becomes the
+    /// ring (the main log is never cleared at player creation, so
+    /// its history must survive into the new session), and the
+    /// handle is positioned at the end for append-only writes.
+    private static func ensureOpenOnQueue(_ file: LogFile) {
+        if !file.loaded {
+            file.loaded = true
+            if let text = try? String(contentsOf: file.url, encoding: .utf8) {
+                let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+                file.ring = Array(lines.suffix(file.maxLines))
+            }
+            if !FileManager.default.fileExists(atPath: file.url.path) {
+                FileManager.default.createFile(atPath: file.url.path, contents: nil)
+            }
+        }
+        if file.handle == nil {
+            file.handle = try? FileHandle(forWritingTo: file.url)
+            try? file.handle?.seekToEnd()
+        }
+    }
+
+    /// Rewrite the file from the in-memory ring, atomically: the
+    /// ring goes to a temp file, then replaces the original in one
+    /// swap, so a failed trim can never leave a truncated log.
+    private static func trimOnQueue(_ file: LogFile) {
+        let text = file.ring.joined(separator: "\n") + (file.ring.isEmpty ? "" : "\n")
+        guard let data = text.data(using: .utf8) else { return }
+        let tmpURL = file.url.appendingPathExtension("tmp")
+        do {
+            try data.write(to: tmpURL, options: .atomic)
+            file.handle?.closeFile()
+            file.handle = nil
+            _ = try FileManager.default.replaceItemAt(file.url, withItemAt: tmpURL)
+            file.handle = try FileHandle(forWritingTo: file.url)
+            try file.handle?.seekToEnd()
+            file.linesSinceTrim = 0
+            file.lastTrim = Date()
+        } catch {
+            // The original is intact (replace is atomic); if it
+            // went missing, the temp file holds the ring instead.
+            if !FileManager.default.fileExists(atPath: file.url.path),
+               FileManager.default.fileExists(atPath: tmpURL.path) {
+                try? FileManager.default.moveItem(at: tmpURL, to: file.url)
+            }
+            file.handle?.closeFile()
+            file.handle = try? FileHandle(forWritingTo: file.url)
+            try? file.handle?.seekToEnd()
+            OSAtomicAdd32Barrier(1, &droppedStorage)
+        }
+    }
+
+    /// Report drops into the log: the first time any line is
+    /// dropped, and every 100th drop after that.
+    private static func reportDropsIfNeeded(file: LogFile) {
+        let dropped = droppedLineCount
+        guard dropped > lastReportedDropped else { return }
+        guard lastReportedDropped == 0 || dropped - lastReportedDropped >= 100 else { return }
+        lastReportedDropped = dropped
+        appendLineOnQueue("log dropped: \(dropped) line(s) total (queue full — lines lost)", to: file)
     }
 }
 
