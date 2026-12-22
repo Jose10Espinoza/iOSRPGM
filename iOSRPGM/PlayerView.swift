@@ -95,6 +95,14 @@ enum DebugLog {
         clear(file: diagFile)
     }
 
+    /// Clear the main log (new player session). Build 143: the
+    /// main log was never cleared at launch, so one file held
+    /// two sessions (update-148: 910 lines of the build 141 run
+    /// stayed in the build 142 log).
+    static func clearMain() {
+        clear(file: mainFile)
+    }
+
     // MARK: - Build 140: append-only logger
     //
     // Before: append() read the WHOLE file, split it, joined it and
@@ -595,6 +603,16 @@ final class GamePlayer: ObservableObject {
         // Build 127: fresh diagnostics file for this session —
         // first-occurrence errprobe/evictlog/tileset lines only.
         DebugLog.clearDiagnostics()
+        // Build 143: fresh main log for this session + a session
+        // separator as the first line, so one log file never
+        // mixes two sessions again (update-148). Clear is
+        // synchronous on logQueue; the separator enqueues after
+        // it, so it lands first. (JS per-session counters need
+        // no reset: every session creates a fresh WKWebView, so
+        // all JS counters start at 0.)
+        DebugLog.clearMain()
+        DebugLog.log("=== session start \(AppBuildInfo.displayedBuildLabel) ===")
+        DebugLog.logDiag("=== session start \(AppBuildInfo.displayedBuildLabel) ===")
         self.game = game
         self.profile = profile
         // Build 99: reconcile checker decisions before the page

@@ -359,6 +359,8 @@ enum GameMemoryDiagnostics {
               // imageNominalMB (ceiling), recentlyDrawnMB
               // (working set drawn in the last ~10 s).
               if (typeof ps.canvasMB === 'number') out.canvasMB = ps.canvasMB;
+              // Build 143: canvas count behind canvasMB.
+              if (typeof ps.canvasCount === 'number') out.canvasCount = ps.canvasCount;
               if (typeof ps.imageNominalMB === 'number') out.imageNominalMB = ps.imageNominalMB;
               if (typeof ps.recentlyDrawnMB === 'number') out.recentlyDrawnMB = ps.recentlyDrawnMB;
               if (typeof ps.imageElementsAlive === 'number') out.imageElementsAlive = ps.imageElementsAlive;
@@ -368,9 +370,16 @@ enum GameMemoryDiagnostics {
               // recoveries, silent-empty count, COAS window
               // (J) + no-reserve (K) counters.
               if (typeof ps.guardSkipWhy === 'string') out.guardSkipWhy = ps.guardSkipWhy;
+              // Build 143: per-reason guard skip counters.
+              if (typeof ps.guardSkipNoOwner === 'number') out.guardSkipNoOwner = ps.guardSkipNoOwner;
+              if (typeof ps.guardSkipNoUrl === 'number') out.guardSkipNoUrl = ps.guardSkipNoUrl;
               if (typeof ps.guardCanvasReloaded === 'number') out.guardCanvasReloaded = ps.guardCanvasReloaded;
               if (typeof ps.guardCanvasSkipped === 'number') out.guardCanvasSkipped = ps.guardCanvasSkipped;
               if (typeof ps.silentEmpty === 'number') out.silentEmpty = ps.silentEmpty;
+              // Build 143: silentEmptyTitles was never forwarded
+              // either (same omission as probeBlackLoad) — the
+              // Swift field always parsed nil.
+              if (typeof ps.silentEmptyTitles === 'number') out.silentEmptyTitles = ps.silentEmptyTitles;
               if (typeof ps.coasPatched === 'number') out.coasPatched = ps.coasPatched;
               if (typeof ps.coasSprites === 'number') out.coasSprites = ps.coasSprites;
               if (typeof ps.coasLoaded === 'number') out.coasLoaded = ps.coasLoaded;
@@ -413,6 +422,11 @@ enum GameMemoryDiagnostics {
               if (typeof ps.drawImgSeq === 'number') out.drawImgSeq = ps.drawImgSeq;
               if (typeof ps.bltSeq === 'number') out.bltSeq = ps.bltSeq;
               if (typeof ps.probeBlack === 'number') out.probeBlack = ps.probeBlack;
+              // Build 143: probeBlackLoad was never forwarded —
+              // the heap line always printed loadBlack 0 even
+              // though the JS counter was correct (update-148).
+              if (typeof ps.probeBlackLoad === 'number') out.probeBlackLoad = ps.probeBlackLoad;
+              if (typeof ps.probeBlackLast === 'string') out.probeBlackLast = ps.probeBlackLast;
               if (typeof ps.probeLit === 'number') out.probeLit = ps.probeLit;
               if (typeof ps.probeErr === 'number') out.probeErr = ps.probeErr;
               if (typeof ps.probeState === 'string') out.probeState = ps.probeState;
@@ -558,6 +572,9 @@ enum GameMemoryDiagnostics {
         let bltSeq: Int?
         let probeBlack: Int?
         let probeBlackLoad: Int?
+        // Build 143: last 20 black samples (scene/age/t) so the
+        // headline black counter can be audited.
+        let probeBlackLast: String?
         let probeLit: Int?
         let probeErr: Int?
         let probeState: String?
@@ -577,6 +594,8 @@ enum GameMemoryDiagnostics {
         // recentlyDrawnMB the working set drawn in the last
         // ~10 s. Nil when the page predates build 134.
         let canvasMB: Double?
+        // Build 143: number of canvases behind canvasMB.
+        let canvasCount: Int?
         let imageNominalMB: Double?
         let recentlyDrawnMB: Double?
         let imageElementsAlive: Int?
@@ -602,6 +621,9 @@ enum GameMemoryDiagnostics {
         /// no-reserve (K) counters. Nil when the page
         /// predates build 139.
         let guardSkipWhy: String?
+        // Build 143: per-reason guard skip counters.
+        let guardSkipNoOwner: Int?
+        let guardSkipNoUrl: Int?
         let guardCanvasReloaded: Int?
         let guardCanvasSkipped: Int?
         let silentEmpty: Int?
@@ -708,6 +730,7 @@ enum GameMemoryDiagnostics {
             bltSeq: count("bltSeq"),
             probeBlack: count("probeBlack"),
             probeBlackLoad: count("probeBlackLoad"),
+            probeBlackLast: str("probeBlackLast"),
             probeLit: count("probeLit"),
             probeErr: count("probeErr"),
             probeState: str("probeState"),
@@ -716,6 +739,7 @@ enum GameMemoryDiagnostics {
             refetchMax: count("refetchMax"),
             liveDecodedMB: dbl("liveDecodedMB"),
             canvasMB: dbl("canvasMB"),
+            canvasCount: count("canvasCount"),
             imageNominalMB: dbl("imageNominalMB"),
             recentlyDrawnMB: dbl("recentlyDrawnMB"),
             imageElementsAlive: count("imageElementsAlive"),
@@ -728,6 +752,8 @@ enum GameMemoryDiagnostics {
             seqPx: count("seqPx"),
             exemptPx: count("exemptPx"),
             guardSkipWhy: str("guardSkipWhy"),
+            guardSkipNoOwner: count("guardSkipNoOwner"),
+            guardSkipNoUrl: count("guardSkipNoUrl"),
             guardCanvasReloaded: count("guardCanvasReloaded"),
             guardCanvasSkipped: count("guardCanvasSkipped"),
             silentEmpty: count("silentEmpty"),
@@ -901,6 +927,9 @@ enum GameMemoryDiagnostics {
         // Build 139: why the guard skipped without reloading,
         // canvas-source recoveries, silent-empty clears.
         if let v = reading.guardSkipWhy { parts.append("guardSkipWhy=\(v)") }
+        // Build 143: per-reason guard skip counters.
+        if let v = reading.guardSkipNoOwner { parts.append("guardSkipNoOwner=\(v)") }
+        if let v = reading.guardSkipNoUrl { parts.append("guardSkipNoUrl=\(v)") }
         if let v = reading.guardCanvasReloaded { parts.append("guardCanvasReloaded=\(v)") }
         if let v = reading.guardCanvasSkipped { parts.append("guardCanvasSkipped=\(v)") }
         if let v = reading.silentEmpty { parts.append("silentEmpty=\(v)") }
@@ -970,6 +999,9 @@ enum GameMemoryDiagnostics {
             // count separately (loadBlack), so the headline black
             // count means black during steady gameplay.
             parts.append("probe=black:\(b),loadBlack:\(reading.probeBlackLoad ?? 0),lit:\(l),err:\(e):\(reading.probeState ?? "?")")
+            // Build 143: last 20 black samples, so the counter
+            // can be audited from the heap line.
+            if let last = reading.probeBlackLast, !last.isEmpty { parts.append("probeLast=[\(last)]") }
         }
         if let ring = reading.presRing, !ring.isEmpty { parts.append("presRing=\(ring)") }
         if let v = reading.refetchUrls { parts.append("refetchUrls=\(v)") }
@@ -981,7 +1013,13 @@ enum GameMemoryDiagnostics {
         // Build 134: the split, on every heap line —
         // canvasMB (real), imageNominalMB (ceiling),
         // recentlyDrawnMB (working set, last ~10 s).
-        if let v = reading.canvasMB { parts.append("canvasMB=\(formatMB(v))") }
+        if let v = reading.canvasMB {
+            // Build 143: canvas count behind the MB, so a
+            // repeated exit value can be checked against the
+            // canvas set that produced it.
+            if let n = reading.canvasCount { parts.append("canvasMB=\(formatMB(v)) (n=\(n))") }
+            else { parts.append("canvasMB=\(formatMB(v))") }
+        }
         if let v = reading.imageNominalMB { parts.append("imageNominalMB=\(formatMB(v))") }
         if let v = reading.recentlyDrawnMB { parts.append("recentlyDrawnMB=\(formatMB(v))") }
         if let v = reading.imageElementsAlive { parts.append("imgAlive=\(v)") }
@@ -1080,6 +1118,9 @@ enum GameMemoryDiagnostics {
             // count separately (loadBlack), so the headline black
             // count means black during steady gameplay.
             parts.append("probe=black:\(b),loadBlack:\(reading.probeBlackLoad ?? 0),lit:\(l),err:\(e):\(reading.probeState ?? "?")")
+            // Build 143: last 20 black samples (same audit trail
+            // as the heap line).
+            if let last = reading.probeBlackLast, !last.isEmpty { parts.append("probeLast=[\(last)]") }
         }
         if let v = reading.tagMismatch { parts.append("tagMismatch=\(v)") }
         if let v = reading.clearEngine { parts.append("clearEngine=\(v)") }

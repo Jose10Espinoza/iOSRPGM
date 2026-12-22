@@ -641,6 +641,8 @@ enum GameImageCache {
       var coasWindowResolvedTotal = 0;
       var guardSkipReasons = { noOwner: 0, noUrl: 0, wrongState: 0, notReady: 0, notEmpty: 0, cooldown: 0, noRequest: 0 };
       var guardSkipReasonLogs = 0;
+      // Build 143: the noOwner draw stack is logged once per session.
+      var guardNoOwnerStackLogged = false;
       var guardCanvasReloadedTotal = 0;
       var guardCanvasSkippedTotal = 0;
       var silentEmptyTotal = 0;
@@ -992,7 +994,20 @@ enum GameImageCache {
               }
               if (b._url && ((!hasImg && !hasCv) || st !== 'loaded' || rdy === false)) {
                 bad++;
-                if (lines.length < 25) lines.push((b._url || '(no url)') + ' state=' + st + ' ready=' + rdy + ' img=' + hasImg + ' cv=' + hasCv + ' ' + b.width + 'x' + b.height);
+                if (lines.length < 25) {
+                  // Build 143: name who cleared a ready-but-empty
+                  // bitmap (Claude Q1) from the last-clear stamp
+                  // set in clearImageAndCanvas / the engine hook.
+                  var __cb = '';
+                  try {
+                    var __lc = b.__iosrpgmLastClear || null;
+                    if (__lc && typeof __lc.path === 'string') {
+                      var __age = Math.round((Date.now() - (__lc.t || 0)) / 1000);
+                      __cb = ' clearedBy=' + __lc.path + '@' + (__lc.scene || '?') + '/map' + (__lc.map != null ? __lc.map : '?') + ' ' + (__age >= 0 ? __age : '?') + 's ago';
+                    } else __cb = ' clearedBy=?';
+                  } catch (e) {}
+                  lines.push((b._url || '(no url)') + ' state=' + st + ' ready=' + rdy + ' img=' + hasImg + ' cv=' + hasCv + ' ' + b.width + 'x' + b.height + __cb);
+                }
               }
             } catch (e) {}
           });
@@ -1473,6 +1488,12 @@ enum GameImageCache {
       var probeLitTotal = 0;
       var probeErrTotal = 0;
       var probeState = 'none';
+      // Build 143: last 20 black samples (scene/age/t) so the
+      // headline black counter can be audited from the heap
+      // line — the 142 run-1 exit line read probe=black:40 with
+      // only 2 black lines in the log.
+      var probeBlackSamples = [];
+      var probeSessionStartAt = Date.now();
       // Build 142: black samples taken while loading or
       // fading (Scene_Load/Boot/Title, or < 3 s after a
       // scene change) are expected blackness, counted
@@ -1565,7 +1586,15 @@ enum GameImageCache {
           } catch (e) {}
           var __pIsLoad = false;
           try { __pIsLoad = (__pScene === 'Scene_Load' || __pScene === 'Scene_Boot' || __pScene === 'Scene_Title' || (__pAgeS >= 0 && __pAgeS < 3)); } catch (e) {}
-          if (state === 'black') { if (__pIsLoad) probeBlackLoadTotal++; else probeBlackTotal++; } else probeLitTotal++;
+          if (state === 'black') {
+            if (__pIsLoad) probeBlackLoadTotal++; else probeBlackTotal++;
+            // Build 143: keep the sample (scene/age/t) so the
+            // counter can be audited — see probeBlackSamples.
+            try {
+              probeBlackSamples.push((__pScene || '?') + '/' + (__pAgeS >= 0 ? (__pAgeS + 's') : '?') + '@' + Math.round((Date.now() - probeSessionStartAt) / 1000));
+              while (probeBlackSamples.length > 20) probeBlackSamples.shift();
+            } catch (e) {}
+          } else probeLitTotal++;
           if (state !== probeState) {
             probeState = state;
             send('memory', 'pixel probe: ' + state + ' maxLum=' + Math.round(maxLum) +
@@ -1617,6 +1646,17 @@ enum GameImageCache {
               if (before >= 0 && after > before) poolPushTotal += (after - before);
               if (after >= 0) poolLenLast = after;
               if (!inOurClear) clearPathCounts.engine++;
+            } catch (e) {}
+            // Build 143: same provenance stamp as
+            // clearImageAndCanvas, for clears the engine fires
+            // on its own (path 'engine'). Only when we are not
+            // inside our own clear (that path stamps itself).
+            try {
+              if (!inOurClear) {
+                var __ecMap = -1;
+                try { __ecMap = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e2) {}
+                this.__iosrpgmLastClear = { path: 'engine', scene: currentSceneName(), map: __ecMap, t: Date.now(), drawn: false };
+              }
             } catch (e) {}
             // Build 129 fix 4: never leave a URL-backed
             // bitmap with _image null after a clear (see
@@ -1994,17 +2034,43 @@ enum GameImageCache {
         } catch (e) {}
         return null;
       }
-      // Build 139: log the FIRST 20 guard skip reasons per
-      // session (URL when known). A guard that skips
-      // without a reason is the build-138 failure mode.
+      // Build 143: log once per distinct reason AND per scene
+      // (Claude: the 140 run-1 87 skips had only one surviving
+      // reason line). Key = reason|scene|mapId, up to 3 lines
+      // per key, 40 total. Each line names the source size,
+      // whether it is a tilemap layer or a sprite bitmap, the
+      // scene/map and the frame time.
+      var guardSkipReasonByKey = {};
       function logGuardSkipReason(reason, image) {
         try {
-          if (guardSkipReasonLogs >= 20) return;
+          var __scene = '';
+          var __map = -1;
+          try { __scene = currentSceneName() || ''; } catch (e) {}
+          try { __map = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e) {}
+          var __key = reason + '|' + __scene + '|' + __map;
+          var __n = guardSkipReasonByKey[__key] || 0;
+          if (__n >= 3 || guardSkipReasonLogs >= 40) return;
+          guardSkipReasonByKey[__key] = __n + 1;
           guardSkipReasonLogs++;
           var u = '';
           try { u = image.__iosrpgmReloadUrl || image.src || ''; } catch (e) {}
           if (typeof u === 'string' && u) { var at = u.indexOf('img/'); if (at > 0) u = u.slice(at); }
-          send('memory', 'guard skip reason: ' + reason + ' url=' + (u || '(no url)'));
+          var __w = -1, __h = -1;
+          try {
+            if (image) {
+              if (typeof image.naturalWidth === 'number' && image.naturalWidth > 0) { __w = image.naturalWidth; __h = image.naturalHeight; }
+              else if (typeof image.width === 'number') { __w = image.width; __h = image.height; }
+            }
+          } catch (e) {}
+          var __layer = 0, __sprite = 0;
+          try { __layer = isTilemapLayerCanvas(image) ? 1 : 0; } catch (e) {}
+          try {
+            var __own = findBitmapByImage(image);
+            if (__own) { var __ss = spritesetSetFresh(); __sprite = (__ss && __ss.has(__own)) ? 1 : 0; }
+          } catch (e) {}
+          var __t = -1;
+          try { __t = Math.round(drawNow()); } catch (e) {}
+          send('memory', 'guard skip reason: ' + reason + ' url=' + (u || '(no url)') + ' ' + __w + 'x' + __h + ' layer=' + __layer + ' sprite=' + __sprite + ' scene=' + (__scene || '?') + ' map=' + __map + ' t=' + __t);
         } catch (e) {}
       }
       // Build 139: is this canvas element one of the
@@ -2139,7 +2205,34 @@ enum GameImageCache {
             if (oRef && typeof oRef.deref === 'function') owner = oRef.deref();
           } catch (e) { owner = null; }
           if (!owner) { try { owner = findBitmapByImage(image); } catch (e) { owner = null; } }
-          if (!owner) { try { guardSkipReasons.noOwner++; } catch (e) {} try { logGuardSkipReason('noOwner', image); } catch (e) {} return; }
+          if (!owner) {
+            try { guardSkipReasons.noOwner++; } catch (e) {}
+            try { logGuardSkipReason('noOwner', image); } catch (e) {}
+            // Build 143: once per session, capture the draw
+            // call stack for a noOwner skip — it names the
+            // caller (tilemap layer, Drill layer, text bitmap,
+            // picture) that the missing owner tag cannot.
+            try {
+              if (!guardNoOwnerStackLogged) {
+                guardNoOwnerStackLogged = true;
+                var __st = '';
+                try { __st = (new Error().stack || ''); } catch (e2) {}
+                var __frames = [];
+                try {
+                  var __sl = __st.split('\n');
+                  for (var __si = 0; __si < __sl.length && __frames.length < 6; __si++) {
+                    var __fl = __sl[__si].trim();
+                    if (!__fl || __fl.indexOf('Error') === 0) continue;
+                    var __cut = __fl.indexOf('@');
+                    if (__cut < 0) __cut = __fl.indexOf('(');
+                    __frames.push(__cut >= 0 ? __fl.slice(0, __cut).trim() : __fl);
+                  }
+                } catch (e2) {}
+                send('memory', 'guard noOwner stack: ' + (__frames.length ? __frames.join(' > ') : '(no stack)'));
+              }
+            } catch (e) {}
+            return;
+          }
           // Build 132: the shared empty bitmap (or any
           // never-requested bitmap) is legitimately empty —
           // never re-request it. The URL guard below already
@@ -3008,7 +3101,7 @@ enum GameImageCache {
         // build-133 session ran liveDecodedMB 5.0–6.2 G
         // throughout, so the sum is an overcount for
         // resident memory; ~0.54–0.57 G of it was canvas.
-        var px = 0, imgs = 0, imagePx = 0, canvasPx = 0;
+        var px = 0, imgs = 0, imagePx = 0, canvasPx = 0, canvasN = 0;
         try {
           for (var i = 0; i < bitmapRegistry.length; i++) {
             var b = null;
@@ -3026,12 +3119,16 @@ enum GameImageCache {
             }
             try {
               var cv = b.__canvas || null;
-              if (cv && typeof cv.width === 'number' && cv.width > 1) canvasPx += cv.width * cv.height * 4;
+              // Build 143: count the canvases too, so an exit
+              // canvasMB that repeats exactly (156.3 in both
+              // the 141 and 142 exit lines) can be checked
+              // against the canvas set that produced it.
+              if (cv && typeof cv.width === 'number' && cv.width > 1) { canvasPx += cv.width * cv.height * 4; canvasN++; }
             } catch (e) {}
           }
         } catch (e) {}
         px = imagePx + canvasPx;
-        return { px: px, imgs: imgs, imagePx: imagePx, canvasPx: canvasPx };
+        return { px: px, imgs: imgs, imagePx: imagePx, canvasPx: canvasPx, canvasCount: canvasN };
       }
 
       // Build 134 (Claude Q1, build-137 handoff): the
@@ -4366,6 +4463,23 @@ enum GameImageCache {
             }
           }
         } catch (e) {}
+        // Build 143: stamp every clear with its provenance so
+        // dumpSceneBitmaps can name who emptied a still-live
+        // bitmap (the 142 run-1 character/picture cases had no
+        // clear line in the retained window — they were cleared
+        // while not live/drawn, so the silent-empty log never
+        // fired for them). Diagnostic only; the stamp is a
+        // plain object on the bitmap.
+        try {
+          var __lcDrawn = false;
+          try {
+            var __lcEl = bm._image || bm.__canvas || null;
+            if (__lcEl && typeof __lcEl.__iosrpgmDrawnAt === 'number' && (drawNow() - __lcEl.__iosrpgmDrawnAt) <= 10000) __lcDrawn = true;
+          } catch (e2) {}
+          var __lcMap = -1;
+          try { __lcMap = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e2) {}
+          bm.__iosrpgmLastClear = { path: path, scene: currentSceneName(), map: __lcMap, t: Date.now(), drawn: __lcDrawn };
+        } catch (e) {}
         // Build 129 fix 3: remember whether this bitmap was
         // a loaded, image-backed bitmap before the clear, so
         // a still-live one can be re-requested below. (Never
@@ -4981,6 +5095,11 @@ enum GameImageCache {
           // the blt hook is installed and ever fires, and how
           // many elements are currently pinned (<= 16).
           try { out.guardSkipped = drawImageGuardSkippedTotal; } catch (e) {}
+          // Build 143: per-reason guard skip counters (Claude:
+          // guardSkipNoOwner, guardSkipEmptiedUrl — noUrl is the
+          // emptied-URL reason: the owner exists but has no URL).
+          try { out.guardSkipNoOwner = guardSkipReasons.noOwner; } catch (e) {}
+          try { out.guardSkipNoUrl = guardSkipReasons.noUrl; } catch (e) {}
           try { out.guardReloaded = imageReloadTotal; } catch (e) {}
           // Build 139: why the guard skipped without
           // reloading (heap guardSkipWhy), canvas-source
@@ -5063,6 +5182,10 @@ enum GameImageCache {
           // their sum for continuity.
           try { var dm133 = decodedMemoryStats(); out.liveDecodedMB = Math.round(dm133.px / 104857.6) / 10; out.canvasMB = Math.round(dm133.canvasPx / 104857.6) / 10; out.imageNominalMB = Math.round(dm133.imagePx / 104857.6) / 10; out.recentlyDrawnMB = recentlyDrawnMB(); out.imageElementsAlive = dm133.imgs; } catch (e) {}
           try { out.bitmapsCreated = bitmapsCreatedSinceLast; bitmapsCreatedSinceLast = 0; } catch (e) {}
+          // Build 143: canvas count behind canvasMB (see
+          // decodedMemoryStats). dm133 is function-scoped var,
+          // so it is readable here; a throw leaves it unset.
+          try { out.canvasCount = dm133.canvasCount; } catch (e) {}
           try { out.sweepCapHits = sweepCapTotal; } catch (e) {}
           // Build 109: one atomic snapshot — timestamp plus
           // cache numbers read inside this same call, so the
@@ -5096,6 +5219,9 @@ enum GameImageCache {
           try { out.bltSeq = bltSeqTotal; } catch (e) {}
           try { out.probeBlack = probeBlackTotal; } catch (e) {}
           try { out.probeBlackLoad = probeBlackLoadTotal; } catch (e) {}
+          // Build 143: last 20 black samples, so the headline
+          // black counter can be audited from the heap line.
+          try { out.probeBlackLast = probeBlackSamples.join(','); } catch (e) {}
           try { out.probeLit = probeLitTotal; } catch (e) {}
           try { out.probeErr = probeErrTotal; } catch (e) {}
           try { out.probeState = probeState; } catch (e) {}
