@@ -667,6 +667,16 @@ enum GameImageCache {
       // and drowned the layer signal (39 of 46 in the
       // 141 run-1 log).
       var silentEmptyTitlesTotal = 0;
+      // Build 145: bust-clear canary + bust reloads — a
+      // picture bitmap cleared while recently drawn /
+      // loaded is the build-144 defect (see the canary in
+      // clearImageAndCanvas), and a re-requested picture
+      // bitmap is its recovery (see reloadEmptyReadyBitmap
+      // / reRequestBitmap). Forwarded on the heap line as
+      // bustClearedRecent / bustReloaded.
+      var bustClearedRecentTotal = 0;
+      var bustClearedRecentLogs = 0;
+      var bustReloadedTotal = 0;
       // Build 135 (Claude test 4, build-138 handoff):
       // retained encoded size — PerformanceResourceTiming
       // keeps only the most recent ~150 resource entries
@@ -1876,6 +1886,55 @@ enum GameImageCache {
           return 1;
         } catch (e) { return -1; }
       }
+      // Build 145: does $dataMap.data hold any upper-layer
+      // tile (layers 2/3) in the visible region? $dataMap.data
+      // is indexed (z * height + y) * width + x, z in 0..5,
+      // layers 2/3 are the upper layers. The visible region
+      // comes from $gameMap display coordinates + the screen
+      // size in tiles; when either is unreadable the whole
+      // map is scanned instead. Returns true when the data
+      // is unreadable, so a missing map can never hide a
+      // real mismatch behind this check.
+      function mapHasUpperTilesVisible() {
+        try {
+          var dm = (typeof $dataMap !== 'undefined') ? $dataMap : null;
+          if (!dm || !dm.data || typeof dm.data.length !== 'number') return true;
+          var w = dm.width, h = dm.height;
+          if (typeof w !== 'number' || typeof h !== 'number' || w <= 0 || h <= 0) return true;
+          var x0 = 0, y0 = 0, x1 = w - 1, y1 = h - 1;
+          try {
+            var dx = -1, dy = -1;
+            if (typeof $gameMap !== 'undefined' && $gameMap) {
+              if (typeof $gameMap.displayX === 'function') dx = $gameMap.displayX();
+              else if (typeof $gameMap._displayX === 'number') dx = $gameMap._displayX;
+              if (typeof $gameMap.displayY === 'function') dy = $gameMap.displayY();
+              else if (typeof $gameMap._displayY === 'number') dy = $gameMap._displayY;
+            }
+            var tw = 48, th = 48;
+            try { if (typeof $gameMap !== 'undefined' && $gameMap && typeof $gameMap.tileWidth === 'function') tw = $gameMap.tileWidth(); } catch (e) {}
+            try { if (typeof $gameMap !== 'undefined' && $gameMap && typeof $gameMap.tileHeight === 'function') th = $gameMap.tileHeight(); } catch (e) {}
+            var sw = -1, sh = -1;
+            try { if (typeof Graphics !== 'undefined' && Graphics) { sw = Graphics.width; sh = Graphics.height; } } catch (e) {}
+            if (typeof dx === 'number' && dx >= 0 && typeof dy === 'number' && dy >= 0 && sw > 0 && sh > 0 && tw > 0 && th > 0) {
+              x0 = Math.max(0, Math.floor(dx));
+              y0 = Math.max(0, Math.floor(dy));
+              x1 = Math.min(w - 1, Math.ceil(dx + sw / tw));
+              y1 = Math.min(h - 1, Math.ceil(dy + sh / th));
+            }
+          } catch (e) {}
+          for (var z = 2; z <= 3; z++) {
+            for (var y = y0; y <= y1; y++) {
+              var base = (z * h + y) * w;
+              for (var x = x0; x <= x1; x++) {
+                var t = 0;
+                try { t = dm.data[base + x] || 0; } catch (e) { t = 0; }
+                if (t) return true;
+              }
+            }
+          }
+          return false;
+        } catch (e) { return true; }
+      }
       // Returns { sig, mapId, problems, needsRepaint } or null
       // when healthy / no map / not a steady map scene.
       function tilemapIntegritySnapshot() {
@@ -1889,6 +1948,13 @@ enum GameImageCache {
           try { mapId = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e) {}
           try {
             if (tm.bitmaps && typeof tm.bitmaps.length === 'number') {
+              // Build 145: the raw tileset names, blanks
+              // included, indexed by slot like tm.bitmaps[i]
+              // (see currentTilesets) — a blank slot is the
+              // shared loadEmptyBitmap(), ready, 0x0, by
+              // design, not a mismatch.
+              var __rawNames145 = null;
+              try { __rawNames145 = currentTilesets().rawNames || null; } catch (e) {}
               for (var i = 0; i < tm.bitmaps.length; i++) {
                 try {
                   var b = tm.bitmaps[i];
@@ -1896,7 +1962,11 @@ enum GameImageCache {
                   var rdy = (typeof b.isReady === 'function') ? b.isReady() : null;
                   var hasImg = !!(b._image && b._image.src);
                   var hasCv = !!(b.__canvas && b.__canvas.width > 1);
-                  if (rdy === true && !hasImg && !hasCv) problems.push('tileset[' + i + '] empty-ready');
+                  if (rdy === true && !hasImg && !hasCv) {
+                    var __blankSlot145 = false;
+                    try { __blankSlot145 = (__rawNames145 && typeof __rawNames145[i] === 'string' && __rawNames145[i] === ''); } catch (e) {}
+                    if (!__blankSlot145) problems.push('tileset[' + i + '] empty-ready');
+                  }
                 } catch (e) {}
               }
             }
@@ -1921,7 +1991,17 @@ enum GameImageCache {
             }
           } catch (e) {}
           if (lower !== 'ok') problems.push('lower=' + lower);
-          if (upper !== 'ok') problems.push('upper=' + upper);
+          // Build 145: only flag upper=blank when the map
+          // data actually has upper-layer tiles (layers 2/3)
+          // in the visible region — most maps have no upper
+          // tiles and a blank upper layer is normal there
+          // (see mapHasUpperTilesVisible). Missing/empty
+          // upper bitmaps are still flagged.
+          if (upper !== 'ok') {
+            var __flagUpper145 = true;
+            try { if (upper === 'blank' && !mapHasUpperTilesVisible()) __flagUpper145 = false; } catch (e) {}
+            if (__flagUpper145) problems.push('upper=' + upper);
+          }
           var needsRepaint = 0;
           try { needsRepaint = tm._needsRepaint ? 1 : 0; } catch (e) {}
           if (needsRepaint) problems.push('needsRepaint');
@@ -2367,6 +2447,9 @@ enum GameImageCache {
           try { var __ls = liveSetFresh(); if (__ls) sets.push(__ls); } catch (e) {}
           try { var __ts = tilemapSetFresh(); if (__ts) sets.push(__ts); } catch (e) {}
           try { var __ss = spritesetSetFresh(); if (__ss) sets.push(__ss); } catch (e) {}
+          // Build 145: picture bitmaps named by the game,
+          // even with no sprite yet (see pictureSetFresh).
+          try { var __ps = pictureSetFresh(); if (__ps) sets.push(__ps); } catch (e) {}
           for (var i = 0; i < sets.length; i++) {
             var found = null;
             try {
@@ -2379,6 +2462,55 @@ enum GameImageCache {
         } catch (e) {}
         return null;
       }
+      // Build 145: the reload URL a cleared element
+      // carries — the __iosrpgmReloadUrl tag the clear
+      // stamped on it, else its src — normalized to the
+      // relative img/ path the cache keys use. The guard
+      // uses it to find an owner by URL when no owner
+      // tag and no live set holds the bitmap (a bust
+      // cleared between dialogue lines has neither).
+      function pictureReloadUrlOf(image) {
+        try {
+          if (!image || typeof image !== 'object') return null;
+          var u = null;
+          try { u = image.__iosrpgmReloadUrl || null; } catch (e) { u = null; }
+          if (typeof u !== 'string' || !u) {
+            try { u = (typeof image.src === 'string') ? image.src : null; } catch (e) { u = null; }
+          }
+          if (typeof u !== 'string' || !u) return null;
+          var at = u.indexOf('img/');
+          if (at >= 0) u = u.slice(at);
+          return u;
+        } catch (e) { return null; }
+      }
+      // Build 145: find a registered bitmap by its URL
+      // (cache keys carry a ':<hue>' suffix; bitmap _url
+      // is the plain path — both are normalized before
+      // comparing). Lets the draw guard recover an
+      // emptied picture bitmap whose owner tag is missing
+      // (F ON skips the clear-time tag) and which no live
+      // set holds. Read-only; scans the registry once.
+      function findBitmapByUrl(url) {
+        try {
+          if (typeof url !== 'string' || !url) return null;
+          var norm = url;
+          try { norm = decodeURIComponent(norm); } catch (e) {}
+          try { norm = norm.replace(/(\.png):\d+$/, '$1'); } catch (e) {}
+          for (var i = 0; i < bitmapRegistry.length; i++) {
+            var b = null;
+            try { b = bitmapRegistry[i].deref(); } catch (e) { b = null; }
+            if (!b) continue;
+            var bu = '';
+            try { bu = (typeof b._url === 'string') ? b._url : ''; } catch (e) { bu = ''; }
+            if (!bu) continue;
+            var bn = bu;
+            try { bn = decodeURIComponent(bn); } catch (e) {}
+            try { bn = bn.replace(/(\.png):\d+$/, '$1'); } catch (e) {}
+            if (bn === norm) return b;
+          }
+        } catch (e) {}
+        return null;
+      }
       // Build 143: log once per distinct reason AND per scene
       // (Claude: the 140 run-1 87 skips had only one surviving
       // reason line). Key = reason|scene|mapId, up to 3 lines
@@ -2387,10 +2519,11 @@ enum GameImageCache {
       // scene/map and the frame time.
       var guardSkipReasonByKey = {};
       // Build 144: the draw source's size, shared by the
-      // reason line and the noOwner 0x0 split — a 0x0 source
-      // carries no pixels, so the guard prevented an
-      // exception and lost no art (update-153's 90 skips
-      // were all 0x0).
+      // reason line and the noOwner 0x0 split. Build 145
+      // correction: a 0x0 source here is usually the DRAW
+      // of a bust the sweep already emptied (the pre-clear
+      // size is in the silent-empty line) — the skips are
+      // the symptom of the cleared bust, not benign noise.
       function drawSourceSize(image) {
         var w = -1, h = -1;
         try {
@@ -2560,6 +2693,14 @@ enum GameImageCache {
             if (oRef && typeof oRef.deref === 'function') owner = oRef.deref();
           } catch (e) { owner = null; }
           if (!owner) { try { owner = findBitmapByImage(image); } catch (e) { owner = null; } }
+          // Build 145: URL fallback — a bust cleared
+          // between dialogue lines has no owner tag (F ON
+          // skips the clear-time tag) and sits in no live
+          // set, so the scan above misses it. The cleared
+          // element still carries its reload URL (stamped
+          // by the clear), and the registry still holds
+          // the bitmap under that URL — find it directly.
+          if (!owner) { try { owner = findBitmapByUrl(pictureReloadUrlOf(image)); } catch (e) { owner = null; } }
           if (!owner) {
             try {
               guardSkipReasons.noOwner++;
@@ -2648,6 +2789,12 @@ enum GameImageCache {
             else { try { guardSkipReasons.noRequest++; } catch (e) {} try { logGuardSkipReason('noRequest', image); } catch (e) {} return; }
           } catch (e) { try { guardSkipReasons.noRequest++; } catch (e) {} return; }
           try { imageReloadTotal++; } catch (e) {}
+          // Build 145: a re-requested picture bitmap is a
+          // recovered bust (see bustReloadedTotal). The
+          // re-request goes through the engine's own
+          // _requestImage, whose _onLoad / _callLoadListeners
+          // refresh the holding sprite's texture in place.
+          try { if (typeof url === 'string' && url.indexOf('img/pictures/') >= 0) bustReloadedTotal++; } catch (e) {}
           try {
             if (guardReloadLogCount < 20) {
               guardReloadLogCount++;
@@ -2702,6 +2849,9 @@ enum GameImageCache {
             else return false;
           } catch (e) { return false; }
           try { imageReloadTotal++; } catch (e) {}
+          // Build 145: a re-requested picture bitmap is a
+          // recovered bust (see bustReloadedTotal).
+          try { if (typeof url === 'string' && url.indexOf('img/pictures/') >= 0) bustReloadedTotal++; } catch (e) {}
           try {
             if (guardReloadLogCount < 20) {
               guardReloadLogCount++;
@@ -3235,6 +3385,77 @@ enum GameImageCache {
           }
         } catch (e) {}
         return 0;
+      }
+
+      // Build 145: bust protection in the sweep. The
+      // build-144 log proved the registry sweep clears
+      // dialogue bust bitmaps between lines: no
+      // Sprite_Picture references the bitmap at that
+      // instant (live=0) even though it was drawn within
+      // the last 10 s and is about to be re-shown. The
+      // canvas is emptied in place, the next show reuses
+      // the cached emptied object, and the guard cannot
+      // repair it (owner=unknown) — the draw is skipped
+      // and the bust reads chopped. A bitmap is NEVER a
+      // sweep victim when it was drawn in the last ~60 s
+      // (BUST_DRAWN_WINDOW_MS, on the drawNow clock — the
+      // same clock as the __iosrpgmDrawnAt /
+      // __iosrpgmPresentedAt stamps), when it was loaded
+      // < ~30 s ago (BUST_LOADED_WINDOW_MS, stamped as
+      // __iosrpgmLoadedAt by the load/reserve wraps — a
+      // dedicated stamp, not the registry touch, which is
+      // refreshed at registration too), or when it is a
+      // picture bitmap named by the game (see
+      // pictureSetFresh). Only these classes are
+      // protected; genuinely stale bitmaps are still
+      // freed. Every call site is try/caught by the
+      // caller, and every helper here never throws, so a
+      // missing signal degrades to "not protected"
+      // instead of breaking an eviction.
+      var BUST_DRAWN_WINDOW_MS = 60000;
+      var BUST_LOADED_WINDOW_MS = 30000;
+      function drawnMsAgoOf(bm) {
+        try {
+          if (!bm || typeof bm !== 'object') return -1;
+          var now = drawNow();
+          var el = null;
+          try { el = bm._image || bm.__canvas || null; } catch (e) { el = null; }
+          if (el && typeof el.__iosrpgmDrawnAt === 'number') {
+            var a = now - el.__iosrpgmDrawnAt;
+            if (a >= 0) return a;
+          }
+          var pa = null;
+          try { pa = presentedAtOf(bm); } catch (e) { pa = null; }
+          if (typeof pa === 'number') {
+            var b = now - pa;
+            if (b >= 0) return b;
+          }
+        } catch (e) {}
+        return -1;
+      }
+      function loadedMsAgoOf(bm) {
+        try {
+          if (!bm || typeof bm !== 'object') return -1;
+          var at = bm.__iosrpgmLoadedAt;
+          if (typeof at !== 'number') return -1;
+          var age = Date.now() - at;
+          return (age >= 0) ? age : -1;
+        } catch (e) { return -1; }
+      }
+      function isBustProtected(bm) {
+        try {
+          if (!bm || typeof bm !== 'object') return false;
+          var d = -1;
+          try { d = drawnMsAgoOf(bm); } catch (e) { d = -1; }
+          if (d >= 0 && d < BUST_DRAWN_WINDOW_MS) return true;
+          var l = -1;
+          try { l = loadedMsAgoOf(bm); } catch (e) { l = -1; }
+          if (l >= 0 && l < BUST_LOADED_WINDOW_MS) return true;
+          var ps = null;
+          try { ps = pictureSetFresh(); } catch (e) { ps = null; }
+          if (ps && ps.has(bm)) return true;
+        } catch (e) {}
+        return false;
       }
 
       // Short registry stats text for the sweep/sync log
@@ -4197,6 +4418,133 @@ enum GameImageCache {
           return spritesetSetCache;
         } catch (e) { return null; }
       }
+      // Build 145: picture bitmaps named by the game, even
+      // with no sprite yet. A dialogue bust is erased
+      // between lines (no Sprite_Picture holds it) and
+      // re-shown on the next line; an opacity-0 picture
+      // likewise has a name but no visible sprite. The
+      // spriteset set only protects bitmaps a live sprite
+      // holds, so these busts were sweep victims (build-144
+      // log: silent-empty 1792x1008 live=0 drawn10s=1).
+      // Walk $gameScreen._pictures by name
+      // (Game_Picture._name) plus the Drill face/bust
+      // arrays, and resolve each name to the Bitmap objects
+      // in the registry whose _url is that picture file
+      // (cache keys carry a ':<hue>' suffix; bitmap _url
+      // is the plain path). Cached 1 s like the spriteset
+      // set; read once per eviction. Read-only.
+      var pictureSetCache = null;
+      var pictureSetCacheAt = 0;
+      var PICTURE_SET_CACHE_MS = 1000;
+      function livePictureBitmaps() {
+        try {
+          var names = [];
+          try {
+            if (typeof $gameScreen !== 'undefined' && $gameScreen && $gameScreen._pictures && typeof $gameScreen._pictures.length === 'number') {
+              for (var i = 0; i < $gameScreen._pictures.length; i++) {
+                try {
+                  var p = $gameScreen._pictures[i];
+                  if (!p) continue;
+                  var nm = '';
+                  try { nm = (typeof p.name === 'function') ? p.name() : (p._name || ''); } catch (e2) {}
+                  if (typeof nm === 'string' && nm) names.push(nm);
+                } catch (e2) {}
+              }
+            }
+          } catch (e) {}
+          // Drill face/bust arrays: Drill's picture plugins
+          // keep their own name lists outside
+          // $gameScreen._pictures. Any array-valued field on
+          // $gameScreen / $gameSystem whose name mentions
+          // drill + face/bust, holding objects with a
+          // _name/name string, contributes its names.
+          try {
+            var __holders = [];
+            try { if (typeof $gameScreen !== 'undefined' && $gameScreen) __holders.push($gameScreen); } catch (e2) {}
+            try { if (typeof $gameSystem !== 'undefined' && $gameSystem) __holders.push($gameSystem); } catch (e2) {}
+            for (var h = 0; h < __holders.length; h++) {
+              try {
+                var __ho = __holders[h];
+                for (var __k in __ho) {
+                  try {
+                    var __kl = String(__k).toLowerCase();
+                    if (__kl.indexOf('drill') < 0) continue;
+                    if (__kl.indexOf('face') < 0 && __kl.indexOf('bust') < 0) continue;
+                    var __arr = __ho[__k];
+                    if (!__arr || typeof __arr.length !== 'number') continue;
+                    for (var __j = 0; __j < __arr.length; __j++) {
+                      try {
+                        var __el = __arr[__j];
+                        if (!__el) continue;
+                        var __nm2 = '';
+                        try { __nm2 = (typeof __el.name === 'function') ? __el.name() : (__el._name || __el.name || ''); } catch (e3) {}
+                        if (typeof __nm2 === 'string' && __nm2) names.push(__nm2);
+                      } catch (e3) {}
+                    }
+                  } catch (e3) {}
+                }
+              } catch (e2) {}
+            }
+          } catch (e) {}
+          if (!names.length) return null;
+          var wanted = {};
+          for (var n = 0; n < names.length; n++) {
+            try { wanted['img/pictures/' + names[n] + '.png'] = 1; } catch (e) {}
+          }
+          var out = new Set();
+          try {
+            for (var r = 0; r < bitmapRegistry.length; r++) {
+              var b = null;
+              try { b = bitmapRegistry[r].deref(); } catch (e) { b = null; }
+              if (!b) continue;
+              var u = '';
+              try { u = (typeof b._url === 'string') ? b._url : ''; } catch (e) { u = ''; }
+              if (!u) continue;
+              var nu = u;
+              try { nu = decodeURIComponent(nu); } catch (e) {}
+              try { nu = nu.replace(/(\.png):\d+$/, '$1'); } catch (e) {}
+              if (wanted[nu]) out.add(b);
+            }
+          } catch (e) {}
+          return out;
+        } catch (e) { return null; }
+      }
+      function pictureSetFresh() {
+        try {
+          var now = Date.now();
+          if (pictureSetCacheAt && (now - pictureSetCacheAt) < PICTURE_SET_CACHE_MS) return pictureSetCache;
+          var s = null;
+          try { s = livePictureBitmaps(); } catch (e) { s = null; }
+          pictureSetCache = s;
+          pictureSetCacheAt = now;
+          return s;
+        } catch (e) { return null; }
+      }
+      // Build 145: tag a picture bitmap at load/reserve
+      // time (see the loadPicture / reservePicture wraps).
+      // Under F the clear-time owner tag
+      // (clearImageAndCanvas) is skipped, so a cleared bust
+      // had no owner and the guard could not reload it
+      // (owner=unknown). Tagging here — regardless of F —
+      // gives reloadEmptyReadyBitmap an owner and a URL for
+      // every picture bitmap: the tag lives on the bitmap
+      // AND its image element (the guard reads the element's
+      // tag), as a WeakRef so it never keeps a bitmap alive.
+      // The bitmap's _url is already kept by the clear; the
+      // load stamp below feeds the sweep's recency rule.
+      function tagPictureBitmap(bm, filename) {
+        try {
+          if (!bm || typeof bm !== 'object') return;
+          try { if (typeof filename === 'string' && filename) bm.__iosrpgmPictureName = filename; } catch (e) {}
+          try { bm.__iosrpgmLoadedAt = Date.now(); } catch (e) {}
+          try {
+            if (typeof WeakRef !== 'undefined') {
+              bm.__iosrpgmOwnerRef = new WeakRef(bm);
+              if (bm._image) bm._image.__iosrpgmOwnerRef = new WeakRef(bm);
+            }
+          } catch (e) {}
+        } catch (e) {}
+      }
       function spritesetOwnerDesc(bm) {
         try {
           if (!bm || typeof bm !== 'object') return '';
@@ -4863,6 +5211,35 @@ enum GameImageCache {
             } catch (e) {}
           }
         } catch (e) {}
+        // Build 145: bust-clear canary — a picture bitmap
+        // cleared while still recently drawn (or recently
+        // loaded) is the build-144 defect; the sweep should
+        // never pick it now (see isBustProtected), so a line
+        // here means a path bypassed the sweep checks.
+        // Capped at 20 lines per session; the counter is
+        // uncapped and rides the heap line as
+        // bustClearedRecent.
+        try {
+          var __bcUrl = '';
+          try { __bcUrl = (typeof bm._url === 'string') ? bm._url : ''; } catch (e) {}
+          if (__bcUrl && __bcUrl.indexOf('img/pictures/') >= 0) {
+            var __bcDrawn = -1, __bcLoaded = -1;
+            try { __bcDrawn = drawnMsAgoOf(bm); } catch (e) { __bcDrawn = -1; }
+            try { __bcLoaded = loadedMsAgoOf(bm); } catch (e) { __bcLoaded = -1; }
+            if ((__bcDrawn >= 0 && __bcDrawn < BUST_DRAWN_WINDOW_MS) ||
+                (__bcLoaded >= 0 && __bcLoaded < BUST_LOADED_WINDOW_MS)) {
+              try { bustClearedRecentTotal++; } catch (e) {}
+              if (bustClearedRecentLogs < 20) {
+                bustClearedRecentLogs++;
+                var __bcMap = -1;
+                try { __bcMap = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e) {}
+                var __bcU = __bcUrl;
+                try { var __at = __bcU.indexOf('img/'); if (__at >= 0) __bcU = __bcU.slice(__at); } catch (e) {}
+                send('evictlog', 'bust cleared recent: ' + __bcU + ' drawnMsAgo=' + __bcDrawn + ' loadedMsAgo=' + __bcLoaded + ' path=' + path + ' scene=' + currentSceneName() + ' mapId=' + __bcMap);
+              }
+            }
+          }
+        } catch (e) {}
         // Build 143: stamp every clear with its provenance so
         // dumpSceneBitmaps can name who emptied a still-live
         // bitmap (the 142 run-1 character/picture cases had no
@@ -5142,6 +5519,16 @@ enum GameImageCache {
           // repaints only on demand), so it is never a
           // victim on any path.
           try { var __ss139 = spritesetSetFresh(); if (__ss139 && __ss139.has(bm)) return false; } catch (e) {}
+          // Build 145: bust protection — a bitmap drawn in
+          // the last ~60 s, loaded < ~30 s ago, or named by
+          // the current pictures is never cleared on any
+          // path (see isBustProtected). Checked here, in
+          // destroyBitmap itself, so it covers every path
+          // (registry, cache, truncate) even when a caller's
+          // protection set is a stale 1 s cache. Refuse-only:
+          // it can delay freeing a bust for up to a minute,
+          // never black-screen anything.
+          try { if (isBustProtected(bm)) return false; } catch (e) {}
           // Build 103 B — pin: a bitmap drawn within the last
           // 300 ms (or with a live PinUntil) is never cleared,
           // on any path (registry eviction, _truncateCache
@@ -5516,6 +5903,10 @@ enum GameImageCache {
           try { out.guardCanvasSkipped = guardCanvasSkippedTotal; } catch (e) {}
           try { out.silentEmpty = silentEmptyTotal; } catch (e) {}
           try { out.silentEmptyTitles = silentEmptyTitlesTotal; } catch (e) {}
+          // Build 145: bust-clear canary + bust reloads (see
+          // clearImageAndCanvas / reloadEmptyReadyBitmap).
+          try { out.bustClearedRecent = bustClearedRecentTotal; } catch (e) {}
+          try { out.bustReloaded = bustReloadedTotal; } catch (e) {}
           // Build 144: per-kind silent-empty tally, for the heap
           // line (the per-line detail rides 'evictlog').
           try {
@@ -6226,6 +6617,10 @@ enum GameImageCache {
           // sprites.
           var spritesetSet = null;
           try { spritesetSet = spritesetSetFresh(); } catch (e) { spritesetSet = null; }
+          // Build 145: picture bitmaps named by the game,
+          // read once per eviction (see pictureSetFresh).
+          var pictureSet = null;
+          try { pictureSet = pictureSetFresh(); } catch (e) { pictureSet = null; }
           // Build 129: menu-scene recency, read once per eviction.
           var menuRecent = false;
           try { menuRecent = menuSceneRecent(); } catch (e) { menuRecent = false; }
@@ -6255,6 +6650,16 @@ enum GameImageCache {
               // set (tilemap layer canvases, character and
               // picture sprites).
               if (spritesetSet && bm && spritesetSet.has(bm)) continue;
+              // Build 145: bust protection — a picture bitmap
+              // named by the game is never an eviction victim,
+              // even with no sprite yet (see pictureSetFresh);
+              // a bitmap drawn in the last ~60 s or loaded
+              // < ~30 s ago is never a victim either,
+              // regardless of live (see isBustProtected).
+              if (pictureSet && bm && pictureSet.has(bm)) continue;
+              var __bustProt = false;
+              try { __bustProt = isBustProtected(bm); } catch (e) { __bustProt = false; }
+              if (__bustProt) continue;
               var ready = true;
               try { ready = bm && typeof bm.isReady === 'function' ? bm.isReady() : true; } catch (e) { ready = false; }
               if (!ready) continue;
@@ -6313,6 +6718,13 @@ enum GameImageCache {
               if (tilemapSet && bm2 && tilemapSet.has(bm2)) return;
               // Build 139: same for the spriteset protected set.
               if (spritesetSet && bm2 && spritesetSet.has(bm2)) return;
+              // Build 145: bust protection (see the MV branch
+              // above) — named picture bitmaps, recently drawn
+              // or recently loaded bitmaps are never victims.
+              if (pictureSet && bm2 && pictureSet.has(bm2)) return;
+              var __bustProt2 = false;
+              try { __bustProt2 = isBustProtected(bm2); } catch (e) { __bustProt2 = false; }
+              if (__bustProt2) return;
               var rdy2 = true;
               try { rdy2 = bm2 && typeof bm2.isReady === 'function' ? bm2.isReady() : true; } catch (e) { rdy2 = false; }
               if (!rdy2) return;
@@ -6431,6 +6843,10 @@ enum GameImageCache {
           // sprites.
           var spritesetSet = null;
           try { spritesetSet = spritesetSetFresh(); } catch (e) { spritesetSet = null; }
+          // Build 145: picture bitmaps named by the game,
+          // read once per eviction (see pictureSetFresh).
+          var pictureSet = null;
+          try { pictureSet = pictureSetFresh(); } catch (e) { pictureSet = null; }
           // Bitmap -> cache keys, for the hot check and for
           // deleting the entry (or entries) on free. Built
           // once per eviction from a snapshot (the cache is
@@ -6563,6 +6979,25 @@ enum GameImageCache {
               exemptPx += px;
               continue;
             }
+            // Build 145: bust protection — a picture bitmap
+            // named by the game is never a victim, even with
+            // no sprite yet (see pictureSetFresh); a bitmap
+            // drawn in the last ~60 s or loaded < ~30 s ago
+            // is never a victim either, regardless of live
+            // (see isBustProtected). Their px is exempt from
+            // the cap target like tileset px — they cannot be
+            // freed, so they must not count toward what the
+            // loop has to free.
+            if (pictureSet && pictureSet.has(b)) {
+              try { exemptPx += px; } catch (e) {}
+              continue;
+            }
+            var __bustProt = false;
+            try { __bustProt = isBustProtected(b); } catch (e) { __bustProt = false; }
+            if (__bustProt) {
+              try { exemptPx += px; } catch (e) {}
+              continue;
+            }
             var presentedAt = presentedAtOf(b);
             list.push({ bm: b, keys: keys, px: px, touch: touch, presentedAt: presentedAt, tier: victimTier(px, presentedAt) });
           }
@@ -6616,6 +7051,13 @@ enum GameImageCache {
               try { pinnedSkippedTotal++; } catch (e) {}
               continue;
             }
+            // Build 145: bust backstop — the 1 s-cached
+            // picture set can go stale between the scan and
+            // this loop; refuse a bust-protected victim here
+            // too, with its keys kept (like pinned).
+            var __bustLoop = false;
+            try { __bustLoop = isBustProtected(victim.bm); } catch (e) { __bustLoop = false; }
+            if (__bustLoop) continue;
             if (victim.keys && cache) {
               for (var k = 0; k < victim.keys.length; k++) {
                 try {
@@ -7351,6 +7793,9 @@ enum GameImageCache {
             // Build 96: refresh the registry last-load touch
             // (the registry eviction frees oldest first).
             try { touchRegistryBitmap(rr); } catch (e) {}
+            // Build 145: stamp the load time for the sweep's
+            // loaded-recency rule (see loadedMsAgoOf).
+            try { if (rr) rr.__iosrpgmLoadedAt = Date.now(); } catch (e) {}
             // Build 106: prove the frame URL exists for
             // lookahead targeting.
             try { if (rr && typeof rr._url === 'string') noteKnownFrameUrl(rr._url, rr); } catch (e) {}
@@ -7378,6 +7823,9 @@ enum GameImageCache {
             // Build 96: refresh the registry last-load touch
             // (the registry eviction frees oldest first).
             try { touchRegistryBitmap(rl); } catch (e) {}
+            // Build 145: stamp the load time for the sweep's
+            // loaded-recency rule (see loadedMsAgoOf).
+            try { if (rl) rl.__iosrpgmLoadedAt = Date.now(); } catch (e) {}
             // Build 106: prove the frame URL exists for
             // lookahead targeting, and protect a just-loaded
             // sequence frame briefly when it was already known
@@ -7433,6 +7881,38 @@ enum GameImageCache {
             } catch (e) {}
             return rl;
           };
+          // Build 145: tag picture bitmaps at load/reserve
+          // time (see tagPictureBitmap). Under F the
+          // clear-time owner tag (clearImageAndCanvas) is
+          // skipped, so a cleared bust had no owner and the
+          // guard could not reload it (owner=unknown).
+          // Tagging here — regardless of F — gives
+          // reloadEmptyReadyBitmap an owner and a URL for
+          // every picture bitmap. The wraps call the
+          // engine originals, which route through the
+          // wrapped loadBitmap / reserveBitmap above, so
+          // registration, touch, load stamp and hot counting
+          // all still run exactly once.
+          if (!bisectPass && im.loadPicture && typeof im.loadPicture === 'function' && !im.loadPicture.__iosrpgmPictureWrap) {
+            var origLoadPicture = im.loadPicture;
+            var wrappedLoadPicture = function (filename, hue) {
+              var pb = origLoadPicture.apply(this, arguments);
+              try { tagPictureBitmap(pb, filename); } catch (e) {}
+              return pb;
+            };
+            try { wrappedLoadPicture.__iosrpgmPictureWrap = true; } catch (e) {}
+            im.loadPicture = wrappedLoadPicture;
+          }
+          if (!bisectPass && im.reservePicture && typeof im.reservePicture === 'function' && !im.reservePicture.__iosrpgmPictureWrap) {
+            var origReservePicture = im.reservePicture;
+            var wrappedReservePicture = function (filename, hue, reservationId) {
+              var rb = origReservePicture.apply(this, arguments);
+              try { tagPictureBitmap(rb, filename); } catch (e) {}
+              return rb;
+            };
+            try { wrappedReservePicture.__iosrpgmPictureWrap = true; } catch (e) {}
+            im.reservePicture = wrappedReservePicture;
+          }
           setInterval(sweep, SWEEP_MS);
           // Build 71 — start the Bitmap-constructor wrap
           // poll (registers every `new Bitmap()` in the

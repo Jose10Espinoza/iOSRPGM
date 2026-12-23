@@ -47,8 +47,13 @@ import Foundation
 ///    872-890 + 1245-1260 + 1320-1340) — Drill's source is not
 ///    published anywhere searchable, so the running game is the
 ///    only copy. A fetch failure is itself logged as a line.
-///    Runs once per player session (sessionStorage flag) so a
-///    reload doesn't re-eat the JS-message budget.
+///    Build 145: the fetch still runs at document start, but
+///    the windows are NO LONGER logged then — the text is
+///    cached in memory and dumped (kind 'crashdiag', so it
+///    rides the error ring) only when an error's stack names
+///    the file, so the ~320 boot lines no longer eat the
+///    150-message JS cap. Runs once per player session
+///    (sessionStorage flag) so a reload doesn't re-fetch.
 /// 2. Log-and-RETHROW wraps on DataManager.isDatabaseLoaded
 ///    and DataManager.extractMetadata (outermost, guarded
 ///    against double-wrap). On a throw it logs ONE context
@@ -465,25 +470,81 @@ enum GameCrashDiagnostics {
         try { if (window.sessionStorage) window.sessionStorage.setItem('__iosrpgmCrashDiagDone', '1'); } catch (e) {}
       }
 
-      // Fetch the files in order; a failure is logged as a line
-      // (that itself is diagnostic) and the rest still run. The
-      // done flag is set only when every file came back, so a
-      // reload retries a failed fetch. Build 55: the list is
-      // built from the game's own plugins.js + engine probe
-      // (above), so a listed file that 404s means it is listed
-      // but not shipped — not "another game's file".
-      // The MOG function fetch (build 54, below) is decided
-      // here too, once the plugin list is known: it runs when
-      // MOG_AnimatedText is listed, or when the list itself
-      // could not be read (probe fallback); when the list is
-      // known and MOG is absent it is skipped with one line.
+      // Build 145 — the boot source dump is GATED, not
+      // removed. The document-start fetch filled the capped
+      // 'crash' channel with ~320 source-window lines on
+      // every launch with no error (build 144 run), eating
+      // the 150-message JS cap before any real probe/guard
+      // line. The fetch still runs at document start, but
+      // its text now lands in crashFileCache (memory only,
+      // no log lines); the windows are dumped — as kind
+      // 'crashdiag', which rides the error ring — only when
+      // an error's stack names the file
+      // (fetchCrashLinesForStack below). A file never named
+      // by a stack is never dumped. The per-file fetch-failed
+      // lines stay on 'crash': one line per failed file, and
+      // only on failure. knownPluginNames is the plugin list
+      // the boot chain read, kept so the deferred MOG fetch
+      // (decideMogFetch, below) can decide on the first
+      // error instead of at boot.
+      var crashFileCache = {};
+      var crashFileDumped = {};
+      var knownPluginNames = null;
+      function knownFileEntry(url) {
+        try {
+          for (var kn in KNOWN_PLUGIN_FILES) {
+            if (KNOWN_PLUGIN_FILES[kn].url === url) return KNOWN_PLUGIN_FILES[kn];
+          }
+          var cores = CORE_FILES_MV.concat(CORE_FILES_MZ);
+          for (var ci = 0; ci < cores.length; ci++) {
+            if (cores[ci].url === url) return cores[ci];
+          }
+        } catch (e) {}
+        return null;
+      }
+      function dumpKnownCrashFile(url) {
+        try {
+          if (!url || crashFileDumped[url]) return;
+          var entry = knownFileEntry(url);
+          if (!entry) return;
+          crashFileDumped[url] = true;
+          var sendDiag = function (msg) { sendKind('crashdiag', msg); };
+          var cached = crashFileCache[url];
+          if (cached !== undefined) {
+            logFile(url, cached, entry.ranges, entry.marks, sendDiag);
+            return;
+          }
+          fetch(url).then(function (resp) {
+            if (!resp || !resp.ok) {
+              sendDiag('crash file ' + url + ': fetch failed (HTTP ' + (resp ? resp.status : '?') + ')');
+              return;
+            }
+            resp.text().then(function (text) {
+              crashFileCache[url] = text;
+              logFile(url, text, entry.ranges, entry.marks, sendDiag);
+            });
+          }).catch(function (err) {
+            sendDiag('crash file ' + url + ': fetch failed (' + (err && err.message ? err.message : String(err)) + ')');
+          });
+        } catch (e) {}
+      }
+
+      // Fetch the files in order into crashFileCache (build
+      // 145 — no log lines for a successful fetch); a failure
+      // is logged as a line (that itself is diagnostic) and
+      // the rest still run. The done flag is set only when
+      // every file came back, so a reload retries a failed
+      // fetch. Build 55: the list is built from the game's
+      // own plugins.js + engine probe (above), so a listed
+      // file that 404s means it is listed but not shipped —
+      // not "another game's file".
       function runFileFetch(FILES) {
         (function fetchNext(i, failed) {
           if (i >= FILES.length) { if (!failed) markDiagDone(); return; }
           var f = FILES[i];
           var pre = prefetched[f.url];
           if (pre !== undefined) {
-            logFile(f.url, pre, f.ranges, f.marks, send);
+            crashFileCache[f.url] = pre;
             fetchNext(i + 1, failed);
             return;
           }
@@ -495,7 +556,7 @@ enum GameCrashDiagnostics {
                 return;
               }
               resp.text().then(function (text) {
-                logFile(f.url, text, f.ranges, f.marks, send);
+                crashFileCache[f.url] = text;
                 fetchNext(i + 1, failed);
               });
             }).catch(function (err) {
@@ -508,6 +569,14 @@ enum GameCrashDiagnostics {
           }
         })(0, false);
       }
+      // Build 145: this decides the MOG function fetch, but
+      // it is NO LONGER called at boot — fetchCrashLinesForStack
+      // (below) calls it on the first error, so the ~15
+      // 'crash mog fn' ring lines only exist when an error
+      // actually fired. Same decision as build 55: it runs when
+      // MOG_AnimatedText is listed, or when the list itself
+      // could not be read (probe fallback); when the list is
+      // known and MOG is absent it is skipped with one line.
       function decideMogFetch(pluginNames) {
         try {
           if (pluginNames === null || pluginNames.indexOf('MOG_AnimatedText') !== -1) {
@@ -531,26 +600,27 @@ enum GameCrashDiagnostics {
             if (mz.ok) {
               prefetched['js/rmmz_core.js'] = mz.text;
               runFileFetch(buildFileList(pluginNames || [], 'MZ'));
-              decideMogFetch(pluginNames);
+              knownPluginNames = pluginNames;
               return;
             }
             fetchText('js/rpg_core.js').then(function (mv) {
               if (!mv.ok) {
                 send('crash files: engine probe failed — neither rmmz_core.js (' + mz.status + ') nor rpg_core.js (' + mv.status + ') fetched');
-                decideMogFetch(pluginNames);
+                knownPluginNames = pluginNames;
                 return;
               }
               prefetched['js/rpg_core.js'] = mv.text;
               runFileFetch(buildFileList(pluginNames || [], 'MV'));
-              decideMogFetch(pluginNames);
+              knownPluginNames = pluginNames;
             });
           });
         });
       } else {
-        // Doc-start files are done (rerun): the MOG function
-        // fetch has its own session flag and decides for
-        // itself, as before.
-        fetchMogFunctions();
+        // Doc-start files are done (rerun): nothing is
+        // fetched at boot any more (build 145) — the cache is
+        // empty after a reload, so the on-error dump fetches
+        // the file it needs, and the MOG fetch is deferred to
+        // the first error like the first run.
       }
 
       // ---------- MOG info-text function source (build 54) ----------
@@ -622,10 +692,12 @@ enum GameCrashDiagnostics {
           });
         } catch (e) { markMogFnDone(); }
       }
-      // Build 55: no immediate call here — decideMogFetch
-      // (above, once the plugin list is known) or the
-      // diagDone branch calls it, so a game without
-      // MOG_AnimatedText never fetches its file.
+      // Build 145: no immediate call here — decideMogFetch
+      // (above) is called by fetchCrashLinesForStack on the
+      // first error, so a game without MOG_AnimatedText never
+      // fetches its file and a game with it only fetches on
+      // an error. (Build 55 called it at boot, once the
+      // plugin list was known.)
 
       // ---------- on-error file lines (build 51) ----------
       // Why: the build 50 log proved the document-start file-lines
@@ -663,6 +735,11 @@ enum GameCrashDiagnostics {
         try {
           if (!stack || stack === lastErrorStackForDiag) return;
           lastErrorStackForDiag = stack;
+          // Build 145: an error is what gates the source
+          // dumps — run the deferred MOG function fetch for
+          // this first error (decideMogFetch skips it with
+          // one line when MOG is not in plugins.js).
+          try { decideMogFetch(knownPluginNames); } catch (e) {}
           var frames = parseStackFrames(stack);
           if (frames.length === 0) {
             sendKind('crashdiag', 'crash lines: no js frames parsed from stack');
@@ -677,6 +754,13 @@ enum GameCrashDiagnostics {
             byUrl[f.url].lines.push(f.line);
           }
           if (byFile.length > 4) byFile = byFile.slice(0, 4);
+          // Build 145: dump the known ranges for every file
+          // this stack names (from the boot cache when the
+          // file was fetched, else a fresh fetch) — the
+          // document-start windows, gated on this error.
+          for (var di = 0; di < byFile.length; di++) {
+            try { dumpKnownCrashFile(byFile[di].url); } catch (e) {}
+          }
           var sendDiag = function (msg) { sendKind('crashdiag', msg); };
           (function fetchNextFile(fi) {
             if (fi >= byFile.length) return;
@@ -1108,10 +1192,26 @@ enum GameCrashDiagnostics {
       // build 56) serves a valid 1x1 transparent PNG for a
       // file that is not a decodable image, so a re-fetch
       // after the cache removal succeeds instead of erroring
-      // again.
+      // again. Build 145 verified the assumption against the
+      // server: an invalid sniff verdict serves the
+      // placeholder on EVERY serve of that path (the verdict
+      // is cached per path), so the retry re-fetch gets the
+      // valid 1x1 PNG too — the retry should decode, not
+      // re-throw, for an undecodable file. It does NOT hold
+      // for a failure the server never sees (a transient
+      // decode failure in the web process): that retry may
+      // error again, and the wrap logs it once and stops.
       var imgDiagDone = {};
       var imgDiagCount = 0;
       var imgSkipLogged = {};
+      // Build 145: one retry per removed URL per scene start.
+      // The set resets whenever SceneManager._scene changes
+      // (a transfer builds a new scene object), so a bitmap
+      // that is still bad on the next scene gets one fresh
+      // retry there — and never more than one per scene.
+      var isReadyRetrySceneRef = null;
+      var isReadyRetriedUrls = {};
+      var isReadyRetryFailedUrls = {};
       var IMG_DIAG_MAX = 5;
       var isReadyWrapState = false;
       function imgHex(bytes, n) {
@@ -1198,7 +1298,10 @@ enum GameCrashDiagnostics {
       // Every error-state bitmap in the cache, across the cache
       // shapes the engine can have — and remove each one, so the
       // next isReady call does not throw for it again. Returns
-      // the removed URLs. Never throws.
+      // the removed bitmaps as { url, state } (state is the
+      // bitmap's _loadingState, 'error' when it has none).
+      // Never throws. Build 145: the state rides along so the
+      // isReady swallow line can name it.
       function removeErrorBitmaps() {
         var removed = [];
         try {
@@ -1206,6 +1309,10 @@ enum GameCrashDiagnostics {
           if (!IM) return removed;
           var isErr = function (b) { try { return b && typeof b.isError === 'function' && b.isError(); } catch (e) { return false; } };
           var urlOf = function (b) { try { return (b && b.url) ? String(b.url) : '(no url)'; } catch (e) { return '(no url)'; } };
+          var stateOf = function (b) {
+            try { if (b && b._loadingState) return String(b._loadingState); } catch (e) {}
+            try { return isErr(b) ? 'error' : '?'; } catch (e) { return '?'; }
+          };
           // YEP shape (device-proven, YEP L7899):
           // ImageManager.cache._inner[key].item
           try {
@@ -1215,7 +1322,7 @@ enum GameCrashDiagnostics {
                 try {
                   var ent = inner[k];
                   var bmp = (ent && ent.item) ? ent.item : ent;
-                  if (isErr(bmp)) { removed.push(urlOf(bmp)); try { delete inner[k]; } catch (e2) {} }
+                  if (isErr(bmp)) { removed.push({ url: urlOf(bmp), state: stateOf(bmp) }); try { delete inner[k]; } catch (e2) {} }
                 } catch (e2) {}
               }
               if (removed.length) return removed;
@@ -1228,7 +1335,7 @@ enum GameCrashDiagnostics {
               for (var k2 in items) {
                 try {
                   var b2 = items[k2] && items[k2].bitmap;
-                  if (isErr(b2)) { removed.push(urlOf(b2)); try { delete items[k2]; } catch (e3) {} }
+                  if (isErr(b2)) { removed.push({ url: urlOf(b2), state: stateOf(b2) }); try { delete items[k2]; } catch (e3) {} }
                 } catch (e3) {}
               }
               if (removed.length) return removed;
@@ -1241,13 +1348,37 @@ enum GameCrashDiagnostics {
               var dead = [];
               mc.forEach(function (b3, key3) { if (isErr(b3)) dead.push([key3, b3]); });
               for (var di = 0; di < dead.length; di++) {
-                removed.push(urlOf(dead[di][1]) || String(dead[di][0]));
+                removed.push({ url: urlOf(dead[di][1]) || String(dead[di][0]), state: stateOf(dead[di][1]) });
                 try { mc.delete(dead[di][0]); } catch (e4) {}
               }
             }
           } catch (e) {}
         } catch (e) {}
         return removed;
+      }
+      // Build 145: split a bitmap URL back into the (folder,
+      // filename) pair ImageManager.loadBitmap takes
+      // ('img/pictures/foo.png' -> folder 'img/pictures',
+      // name 'foo'). Returns null when the URL has no
+      // img/<folder>/<name> shape. The name is URI-decoded
+      // (loadBitmap re-encodes it); a trailing .png / .jpg /
+      // .jpeg / .rpgmvp suffix is stripped. A hue is NOT
+      // preserved — the retry loads hue 0.
+      function parseIsReadyRetryTarget(url) {
+        try {
+          var s = String(url || '');
+          var idx = s.indexOf('img/');
+          if (idx < 0) return null;
+          var rest = s.slice(idx + 4);
+          var slash = rest.indexOf('/');
+          if (slash < 0) return null;
+          var folder = 'img/' + rest.slice(0, slash);
+          var name = rest.slice(slash + 1);
+          name = name.replace(/\.(png|jpg|jpeg|rpgmvp)$/i, '');
+          if (!name) return null;
+          try { name = decodeURIComponent(name); } catch (e) {}
+          return { folder: folder, name: name };
+        } catch (e) { return null; }
       }
       function wrapImageManagerIsReady() {
         try {
@@ -1294,13 +1425,45 @@ enum GameCrashDiagnostics {
               var m = msg.match(/Failed to load:\\s*(.+)$/);
               var removed = [];
               try { removed = removeErrorBitmaps(); } catch (e2) {}
-              var urls = removed.slice();
+              // Build 145: per-event swallow record + retry.
+              // removed is [{url, state}] now (state is the
+              // bitmap's _loadingState); a URL the throw names
+              // but the cache no longer holds has state
+              // 'unknown'. The scene name comes from
+              // SceneManager._scene at throw time. The retry
+              // set resets whenever the scene object changes,
+              // so one retry is allowed per URL per scene start.
+              var sceneName145 = '?';
+              var sceneRef145 = null;
+              try {
+                sceneRef145 = (typeof window.SceneManager !== 'undefined' && SceneManager) ? SceneManager._scene : null;
+                if (sceneRef145 && sceneRef145.constructor && sceneRef145.constructor.name) sceneName145 = String(sceneRef145.constructor.name);
+              } catch (e2) {}
+              try {
+                if (sceneRef145 !== isReadyRetrySceneRef) {
+                  isReadyRetrySceneRef = sceneRef145;
+                  isReadyRetriedUrls = {};
+                  isReadyRetryFailedUrls = {};
+                }
+              } catch (e2) {}
+              var removedUrls145 = [];
+              for (var ri145 = 0; ri145 < removed.length; ri145++) removedUrls145.push(removed[ri145].url);
+              var urls = removedUrls145.slice();
               if (m && m[1] && urls.indexOf(m[1]) < 0) urls.push(m[1]);
               for (var i = 0; i < urls.length; i++) {
                 var u = urls[i];
+                var uState145 = 'unknown';
+                for (var si145 = 0; si145 < removed.length; si145++) {
+                  if (removed[si145].url === u) { uState145 = removed[si145].state; break; }
+                }
+                // Persistent swallow counter (window, like
+                // __iosrpgmPurgeReadyOverrides) + the per-event
+                // line the heap line forwards (build 145).
+                try { window.__iosrpgmIsReadySwallowed = (window.__iosrpgmIsReadySwallowed || 0) + 1; } catch (e2) {}
+                sendKind('crashdiag', 'isReady swallowed: ' + u + ', ' + uState145 + ', ' + sceneName145);
                 if (!imgSkipLogged[u]) {
                   imgSkipLogged[u] = true;
-                  if (removed.indexOf(u) >= 0) {
+                  if (removedUrls145.indexOf(u) >= 0) {
                     sendKind('crashdiag', 'crash img skip: error bitmap removed from the cache so the scene can start: ' + u +
                       (urls.length > 1 ? ' (' + urls.length + ' error bitmaps this throw)' : ''));
                   } else {
@@ -1311,6 +1474,40 @@ enum GameCrashDiagnostics {
                   }
                 }
                 try { diagnoseFailedImage(u); } catch (e2) {}
+                // Build 145: retry the load once per URL per
+                // scene start — re-request through
+                // ImageManager.loadBitmap so the bitmap re-enters
+                // the cache in 'requesting' state. The server
+                // serves its valid 1x1 placeholder PNG for a
+                // file that is not a decodable image (build 56),
+                // so a re-fetch should decode instead of
+                // re-throwing. If the retried bitmap errors
+                // again it surfaces as another isReady throw
+                // naming the same URL: that is logged as a
+                // retry failure and never retried again in this
+                // scene — no loop. A retry whose bitmap errors
+                // only after the scene has started (isReady is
+                // no longer polled then) is NOT detected here;
+                // the image simply stays missing.
+                try {
+                  if (isReadyRetriedUrls[u]) {
+                    if (!isReadyRetryFailedUrls[u]) {
+                      isReadyRetryFailedUrls[u] = true;
+                      try { window.__iosrpgmIsReadyRetryFailed = (window.__iosrpgmIsReadyRetryFailed || 0) + 1; } catch (e2) {}
+                      sendKind('crashdiag', 'isReady retry failed: ' + u + ', ' + uState145 + ', ' + sceneName145);
+                    }
+                  } else {
+                    var parsed145 = parseIsReadyRetryTarget(u);
+                    if (!parsed145) {
+                      sendKind('crashdiag', 'isReady retry skipped: ' + u + ' (could not parse folder/name from the URL)');
+                    } else if (typeof window.ImageManager !== 'undefined' && ImageManager && typeof ImageManager.loadBitmap === 'function') {
+                      isReadyRetriedUrls[u] = true;
+                      try { window.__iosrpgmIsReadyRetried = (window.__iosrpgmIsReadyRetried || 0) + 1; } catch (e2) {}
+                      try { ImageManager.loadBitmap(parsed145.folder, parsed145.name); } catch (e2) {}
+                      sendKind('crashdiag', 'isReady retry: ' + u + ' -> ' + parsed145.folder + '/' + parsed145.name);
+                    }
+                  }
+                } catch (e2) {}
               }
               if (!urls.length) {
                 sendKind('crashdiag', 'crash img skip: ImageManager.isReady threw but no error bitmap was found in the cache (throw was: ' + msg.slice(0, 120) + ')');

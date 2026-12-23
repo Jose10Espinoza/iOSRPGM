@@ -374,6 +374,9 @@ enum GameMemoryDiagnostics {
               if (typeof ps.guardSkipNoOwner === 'number') out.guardSkipNoOwner = ps.guardSkipNoOwner;
               // Build 144: the 0x0 subset of noOwner.
               if (typeof ps.guardSkipNoOwner0x0 === 'number') out.guardSkipNoOwner0x0 = ps.guardSkipNoOwner0x0;
+              // Build 145: bust protection canary + reload counts.
+              if (typeof ps.bustClearedRecent === 'number') out.bustClearedRecent = ps.bustClearedRecent;
+              if (typeof ps.bustReloaded === 'number') out.bustReloaded = ps.bustReloaded;
               if (typeof ps.guardSkipNoUrl === 'number') out.guardSkipNoUrl = ps.guardSkipNoUrl;
               if (typeof ps.guardCanvasReloaded === 'number') out.guardCanvasReloaded = ps.guardCanvasReloaded;
               if (typeof ps.guardCanvasSkipped === 'number') out.guardCanvasSkipped = ps.guardCanvasSkipped;
@@ -439,6 +442,35 @@ enum GameMemoryDiagnostics {
               if (typeof ps.refetchMax === 'number') out.refetchMax = ps.refetchMax;
             }
           }
+        } catch (e) {}
+        // Build 145: launch-allocation candidates on the JS
+        // side — localStorage (the save-sync preload + saves
+        // live here) and the live document image count — plus
+        // the ImageManager.isReady swallow/retry counters
+        // (GameCrashDiagnostics), so the heap line carries
+        // them next to footMB. Read-only; keys are omitted
+        // when the source is unavailable. localStorage lengths
+        // are UTF-16 units — ~bytes for the Base64 save
+        // payloads that dominate it.
+        try {
+          if (typeof window.localStorage !== 'undefined' && window.localStorage) {
+            var lsN = 0, lsB = 0;
+            try {
+              lsN = window.localStorage.length || 0;
+              for (var li = 0; li < window.localStorage.length; li++) {
+                var lk = window.localStorage.key(li);
+                if (lk == null) continue;
+                var lv = window.localStorage.getItem(lk);
+                if (lv) lsB += String(lv).length;
+              }
+            } catch (e) {}
+            out.lsKeys = lsN;
+            out.lsBytes = lsB;
+          }
+          if (typeof document !== 'undefined' && document.images) out.docImages = document.images.length;
+          if (typeof window.__iosrpgmIsReadySwallowed === 'number') out.isReadySwallowed = window.__iosrpgmIsReadySwallowed;
+          if (typeof window.__iosrpgmIsReadyRetried === 'number') out.isReadyRetried = window.__iosrpgmIsReadyRetried;
+          if (typeof window.__iosrpgmIsReadyRetryFailed === 'number') out.isReadyRetryFailed = window.__iosrpgmIsReadyRetryFailed;
         } catch (e) {}
         return JSON.stringify(out);
       } catch (e) { return JSON.stringify({ error: String(e) }); }
@@ -645,6 +677,22 @@ enum GameMemoryDiagnostics {
         let coasResolved: Int?
         let coasReserveSkipped: Int?
         let coasReserveIntent: Int?
+        /// Build 145: launch-allocation candidates (nil when
+        /// the page predates build 145) + the isReady
+        /// swallow/retry counters (nil until the first
+        /// swallow). lsBytes is the localStorage total in
+        /// UTF-16 units (~bytes, see heapScript).
+        let lsKeys: Int?
+        let lsBytes: Int?
+        let docImages: Int?
+        let isReadySwallowed: Int?
+        let isReadyRetried: Int?
+        let isReadyRetryFailed: Int?
+        /// Build 145: bust protection canary (a picture
+        /// bitmap cleared while still recent — should read
+        /// 0 if protection holds) + bust reloads.
+        let bustClearedRecent: Int?
+        let bustReloaded: Int?
         /// Build 109: app-process memory at poll time, set by
         /// the caller (os_proc_available_memory + mach
         /// footprint) so the heap line carries measured
@@ -777,6 +825,14 @@ enum GameMemoryDiagnostics {
             coasResolved: count("coasResolved"),
             coasReserveSkipped: count("coasReserveSkipped"),
             coasReserveIntent: count("coasReserveIntent"),
+            lsKeys: count("lsKeys"),
+            lsBytes: count("lsBytes"),
+            docImages: count("docImages"),
+            isReadySwallowed: count("isReadySwallowed"),
+            isReadyRetried: count("isReadyRetried"),
+            isReadyRetryFailed: count("isReadyRetryFailed"),
+            bustClearedRecent: count("bustClearedRecent"),
+            bustReloaded: count("bustReloaded"),
             at: date
         )
     }
@@ -964,6 +1020,15 @@ enum GameMemoryDiagnostics {
         if let v = reading.coasResolved { parts.append("coasResolved=\(v)") }
         if let v = reading.coasReserveSkipped { parts.append("coasReserveSkipped=\(v)") }
         if let v = reading.coasReserveIntent { parts.append("coasReserveIntent=\(v)") }
+        // Build 145: the isReady swallow/retry counters, next
+        // to the guard counters — nil until the first swallow.
+        if let v = reading.isReadySwallowed { parts.append("isReadySwallowed=\(v)") }
+        if let v = reading.isReadyRetried { parts.append("isReadyRetried=\(v)") }
+        if let v = reading.isReadyRetryFailed { parts.append("isReadyRetryFailed=\(v)") }
+        // Build 145: bust protection canary + reloads — nil
+        // until the first clear/reload.
+        if let v = reading.bustClearedRecent { parts.append("bustClearedRecent=\(v)") }
+        if let v = reading.bustReloaded { parts.append("bustReloaded=\(v)") }
         if let installed = reading.guardInstalled { parts.append("guardInstalled=\(installed)") }
         if let bltInstalled = reading.bltInstalled { parts.append("bltInstalled=\(bltInstalled)") }
         if let calls = reading.bltCalls { parts.append("bltCalls=\(calls)") }
@@ -1165,7 +1230,69 @@ enum GameMemoryDiagnostics {
         var text = "memory heap: \(describe(reading))"
         if let serverBytes { text += " serverBytes=\(serverBytes)" }
         if let imageBytes { text += " imageBytes=\(imageBytes)" }
+        // Build 145: the launch-allocation snapshot, on the
+        // FIRST heap line only (see launchAllocationsFragment).
+        // The first reading always logs (shouldLog returns true
+        // with no last-logged reading), so the first line(for:)
+        // call is the first heap line.
+        if !launchAllocationsLogged {
+            launchAllocationsLogged = true
+            text += " " + launchAllocationsFragment(for: reading)
+        }
         return text
+    }
+
+    /// Build 145 — whether the first heap line has already
+    /// carried the launch-allocation snapshot. Static (not
+    /// per-reading): one player session gets one snapshot, at
+    /// the moment the first heap line is emitted.
+    private static var launchAllocationsLogged = false
+
+    /// Build 145 — the launch-time allocation snapshot (item
+    /// 3: identify the +~150 MB app-footprint jump).
+    /// footMB is 287.7 at the first heap line on build 144
+    /// and 288–294 flat to exit; builds 140–143 were 110–235.
+    /// No growth, so not a leak — a launch-time allocation.
+    /// No single launch-time structure in the app accounts for
+    /// ~150 MB from code reading: the 143→144 diff is small JS
+    /// counters (probe/integrity tallies), the server builds no
+    /// file index at launch (it scans one directory per
+    /// request, on a miss only), and the log rings are
+    /// line-capped files (2000 / 100 / 500 lines). So this logs
+    /// every candidate that IS measurable at the moment the
+    /// first heap line is emitted — counts + bytes — so the next
+    /// run can name the jump instead of guessing: localStorage
+    /// keys + bytes and live document images (JS side, from the
+    /// reading), the three log files' on-disk sizes, and the
+    /// number of game folders in Documents/Games (a shallow
+    /// count only — no recursive walk: the folder is gigabytes
+    /// and a walk would stall the poll). What is NOT measured
+    /// here, and stays unknown: the server's per-path sniff
+    /// cache (not exposed to this file), and any WebKit /
+    /// system allocation inside the app-process footprint that
+    /// no app counter sees. Diagnostic only — no allocation
+    /// is changed. A -1 means the measurement itself failed
+    /// (missing file / directory).
+    private static func launchAllocationsFragment(for reading: Reading) -> String {
+        func fileKB(_ url: URL) -> Int {
+            guard let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber else { return -1 }
+            return size.intValue / 1024
+        }
+        var games = -1
+        do {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let entries = try FileManager.default.contentsOfDirectory(atPath: docs.appendingPathComponent("Games").path)
+            games = entries.count
+        } catch { games = -1 }
+        var parts: [String] = []
+        if let keys = reading.lsKeys { parts.append("lsKeys=\(keys)") }
+        if let bytes = reading.lsBytes { parts.append("lsMB=\(formatMB(Double(bytes) / 1_048_576))") }
+        if let imgs = reading.docImages { parts.append("docImages=\(imgs)") }
+        parts.append("debugLogKB=\(fileKB(DebugLog.url))")
+        parts.append("errRingKB=\(fileKB(DebugLog.errorURL))")
+        parts.append("diagLogKB=\(fileKB(DebugLog.diagURL))")
+        parts.append("games=\(games)")
+        return "launchAlloc: " + parts.joined(separator: " ")
     }
 
     /// The termination block: one line per fact the next
@@ -1271,6 +1398,18 @@ enum GameMemoryDiagnostics {
     /// content process, which the app cannot sample
     /// directly (it is a separate process; its ~2GB ceiling
     /// is WebKit's own, per Claude's answer).
+    ///
+    /// Build 145 — launch-allocation snapshot (item 3) +
+    /// isReady counters (item 5). The first heap line
+    /// carries a `launchAlloc:` fragment (see
+    /// launchAllocationsFragment): every launch-time
+    /// candidate that is measurable at that moment, counts +
+    /// bytes, so the next run can name the +~150 MB
+    /// footprint jump instead of guessing. Diagnostic only
+    /// — no allocation is changed. heapScript also forwards
+    /// the ImageManager.isReady swallow/retry counters
+    /// (GameCrashDiagnostics), so the heap line carries them
+    /// next to footMB.
     struct AppMemorySample {
         let availableMB: Double
         let peakFootprintMB: Double
