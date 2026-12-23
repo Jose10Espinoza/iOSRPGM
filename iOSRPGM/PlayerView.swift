@@ -468,6 +468,13 @@ final class GamePlayer: ObservableObject {
     /// When this player was created (uptime in the termination
     /// report is measured from here).
     let playerOpenedAt = Date()
+    /// Build 144: whether the app was backgrounded since this
+    /// player was created. The resume marker only fires after
+    /// a real backgrounding — the first didBecomeActive after
+    /// launch is not a resume. Per-session counters stay the
+    /// launch session's (a fresh WKWebView per launch), and
+    /// the marker's timestamp labels the resumed stretch.
+    private var wasBackgrounded = false
     /// The 10 s heap poll timer (nil when stopped).
     private var heapTimer: Timer?
     // Build 68: the freeing-health poll timer (30 s, same
@@ -1152,9 +1159,32 @@ final class GamePlayer: ObservableObject {
         // Build 68: the freeing-health line every 30 s —
         // same lifecycle, unconditional (no shouldLog gate).
         startHealthPolling()
+        // Build 144: resume marker — the own-route build-143
+        // log had no session separator and started at t=285 s
+        // because the app was resumed from background, not
+        // fresh-launched. Log the resume to both logs so a
+        // resumed session is labelled; registered here, at
+        // the end of init, so self is fully initialized.
+        NotificationCenter.default.addObserver(self, selector: #selector(noteBackgrounded144), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(noteBecameActive144), name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    /// Build 144: resume-marker bookkeeping (see
+    /// wasBackgrounded above).
+    @objc private func noteBackgrounded144() {
+        wasBackgrounded = true
+    }
+
+    @objc private func noteBecameActive144() {
+        guard wasBackgrounded else { return }
+        wasBackgrounded = false
+        let ts = ISO8601DateFormatter().string(from: Date())
+        DebugLog.log("=== resumed \(ts) ===")
+        DebugLog.logDiag("=== resumed \(ts) ===")
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         heapTimer?.invalidate()
         healthTimer?.invalidate()
         refitWorkItem?.cancel()

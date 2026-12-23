@@ -372,6 +372,8 @@ enum GameMemoryDiagnostics {
               if (typeof ps.guardSkipWhy === 'string') out.guardSkipWhy = ps.guardSkipWhy;
               // Build 143: per-reason guard skip counters.
               if (typeof ps.guardSkipNoOwner === 'number') out.guardSkipNoOwner = ps.guardSkipNoOwner;
+              // Build 144: the 0x0 subset of noOwner.
+              if (typeof ps.guardSkipNoOwner0x0 === 'number') out.guardSkipNoOwner0x0 = ps.guardSkipNoOwner0x0;
               if (typeof ps.guardSkipNoUrl === 'number') out.guardSkipNoUrl = ps.guardSkipNoUrl;
               if (typeof ps.guardCanvasReloaded === 'number') out.guardCanvasReloaded = ps.guardCanvasReloaded;
               if (typeof ps.guardCanvasSkipped === 'number') out.guardCanvasSkipped = ps.guardCanvasSkipped;
@@ -380,6 +382,8 @@ enum GameMemoryDiagnostics {
               // either (same omission as probeBlackLoad) — the
               // Swift field always parsed nil.
               if (typeof ps.silentEmptyTitles === 'number') out.silentEmptyTitles = ps.silentEmptyTitles;
+              // Build 144: per-kind silent-empty tally.
+              if (typeof ps.silentEmptyByKind === 'string') out.silentEmptyByKind = ps.silentEmptyByKind;
               if (typeof ps.coasPatched === 'number') out.coasPatched = ps.coasPatched;
               if (typeof ps.coasSprites === 'number') out.coasSprites = ps.coasSprites;
               if (typeof ps.coasLoaded === 'number') out.coasLoaded = ps.coasLoaded;
@@ -623,11 +627,17 @@ enum GameMemoryDiagnostics {
         let guardSkipWhy: String?
         // Build 143: per-reason guard skip counters.
         let guardSkipNoOwner: Int?
+        // Build 144: the 0x0 subset of noOwner (a zero-size
+        // source carries no pixels — the guard prevented an
+        // exception, it lost no art).
+        let guardSkipNoOwner0x0: Int?
         let guardSkipNoUrl: Int?
         let guardCanvasReloaded: Int?
         let guardCanvasSkipped: Int?
         let silentEmpty: Int?
         let silentEmptyTitles: Int?
+        // Build 144: per-kind silent-empty tally ("kind:n,...").
+        let silentEmptyByKind: String?
         let coasPatched: Int?
         let coasSprites: Int?
         let coasLoaded: Int?
@@ -753,11 +763,13 @@ enum GameMemoryDiagnostics {
             exemptPx: count("exemptPx"),
             guardSkipWhy: str("guardSkipWhy"),
             guardSkipNoOwner: count("guardSkipNoOwner"),
+            guardSkipNoOwner0x0: count("guardSkipNoOwner0x0"),
             guardSkipNoUrl: count("guardSkipNoUrl"),
             guardCanvasReloaded: count("guardCanvasReloaded"),
             guardCanvasSkipped: count("guardCanvasSkipped"),
             silentEmpty: count("silentEmpty"),
             silentEmptyTitles: count("silentEmptyTitles"),
+            silentEmptyByKind: str("silentEmptyByKind"),
             coasPatched: count("coasPatched"),
             coasSprites: count("coasSprites"),
             coasLoaded: count("coasLoaded"),
@@ -928,7 +940,12 @@ enum GameMemoryDiagnostics {
         // canvas-source recoveries, silent-empty clears.
         if let v = reading.guardSkipWhy { parts.append("guardSkipWhy=\(v)") }
         // Build 143: per-reason guard skip counters.
-        if let v = reading.guardSkipNoOwner { parts.append("guardSkipNoOwner=\(v)") }
+        // Build 144: noOwner prints its 0x0 subset next to
+        // the total, so a "90" that is all 0x0 reads as such.
+        if let v = reading.guardSkipNoOwner {
+            if let z = reading.guardSkipNoOwner0x0 { parts.append("guardSkipNoOwner=\(v) (0x0=\(z))") }
+            else { parts.append("guardSkipNoOwner=\(v)") }
+        }
         if let v = reading.guardSkipNoUrl { parts.append("guardSkipNoUrl=\(v)") }
         if let v = reading.guardCanvasReloaded { parts.append("guardCanvasReloaded=\(v)") }
         if let v = reading.guardCanvasSkipped { parts.append("guardCanvasSkipped=\(v)") }
@@ -937,6 +954,8 @@ enum GameMemoryDiagnostics {
         // GameImageCache silentEmptyTitlesTotal) — they are
         // expected teardown, not layer clears.
         if let v = reading.silentEmptyTitles { parts.append("silentEmptyTitles=\(v)") }
+        // Build 144: per-kind silent-empty tally.
+        if let v = reading.silentEmptyByKind, !v.isEmpty { parts.append("silentEmptyByKind=\(v)") }
         // Build 139: COAS window (J) + no-reserve (K).
         if let v = reading.coasPatched { parts.append("coasPatched=\(v)") }
         if let v = reading.coasSprites { parts.append("coasSprites=\(v)") }

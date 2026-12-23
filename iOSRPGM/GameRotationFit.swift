@@ -471,10 +471,38 @@ enum GameRotationFit {
           picHookInstalled = true;
           try { logRotate('rotate baseline'); } catch (e) {}
           var origShow = Game_Screen.prototype.showPicture;
+          // Build 144: dedupe show lines by (id, name, x, y,
+          // opacity) — parallel events call showPicture ~50x/s
+          // with identical params (8,273 calls in ~160 s in
+          // the build-143 video run). Repeats are counted
+          // natively: a summary line is sent every 1,000
+          // repeats and once when the tuple changes, so the
+          // bridge carries ~9 lines per id instead of 8,273.
+          // The game call itself always runs unchanged.
+          var picShowLastById = {};
+          var picShowRepeatsById = {};
+          var picShowLastLineById = {};
           function wrappedShow(pictureId, name, origin, x, y, scaleX, scaleY, opacity, blendMode) {
             try {
-              send('picture', 'show: id=' + pictureId + ' name="' + String(name).slice(0, 40) + '" origin=' + origin +
-                ' x=' + x + ' y=' + y + ' scale=' + scaleX + 'x' + scaleY + ' opacity=' + opacity);
+              var __key144 = pictureId + '|' + String(name) + '|' + x + '|' + y + '|' + opacity;
+              var __line144 = 'show: id=' + pictureId + ' name="' + String(name).slice(0, 40) + '" origin=' + origin +
+                ' x=' + x + ' y=' + y + ' scale=' + scaleX + 'x' + scaleY + ' opacity=' + opacity;
+              if (picShowLastById[pictureId] === __key144) {
+                var __reps144 = (picShowRepeatsById[pictureId] || 0) + 1;
+                picShowRepeatsById[pictureId] = __reps144;
+                if (__reps144 % 1000 === 0) {
+                  try { send('picture', __line144 + ' (x' + __reps144 + ' repeats)'); } catch (e) {}
+                }
+              } else {
+                var __old144 = picShowRepeatsById[pictureId] || 0;
+                if (__old144 > 0 && picShowLastLineById[pictureId]) {
+                  try { send('picture', picShowLastLineById[pictureId] + ' (x' + __old144 + ' repeats)'); } catch (e) {}
+                }
+                picShowLastById[pictureId] = __key144;
+                picShowRepeatsById[pictureId] = 0;
+                picShowLastLineById[pictureId] = __line144;
+                send('picture', __line144);
+              }
             } catch (e) {}
             var r = origShow.apply(this, arguments);
             try { setTimeout(function () { logRotate('picture geometry'); }, 300); } catch (e) {}

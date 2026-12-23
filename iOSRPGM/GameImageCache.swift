@@ -639,14 +639,29 @@ enum GameImageCache {
       var coasWindowLoadedTotal = 0;
       var coasWindowPlaceholdersTotal = 0;
       var coasWindowResolvedTotal = 0;
-      var guardSkipReasons = { noOwner: 0, noUrl: 0, wrongState: 0, notReady: 0, notEmpty: 0, cooldown: 0, noRequest: 0 };
+      var guardSkipReasons = { noOwner: 0, noOwner0x0: 0, noUrl: 0, wrongState: 0, notReady: 0, notEmpty: 0, cooldown: 0, noRequest: 0 };
       var guardSkipReasonLogs = 0;
-      // Build 143: the noOwner draw stack is logged once per session.
-      var guardNoOwnerStackLogged = false;
+      // Build 144: the noOwner draw stack is logged once per
+      // distinct top-3-frame signature (cap 8), with the
+      // source size, canvas-vs-img, scene, map and time — the
+      // once-per-session stack was usually a boot artefact,
+      // and the line itself was eaten by the JS cap (it now
+      // rides the persistent 'evictlog' channel).
+      var guardNoOwnerStackSigs = {};
+      var guardNoOwnerStackCount = 0;
       var guardCanvasReloadedTotal = 0;
       var guardCanvasSkippedTotal = 0;
       var silentEmptyTotal = 0;
       var silentEmptyLogs = 0;
+      // Build 144: per-kind / per-folder silent-empty tally
+      // (the 37 in the own-route run were not inspectable —
+      // only the total survived). Summarized into the
+      // diagnostics file when a new kind/folder appears and
+      // every 50 empties; also forwarded on the heap line.
+      var silentEmptyByKind = {};
+      var silentEmptyByFolder = {};
+      var silentEmptySummaryKeys = 0;
+      var silentEmptySummaryTotal = 0;
       // Build 142: title-art clears counted separately —
       // they are expected teardown when leaving the title
       // and drowned the layer signal (39 of 46 in the
@@ -998,13 +1013,16 @@ enum GameImageCache {
                   // Build 143: name who cleared a ready-but-empty
                   // bitmap (Claude Q1) from the last-clear stamp
                   // set in clearImageAndCanvas / the engine hook.
+                  // Build 144: print clearedBy only when a stamp
+                  // exists — '?' on requesting/unemptied bitmaps
+                  // was noise on every line.
                   var __cb = '';
                   try {
                     var __lc = b.__iosrpgmLastClear || null;
                     if (__lc && typeof __lc.path === 'string') {
                       var __age = Math.round((Date.now() - (__lc.t || 0)) / 1000);
                       __cb = ' clearedBy=' + __lc.path + '@' + (__lc.scene || '?') + '/map' + (__lc.map != null ? __lc.map : '?') + ' ' + (__age >= 0 ? __age : '?') + 's ago';
-                    } else __cb = ' clearedBy=?';
+                    }
                   } catch (e) {}
                   lines.push((b._url || '(no url)') + ' state=' + st + ' ready=' + rdy + ' img=' + hasImg + ' cv=' + hasCv + ' ' + b.width + 'x' + b.height + __cb);
                 }
@@ -1501,7 +1519,15 @@ enum GameImageCache {
       // black during steady gameplay.
       var probeBlackLoadTotal = 0;
       var probeLastSceneName = '';
+      // Build 144: age restarts per MAP entry — the scene name
+      // alone never reset on Scene_Map -> Scene_Map transfers,
+      // so a black run read as age 35-59 s instead of 0 s.
+      var probeLastSceneMapId = -1;
       var probeLastSceneChangeAt = 0;
+      // Build 144: black-run summary — one line per black run
+      // when it ends, with the game-side context the probe
+      // alone cannot see (tone, fade, message, event, pics).
+      var probeBlackRun = null;
       var presentedRing = [];
       var reloadCountByUrl = {};
       function poolLenNow() {
@@ -1527,6 +1553,77 @@ enum GameImageCache {
           }
           presentedRing.push(entry);
           while (presentedRing.length > 8) presentedRing.shift();
+        } catch (e) {}
+      }
+      // Build 144 — black-run context helpers. Every read is
+      // guarded: a missing engine object yields '?' / -1,
+      // never a throw, and a missing context never blocks
+      // the probe line itself.
+      function probeSessionSecs() { try { return Math.round((Date.now() - probeSessionStartAt) / 1000); } catch (e) { return -1; } }
+      function probeToneStr() {
+        try {
+          if (typeof $gameScreen !== 'undefined' && $gameScreen && typeof $gameScreen.tone === 'function') {
+            var t = $gameScreen.tone();
+            if (t && typeof t.length === 'number' && t.length >= 4) return '[' + t[0] + ',' + t[1] + ',' + t[2] + ',' + t[3] + ']';
+          }
+        } catch (e) {}
+        return '?';
+      }
+      function probeFadeStr() {
+        try {
+          var sc = (typeof SceneManager !== 'undefined') ? (SceneManager._scene || null) : null;
+          if (sc && sc._fadeSprite && typeof sc._fadeSprite.opacity === 'number') return String(Math.round(sc._fadeSprite.opacity));
+        } catch (e) {}
+        return '?';
+      }
+      function probeMsgBusy() { try { return (typeof $gameMessage !== 'undefined' && $gameMessage && typeof $gameMessage.isBusy === 'function') ? !!$gameMessage.isBusy() : false; } catch (e) { return false; } }
+      function probeEventStr() {
+        try {
+          if (typeof $gameMap !== 'undefined' && $gameMap) {
+            var running = (typeof $gameMap.isEventRunning === 'function') ? !!$gameMap.isEventRunning() : false;
+            var eid = -1, eidx = -1;
+            try { var ip = $gameMap._interpreter || null; if (ip) { eid = (typeof ip._eventId === 'number') ? ip._eventId : -1; eidx = (typeof ip._index === 'number') ? ip._index : -1; } } catch (e2) {}
+            return (running ? 'run' : 'idle') + ':' + eid + '/' + eidx;
+          }
+        } catch (e) {}
+        return '?';
+      }
+      function probeVisiblePictureCount() {
+        try {
+          if (typeof $gameScreen !== 'undefined' && $gameScreen && $gameScreen._pictures && typeof $gameScreen._pictures.length === 'number') {
+            var n = 0;
+            for (var i = 0; i < $gameScreen._pictures.length; i++) {
+              try {
+                var p = $gameScreen._pictures[i];
+                if (!p) continue;
+                var nm = '';
+                try { nm = (typeof p.name === 'function') ? p.name() : (p._name || ''); } catch (e2) {}
+                if (!nm) continue;
+                var op = -1;
+                try { op = (typeof p.opacity === 'function') ? p.opacity() : p._opacity; } catch (e2) {}
+                if (typeof op === 'number' && op > 0) n++;
+              } catch (e2) {}
+            }
+            return n;
+          }
+        } catch (e) {}
+        return -1;
+      }
+      function probeBlackRunStart(scene, mapId) {
+        try {
+          probeBlackRun = { scene: scene || '?', maps: {}, startT: probeSessionSecs(), tone: probeToneStr(), fade: probeFadeStr(), msg: probeMsgBusy(), ev: probeEventStr(), pics: probeVisiblePictureCount() };
+          if (typeof mapId === 'number' && mapId >= 0) probeBlackRun.maps[mapId] = 1;
+        } catch (e) { probeBlackRun = null; }
+      }
+      function probeBlackRunEnd() {
+        try {
+          var r = probeBlackRun;
+          probeBlackRun = null;
+          if (!r) return;
+          var endT = probeSessionSecs();
+          var mapList = [];
+          try { for (var k in r.maps) mapList.push(k); } catch (e) {}
+          send('evictlog', 'black run: scene=' + r.scene + ' mapId=' + (mapList.length ? mapList.join(',') : '?') + ' start=' + r.startT + 's end=' + endT + 's dur=' + Math.max(0, endT - r.startT) + 's tone=' + r.tone + ' fade=' + r.fade + ' msg=' + (r.msg ? 1 : 0) + ' ev=' + r.ev + ' pics=' + r.pics + ' endTone=' + probeToneStr());
         } catch (e) {}
       }
       // Canvas pixel probe (ground truth the logs lacked):
@@ -1567,6 +1664,21 @@ enum GameImageCache {
             var lum = (d[0] + d[1] + d[2]) / 3;
             if (lum > maxLum) maxLum = lum;
           }
+          // Build 144: HUD/message-region sample — the message
+          // window sits at the bottom and the HUD orbs at the
+          // edges, so "game canvas black but UI lit" reads
+          // hudMax>0 while "everything black" reads 0.
+          var hudMax = 0;
+          try {
+            var hudFracs = [[0.5, 0.92], [0.25, 0.9], [0.75, 0.9], [0.08, 0.06], [0.92, 0.06]];
+            for (var hi = 0; hi < hudFracs.length; hi++) {
+              var hx = Math.min(canvas.width - 1, Math.max(0, Math.floor(canvas.width * hudFracs[hi][0])));
+              var hy = Math.min(canvas.height - 1, Math.max(0, Math.floor(canvas.height * hudFracs[hi][1])));
+              var hd = ctx.getImageData(hx, hy, 1, 1).data;
+              var hlum = (hd[0] + hd[1] + hd[2]) / 3;
+              if (hlum > hudMax) hudMax = hlum;
+            }
+          } catch (e) {}
           var state = (maxLum < 12) ? 'black' : 'lit';
           // Build 142: black during a load/fade is expected
           // blackness, not a broken map (the 141 run-1 log's
@@ -1577,11 +1689,16 @@ enum GameImageCache {
           // separately so the headline black count means
           // black during steady gameplay.
           var __pScene = '';
+          var __pMap = -1;
           var __pAgeS = -1;
           try {
             __pScene = currentSceneName() || '';
+            try { __pMap = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e2) {}
             var __pNow = Date.now();
-            if (__pScene && __pScene !== probeLastSceneName) { probeLastSceneName = __pScene; probeLastSceneChangeAt = __pNow; }
+            // Build 144: the key is scene + mapId, so age
+            // restarts on every map entry (see the var note
+            // above) instead of only on a scene-name change.
+            if (__pScene && (__pScene !== probeLastSceneName || __pMap !== probeLastSceneMapId)) { probeLastSceneName = __pScene; probeLastSceneMapId = __pMap; probeLastSceneChangeAt = __pNow; }
             if (probeLastSceneChangeAt) __pAgeS = Math.round((__pNow - probeLastSceneChangeAt) / 1000);
           } catch (e) {}
           var __pIsLoad = false;
@@ -1594,11 +1711,24 @@ enum GameImageCache {
               probeBlackSamples.push((__pScene || '?') + '/' + (__pAgeS >= 0 ? (__pAgeS + 's') : '?') + '@' + Math.round((Date.now() - probeSessionStartAt) / 1000));
               while (probeBlackSamples.length > 20) probeBlackSamples.shift();
             } catch (e) {}
+            // Build 144: a black run can span transfers —
+            // record every mapId it passes through.
+            try { if (probeBlackRun && typeof __pMap === 'number' && __pMap >= 0) probeBlackRun.maps[__pMap] = 1; } catch (e) {}
           } else probeLitTotal++;
           if (state !== probeState) {
+            var __prevState144 = probeState;
             probeState = state;
-            send('memory', 'pixel probe: ' + state + ' maxLum=' + Math.round(maxLum) +
-              ' canvas=' + canvas.width + 'x' + canvas.height + ' scene=' + (__pScene || '?') + ' age=' + (__pAgeS >= 0 ? (__pAgeS + 's') : '?') + ' bisect=' + bisectText());
+            // Build 144: start/end the black run here, and
+            // route the transition line through the persistent
+            // 'evictlog' channel — the capped 'memory' channel
+            // ate it in every real session (update-153: zero
+            // pixel-probe lines in the whole log).
+            try {
+              if (state === 'black') probeBlackRunStart(__pScene, __pMap);
+              else if (__prevState144 === 'black') probeBlackRunEnd();
+            } catch (e) {}
+            send('evictlog', 'pixel probe: ' + state + ' maxLum=' + Math.round(maxLum) + ' hudMax=' + Math.round(hudMax) +
+              ' canvas=' + canvas.width + 'x' + canvas.height + ' scene=' + (__pScene || '?') + ' map=' + (__pMap >= 0 ? __pMap : '?') + ' age=' + (__pAgeS >= 0 ? (__pAgeS + 's') : '?') + ' bisect=' + bisectText());
             // Build 139: a black probe is the symptom — dump
             // NOW, not only at +2s/+6s. The scene dump names
             // every live empty/not-ready bitmap; the tileset
@@ -1613,6 +1743,221 @@ enum GameImageCache {
         } catch (e) { try { probeErrTotal++; } catch (e2) {} }
       }
       try { setInterval(pixelProbe, 1000); } catch (e) {}
+      // Build 144 — integrity checks (the chopped-bust /
+      // missing-map-parts detectors). Once per 2 s, only on
+      // mismatch, on the persistent 'evictlog' channel.
+      // Silent when everything matches, so a clean session
+      // logs nothing. The tilemap check confirms a mismatch
+      // with a second sample 1 s later before logging (a
+      // repaint that never happens = parts that fill in only
+      // after a transition). Both checks are capped at 20
+      // lines per session, once per distinct signature.
+      var picIntegrityLogged = {};
+      var picIntegrityLogCount = 0;
+      var tilemapIntegrityLogged = {};
+      var tilemapIntegrityLogCount = 0;
+      var tilemapIntegrityPending = null;
+      var tilemapRefreshTotal = 0;
+      function pictureSpriteList() {
+        try {
+          var sm = (typeof SceneManager !== 'undefined') ? SceneManager : null;
+          if (!sm) return [];
+          var scenes = [];
+          try { if (sm._scene) scenes.push(sm._scene); } catch (e) {}
+          try { if (sm._nextScene) scenes.push(sm._nextScene); } catch (e) {}
+          try {
+            if (sm._stack && typeof sm._stack.length === 'number') {
+              for (var si = 0; si < sm._stack.length && si < 4; si++) {
+                try { if (sm._stack[si]) scenes.push(sm._stack[si]); } catch (e) {}
+              }
+            }
+          } catch (e) {}
+          var out = [];
+          for (var s = 0; s < scenes.length; s++) {
+            try {
+              var ss = scenes[s]._spriteset || null;
+              if (!ss) continue;
+              var pc = ss._pictureContainer || null;
+              if (!pc || !pc.children || typeof pc.children.length !== 'number') continue;
+              for (var p = 0; p < pc.children.length; p++) {
+                try { if (pc.children[p]) out.push(pc.children[p]); } catch (e) {}
+              }
+            } catch (e) {}
+          }
+          return out;
+        } catch (e) { return []; }
+      }
+      function pictureIntegrityCheck() {
+        try {
+          var list = pictureSpriteList();
+          var anyVisible = false;
+          for (var i = 0; i < list.length; i++) {
+            try { if (list[i] && typeof list[i].opacity === 'number' && list[i].opacity > 0) { anyVisible = true; break; } } catch (e) {}
+          }
+          if (!anyVisible) return;
+          var scene = currentSceneName();
+          var mapId = -1;
+          try { mapId = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e) {}
+          for (var j = 0; j < list.length; j++) {
+            try {
+              var sp = list[j];
+              if (!sp || typeof sp.opacity !== 'number' || sp.opacity <= 0) continue;
+              var id = (typeof sp._pictureId !== 'undefined' && sp._pictureId != null) ? sp._pictureId : '?';
+              var name = '';
+              try { var gp = (typeof sp.picture === 'function') ? sp.picture() : null; if (gp) name = (typeof gp.name === 'function') ? gp.name() : (gp._name || ''); } catch (e) {}
+              var bm = null;
+              try { bm = sp.bitmap || sp._bitmap || null; } catch (e) {}
+              var problems = [];
+              var bw = -1, bh = -1, natW = -1, natH = -1, st = '?', rdy = null, hasImg = 0, hasCv = 0;
+              if (!bm) { problems.push('nobitmap'); }
+              else {
+                try { bw = (typeof bm.width === 'number') ? bm.width : -1; bh = (typeof bm.height === 'number') ? bm.height : -1; } catch (e) {}
+                try { st = bm._loadingState || '?'; } catch (e) {}
+                try { rdy = (typeof bm.isReady === 'function') ? bm.isReady() : null; } catch (e) {}
+                try { hasImg = (bm._image && bm._image.src) ? 1 : 0; } catch (e) {}
+                try { hasCv = (bm.__canvas && bm.__canvas.width > 1) ? 1 : 0; } catch (e) {}
+                try { if (bm._image && typeof bm._image.naturalWidth === 'number') { natW = bm._image.naturalWidth; natH = bm._image.naturalHeight; } } catch (e) {}
+                if (rdy === true && !hasImg && !hasCv) problems.push('empty-ready');
+                if (natW > 0 && (bw !== natW || bh !== natH)) problems.push('size-mismatch');
+                try {
+                  var fr = sp._frame || null;
+                  if (fr && typeof fr.width === 'number' && typeof fr.height === 'number' && bw > 0 && bh > 0) {
+                    if (fr.width < bw || fr.height < bh) problems.push('frame-smaller');
+                  }
+                } catch (e) {}
+              }
+              if (!problems.length) continue;
+              var sig = id + '|' + problems.join(',');
+              if (picIntegrityLogged[sig] || picIntegrityLogCount >= 20) continue;
+              picIntegrityLogged[sig] = 1;
+              picIntegrityLogCount++;
+              var sc = '?/?';
+              try { sc = Math.round((sp.scale && sp.scale.x) || 0) + '/' + Math.round((sp.scale && sp.scale.y) || 0); } catch (e) {}
+              var org = '?';
+              try { var gp2 = (typeof sp.picture === 'function') ? sp.picture() : null; if (gp2) org = (typeof gp2.origin === 'function') ? String(gp2.origin()) : String(gp2._origin); } catch (e) {}
+              send('evictlog', 'pic-integrity: id=' + id + ' name="' + String(name || '').slice(0, 24) + '" mismatch=' + problems.join(',') + ' bm=' + bw + 'x' + bh + ' nat=' + natW + 'x' + natH + ' state=' + st + ' ready=' + rdy + ' img=' + hasImg + ' cv=' + hasCv + ' scale=' + sc + ' origin=' + org + ' scene=' + (scene || '?') + ' mapId=' + mapId);
+            } catch (e) {}
+          }
+        } catch (e) {}
+      }
+      function tryInstallTilemapRefreshHook() {
+        try {
+          if (typeof window.Tilemap === 'undefined' || !Tilemap.prototype || typeof Tilemap.prototype.refresh !== 'function') return;
+          if (Tilemap.prototype.refresh.__iosrpgmWrapped) return;
+          var origRefresh = Tilemap.prototype.refresh;
+          var wrappedRefresh = function () {
+            try { tilemapRefreshTotal++; } catch (e) {}
+            return origRefresh.apply(this, arguments);
+          };
+          wrappedRefresh.__iosrpgmWrapped = true;
+          Tilemap.prototype.refresh = wrappedRefresh;
+        } catch (e) {}
+      }
+      // Sampled grid: any non-transparent pixel means the
+      // layer has content. 1 = blank, 0 = has pixels,
+      // -1 = cannot sample.
+      function tilemapLayerBlank(canvasEl) {
+        try {
+          if (!canvasEl || typeof canvasEl.width !== 'number' || canvasEl.width <= 1 || canvasEl.height <= 1) return 1;
+          if (typeof canvasEl.getContext !== 'function') return -1;
+          var g = canvasEl.getContext('2d');
+          if (!g || typeof g.getImageData !== 'function') return -1;
+          var nx = 6, ny = 4;
+          for (var ix = 0; ix < nx; ix++) {
+            for (var iy = 0; iy < ny; iy++) {
+              var x = Math.min(canvasEl.width - 1, Math.floor(canvasEl.width * (ix + 0.5) / nx));
+              var y = Math.min(canvasEl.height - 1, Math.floor(canvasEl.height * (iy + 0.5) / ny));
+              try {
+                var d = g.getImageData(x, y, 1, 1).data;
+                if (d && d[3] > 0) return 0;
+              } catch (e) {}
+            }
+          }
+          return 1;
+        } catch (e) { return -1; }
+      }
+      // Returns { sig, mapId, problems, needsRepaint } or null
+      // when healthy / no map / not a steady map scene.
+      function tilemapIntegritySnapshot() {
+        try {
+          var tm = currentTilemap();
+          if (!tm) return null;
+          if (currentSceneName() !== 'Scene_Map') return null;
+          if (!sceneStartedNow()) return null;
+          var problems = [];
+          var mapId = -1;
+          try { mapId = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e) {}
+          try {
+            if (tm.bitmaps && typeof tm.bitmaps.length === 'number') {
+              for (var i = 0; i < tm.bitmaps.length; i++) {
+                try {
+                  var b = tm.bitmaps[i];
+                  if (!b) continue;
+                  var rdy = (typeof b.isReady === 'function') ? b.isReady() : null;
+                  var hasImg = !!(b._image && b._image.src);
+                  var hasCv = !!(b.__canvas && b.__canvas.width > 1);
+                  if (rdy === true && !hasImg && !hasCv) problems.push('tileset[' + i + '] empty-ready');
+                } catch (e) {}
+              }
+            }
+          } catch (e) {}
+          var lower = '?', upper = '?';
+          try {
+            var lb = tm._lowerBitmap || null;
+            if (!lb) lower = 'missing';
+            else {
+              var lcv = lb.__canvas || null;
+              if (!lcv || lcv.width <= 1 || lcv.height <= 1) lower = 'empty';
+              else lower = (tilemapLayerBlank(lcv) === 1) ? 'blank' : 'ok';
+            }
+          } catch (e) {}
+          try {
+            var ub = tm._upperBitmap || null;
+            if (!ub) upper = 'missing';
+            else {
+              var ucv = ub.__canvas || null;
+              if (!ucv || ucv.width <= 1 || ucv.height <= 1) upper = 'empty';
+              else upper = (tilemapLayerBlank(ucv) === 1) ? 'blank' : 'ok';
+            }
+          } catch (e) {}
+          if (lower !== 'ok') problems.push('lower=' + lower);
+          if (upper !== 'ok') problems.push('upper=' + upper);
+          var needsRepaint = 0;
+          try { needsRepaint = tm._needsRepaint ? 1 : 0; } catch (e) {}
+          if (needsRepaint) problems.push('needsRepaint');
+          if (!problems.length) return null;
+          return { sig: mapId + '|' + problems.join(','), mapId: mapId, problems: problems.join(','), needsRepaint: needsRepaint };
+        } catch (e) { return null; }
+      }
+      function tilemapIntegrityConfirm() {
+        try {
+          var pend = tilemapIntegrityPending;
+          tilemapIntegrityPending = null;
+          if (!pend) return;
+          var now = tilemapIntegritySnapshot();
+          if (!now || now.sig !== pend.sig) return;
+          if (tilemapIntegrityLogged[now.sig] || tilemapIntegrityLogCount >= 20) return;
+          tilemapIntegrityLogged[now.sig] = 1;
+          tilemapIntegrityLogCount++;
+          send('evictlog', 'tilemap-integrity: mapId=' + now.mapId + ' mismatch=' + now.problems + ' refresh=' + tilemapRefreshTotal + ' needsRepaint=' + now.needsRepaint + ' scene=' + currentSceneName());
+        } catch (e) {}
+      }
+      function tilemapIntegrityCheck() {
+        try {
+          tryInstallTilemapRefreshHook();
+          if (tilemapIntegrityPending) return;
+          var snap = tilemapIntegritySnapshot();
+          if (!snap) return;
+          if (tilemapIntegrityLogged[snap.sig] || tilemapIntegrityLogCount >= 20) return;
+          tilemapIntegrityPending = snap;
+          try { setTimeout(tilemapIntegrityConfirm, 1000); } catch (e) {}
+        } catch (e) {}
+      }
+      function integrityChecks() {
+        try { pictureIntegrityCheck(); } catch (e) {}
+        try { tilemapIntegrityCheck(); } catch (e) {}
+      }
+      try { setInterval(integrityChecks, 2000); } catch (e) {}
       // Engine clear wrapper: count _clearImgInstance calls,
       // exact pool pushes (length delta), and engine-initiated
       // clears (firing outside our clearImageAndCanvas).
@@ -2041,6 +2386,21 @@ enum GameImageCache {
       // whether it is a tilemap layer or a sprite bitmap, the
       // scene/map and the frame time.
       var guardSkipReasonByKey = {};
+      // Build 144: the draw source's size, shared by the
+      // reason line and the noOwner 0x0 split — a 0x0 source
+      // carries no pixels, so the guard prevented an
+      // exception and lost no art (update-153's 90 skips
+      // were all 0x0).
+      function drawSourceSize(image) {
+        var w = -1, h = -1;
+        try {
+          if (image) {
+            if (typeof image.naturalWidth === 'number' && image.naturalWidth > 0) { w = image.naturalWidth; h = image.naturalHeight; }
+            else if (typeof image.width === 'number') { w = image.width; h = image.height; }
+          }
+        } catch (e) {}
+        return [w, h];
+      }
       function logGuardSkipReason(reason, image) {
         try {
           var __scene = '';
@@ -2056,12 +2416,7 @@ enum GameImageCache {
           try { u = image.__iosrpgmReloadUrl || image.src || ''; } catch (e) {}
           if (typeof u === 'string' && u) { var at = u.indexOf('img/'); if (at > 0) u = u.slice(at); }
           var __w = -1, __h = -1;
-          try {
-            if (image) {
-              if (typeof image.naturalWidth === 'number' && image.naturalWidth > 0) { __w = image.naturalWidth; __h = image.naturalHeight; }
-              else if (typeof image.width === 'number') { __w = image.width; __h = image.height; }
-            }
-          } catch (e) {}
+          try { var __sz144 = drawSourceSize(image); __w = __sz144[0]; __h = __sz144[1]; } catch (e) {}
           var __layer = 0, __sprite = 0;
           try { __layer = isTilemapLayerCanvas(image) ? 1 : 0; } catch (e) {}
           try {
@@ -2206,29 +2561,45 @@ enum GameImageCache {
           } catch (e) { owner = null; }
           if (!owner) { try { owner = findBitmapByImage(image); } catch (e) { owner = null; } }
           if (!owner) {
-            try { guardSkipReasons.noOwner++; } catch (e) {}
-            try { logGuardSkipReason('noOwner', image); } catch (e) {}
-            // Build 143: once per session, capture the draw
-            // call stack for a noOwner skip — it names the
-            // caller (tilemap layer, Drill layer, text bitmap,
-            // picture) that the missing owner tag cannot.
             try {
-              if (!guardNoOwnerStackLogged) {
-                guardNoOwnerStackLogged = true;
-                var __st = '';
-                try { __st = (new Error().stack || ''); } catch (e2) {}
-                var __frames = [];
-                try {
-                  var __sl = __st.split('\n');
-                  for (var __si = 0; __si < __sl.length && __frames.length < 6; __si++) {
-                    var __fl = __sl[__si].trim();
-                    if (!__fl || __fl.indexOf('Error') === 0) continue;
-                    var __cut = __fl.indexOf('@');
-                    if (__cut < 0) __cut = __fl.indexOf('(');
-                    __frames.push(__cut >= 0 ? __fl.slice(0, __cut).trim() : __fl);
-                  }
-                } catch (e2) {}
-                send('memory', 'guard noOwner stack: ' + (__frames.length ? __frames.join(' > ') : '(no stack)'));
+              guardSkipReasons.noOwner++;
+              // Build 144: count 0x0 sources separately from
+              // skips with pixels (see drawSourceSize above).
+              var __sz144 = drawSourceSize(image);
+              if (__sz144[0] === 0 && __sz144[1] === 0) guardSkipReasons.noOwner0x0 = (guardSkipReasons.noOwner0x0 || 0) + 1;
+            } catch (e) {}
+            try { logGuardSkipReason('noOwner', image); } catch (e) {}
+            // Build 144: stack once per distinct top-3-frame
+            // signature (cap 8), with the source size, kind,
+            // scene, map and time — the once-per-session stack
+            // was usually a boot artefact. The line rides the
+            // persistent 'evictlog' channel: the capped
+            // 'memory' channel ate it in the own-route run.
+            try {
+              var __st144 = '';
+              try { __st144 = (new Error().stack || ''); } catch (e2) {}
+              var __frames144 = [];
+              try {
+                var __sl144 = __st144.split('\n');
+                for (var __si144 = 0; __si144 < __sl144.length && __frames144.length < 6; __si144++) {
+                  var __fl144 = __sl144[__si144].trim();
+                  if (!__fl144 || __fl144.indexOf('Error') === 0) continue;
+                  var __cut144 = __fl144.indexOf('@');
+                  if (__cut144 < 0) __cut144 = __fl144.indexOf('(');
+                  __frames144.push(__cut144 >= 0 ? __fl144.slice(0, __cut144).trim() : __fl144);
+                }
+              } catch (e2) {}
+              var __sig144 = __frames144.slice(0, 3).join(' > ');
+              if (__sig144 && !guardNoOwnerStackSigs[__sig144] && guardNoOwnerStackCount < 8) {
+                guardNoOwnerStackSigs[__sig144] = 1;
+                guardNoOwnerStackCount++;
+                var __sz2 = drawSourceSize(image);
+                var __kind144 = 'img';
+                try { if (image && image.tagName === 'CANVAS') __kind144 = 'canvas'; else if (image && typeof image.getContext === 'function' && !image.src) __kind144 = 'canvas'; } catch (e2) {}
+                var __sc144 = '', __mp144 = -1;
+                try { __sc144 = currentSceneName() || ''; } catch (e2) {}
+                try { __mp144 = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._mapId : -1; } catch (e2) {}
+                send('evictlog', 'guard noOwner stack: ' + (__frames144.length ? __frames144.join(' > ') : '(no stack)') + ' size=' + __sz2[0] + 'x' + __sz2[1] + ' kind=' + __kind144 + ' scene=' + (__sc144 || '?') + ' map=' + __mp144 + ' t=' + Math.round(drawNow()));
               }
             } catch (e) {}
             return;
@@ -4449,8 +4820,18 @@ enum GameImageCache {
             try {
               if (__seKind === 'title') silentEmptyTitlesTotal++;
               else silentEmptyTotal++;
+              // Build 144: tally per kind / per folder (see
+              // the var note above).
+              try {
+                silentEmptyByKind[__seKind] = (silentEmptyByKind[__seKind] || 0) + 1;
+                var __seFolder = '(no url)';
+                try {
+                  if (__seUrl0) { var __fp = __seUrl0.split('/'); __seFolder = (__fp.length >= 2) ? (__fp[0] + '/' + __fp[1]) : __seUrl0; }
+                } catch (e2) {}
+                silentEmptyByFolder[__seFolder] = (silentEmptyByFolder[__seFolder] || 0) + 1;
+              } catch (e) {}
             } catch (e) {}
-            if (silentEmptyLogs < 40) {
+            if (silentEmptyLogs < 50) {
               silentEmptyLogs++;
               var __seW = __seW0, __seH = __seH0;
               var __seOwner = '';
@@ -4461,6 +4842,25 @@ enum GameImageCache {
               try { if (__seUrl) { var __at = __seUrl.indexOf('img/'); if (__at >= 0) __seUrl = __seUrl.slice(__at); } } catch (e) {}
               send('evictlog', 'silent-empty: ' + (__seUrl || '(no url)') + ' ' + __seW + 'x' + __seH + ' kind=' + __seKind + ' orphan=' + __seOrphan + ' owner=' + (__seOwner || 'unknown') + ' live=' + (__seLive ? 1 : 0) + ' tilemap=' + (__seTm ? 1 : 0) + ' spriteset=' + (__seSs ? 1 : 0) + ' drawn10s=' + (__seDrawn ? 1 : 0) + ' path=' + path + ' scene=' + currentSceneName() + ' mapId=' + __seMap);
             }
+            // Build 144: per-kind / per-folder tally into the
+            // diagnostics file — emitted when a new kind or
+            // folder first appears, and every 50 empties, so
+            // the tally survives even when the first-50 line
+            // cap is spent.
+            try {
+              var __seTotal2 = silentEmptyTotal + silentEmptyTitlesTotal;
+              var __seKeys = 0;
+              for (var __kk in silentEmptyByKind) __seKeys++;
+              for (var __fk2 in silentEmptyByFolder) __seKeys++;
+              if (__seKeys !== silentEmptySummaryKeys || (__seTotal2 % 50 === 0 && __seTotal2 !== silentEmptySummaryTotal)) {
+                silentEmptySummaryKeys = __seKeys;
+                silentEmptySummaryTotal = __seTotal2;
+                var __kp = [], __fp2 = [];
+                for (var __k2 in silentEmptyByKind) __kp.push(__k2 + ':' + silentEmptyByKind[__k2]);
+                for (var __f2 in silentEmptyByFolder) __fp2.push(__f2 + ':' + silentEmptyByFolder[__f2]);
+                send('evictlog', 'silent-empty summary: total=' + __seTotal2 + ' kinds={' + __kp.join(',') + '} folders={' + __fp2.join(',') + '}');
+              }
+            } catch (e) {}
           }
         } catch (e) {}
         // Build 143: stamp every clear with its provenance so
@@ -5098,7 +5498,10 @@ enum GameImageCache {
           // Build 143: per-reason guard skip counters (Claude:
           // guardSkipNoOwner, guardSkipEmptiedUrl — noUrl is the
           // emptied-URL reason: the owner exists but has no URL).
+          // Build 144: noOwner0x0 is the 0x0 subset of noOwner
+          // (a zero-size source carries no pixels).
           try { out.guardSkipNoOwner = guardSkipReasons.noOwner; } catch (e) {}
+          try { out.guardSkipNoOwner0x0 = guardSkipReasons.noOwner0x0 || 0; } catch (e) {}
           try { out.guardSkipNoUrl = guardSkipReasons.noUrl; } catch (e) {}
           try { out.guardReloaded = imageReloadTotal; } catch (e) {}
           // Build 139: why the guard skipped without
@@ -5113,6 +5516,13 @@ enum GameImageCache {
           try { out.guardCanvasSkipped = guardCanvasSkippedTotal; } catch (e) {}
           try { out.silentEmpty = silentEmptyTotal; } catch (e) {}
           try { out.silentEmptyTitles = silentEmptyTitlesTotal; } catch (e) {}
+          // Build 144: per-kind silent-empty tally, for the heap
+          // line (the per-line detail rides 'evictlog').
+          try {
+            var __sek = [];
+            for (var __sk in silentEmptyByKind) { try { __sek.push(__sk + ':' + silentEmptyByKind[__sk]); } catch (e) {} }
+            out.silentEmptyByKind = __sek.join(',');
+          } catch (e) {}
           // Build 139: COAS window (J) + no-reserve (K)
           // counters.
           try { out.coasPatched = coasWindowInstalled ? 1 : 0; } catch (e) {}
