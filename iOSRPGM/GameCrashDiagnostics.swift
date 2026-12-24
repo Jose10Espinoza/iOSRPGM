@@ -1374,7 +1374,7 @@ enum GameCrashDiagnostics {
           if (slash < 0) return null;
           var folder = 'img/' + rest.slice(0, slash);
           var name = rest.slice(slash + 1);
-          name = name.replace(/\.(png|jpg|jpeg|rpgmvp)$/i, '');
+          name = name.replace(/\\.(png|jpg|jpeg|rpgmvp)$/i, '');
           if (!name) return null;
           try { name = decodeURIComponent(name); } catch (e) {}
           return { folder: folder, name: name };
