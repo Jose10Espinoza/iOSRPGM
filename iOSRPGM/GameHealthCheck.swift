@@ -90,18 +90,27 @@ enum GameHealthCheck {
         let bootMissing = GameBootCheck.check(gameRoot: root).missing
 
         // System.json once, reused by checks 2 and 3.
-        let systemURL = root.appendingPathComponent("data/System.json")
-        let systemJSON: [String: Any]? = {
-            guard let data = try? Data(contentsOf: systemURL),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return nil }
-            return json
-        }()
+        let systemJSON = loadSystemJSON(root: root)
 
         // 2. Missing referenced files.
-        let refs = extractReferences(systemJSON: systemJSON, root: root)
+        let (refs, sites) = extractReferences(systemJSON: systemJSON, root: root)
         let missingPictures = missingNames(refs.pictures, dir: "img", extensions: pictureExtensions, root: root)
         let missingAudio = missingNames(refs.audio, dir: "audio", extensions: audioExtensions, root: root)
+        // Build 146: the full missing lists (the report used to
+        // keep only a 5-name sample) + per-name affects — which
+        // scenes reference each missing file, so the Health
+        // panel and the missing-asset substitution can name
+        // the impact. Sites are keyed by display path
+        // ("img/parallax/Foo", "audio/bgm/Bar"), capped at 8
+        // sites per name.
+        let missingPictureList = missingPictures.sorted()
+        let missingAudioList = missingAudio.sorted()
+        var missingAffects: [String: [String]] = [:]
+        for path in missingPictureList + missingAudioList {
+            if let s = sites[path], !s.isEmpty {
+                missingAffects[path] = Array(s.sorted().prefix(8))
+            }
+        }
 
         // 3. Audio encryption: encrypted files on disk vs the flag.
         let encryptedAudioCount = countEncryptedAudio(in: root)
@@ -148,9 +157,12 @@ enum GameHealthCheck {
             referencedPictures: refs.pictures.count,
             missingPictures: missingPictures.count,
             missingPictureSample: Array(missingPictures.sorted().prefix(sampleLimit)),
+            missingPictureList: missingPictureList,
             referencedAudio: refs.audio.count,
             missingAudio: missingAudio.count,
             missingAudioSample: Array(missingAudio.sorted().prefix(sampleLimit)),
+            missingAudioList: missingAudioList,
+            missingAffects: missingAffects,
             encryptedAudioCount: encryptedAudioCount,
             hasEncryptedAudioFlag: flag,
             audioEncryptionMismatch: mismatch,
@@ -220,6 +232,55 @@ enum GameHealthCheck {
         return .good
     }
 
+    /// Build 146: the missing audio/picture name sets ONLY
+    /// (same reference extraction + existence rules as
+    /// check(), but no file counts, movies, or plugin
+    /// verdicts), for the missing-asset substitution
+    /// injected at game launch. Cheap enough to run at
+    /// player creation when no stored Health report exists
+    /// yet (a game imported before build 93, or dropped in
+    /// by hand). Never throws; empty sets on any failure
+    /// (the wraps then pass everything through, as before).
+    static func missingSets(game: GameInfo) -> (pictures: [String], audio: [String]) {
+        let root = game.rootURL
+        let systemJSON = loadSystemJSON(root: root)
+        let (refs, _) = extractReferences(systemJSON: systemJSON, root: root)
+        let missingPictures = missingNames(refs.pictures, dir: "img", extensions: pictureExtensions, root: root)
+        let missingAudio = missingNames(refs.audio, dir: "audio", extensions: audioExtensions, root: root)
+        return (missingPictures.sorted(), missingAudio.sorted())
+    }
+
+    /// Build 146: the missing sets for the substitution wraps,
+    /// with their provenance. Prefers the stored Health report
+    /// (run at import, refreshed from the detail page) when it
+    /// carries the full lists (build 146+) or proves nothing is
+    /// missing (both counts are 0); a pre-146 report (a count
+    /// above 0 but an empty list) is stale, so the sets are
+    /// recomputed with missingSets(). The source string goes
+    /// in the log line.
+    static func missingSetsForSubstitution(game: GameInfo) -> (audio: [String], pictures: [String], source: String) {
+        if let stored = GameHealthStore.load(game: game) {
+            let listsPresent = !stored.missingAudioList.isEmpty || !stored.missingPictureList.isEmpty
+            let nothingMissing = stored.missingAudio == 0 && stored.missingPictures == 0
+            if listsPresent || nothingMissing {
+                return (stored.missingAudioList, stored.missingPictureList, "health-report")
+            }
+        }
+        let computed = missingSets(game: game)
+        return (computed.audio, computed.pictures, "computed")
+    }
+
+    /// data/System.json parsed once, shared by check() and
+    /// missingSets(). Nil when the file is missing or
+    /// unparseable (check() treats that as a boot problem).
+    private static func loadSystemJSON(root: URL) -> [String: Any]? {
+        let systemURL = root.appendingPathComponent("data/System.json")
+        guard let data = try? Data(contentsOf: systemURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return json
+    }
+
     // MARK: - Referenced files (check 2)
 
     /// A referenced file, as "dir/name" — the dir disambiguates
@@ -235,8 +296,18 @@ enum GameHealthCheck {
     /// data/CommonEvents.json. Plugin parameters are out of scope
     /// for v1 (too varied). Empty names are ignored — an empty
     /// name means "no file" in the engine, not a missing file.
-    static func extractReferences(systemJSON: [String: Any]?, root: URL) -> References {
+    /// Build 146: also returns the SITES for each reference —
+    /// display path ("img/parallax/Foo", "audio/bgm/Bar") ->
+    /// set of "Map 395 BGM" / "Map 411 Show Picture" /
+    /// "Common Event 89 Play SE" / "System title BGM" strings
+    /// — so the Health panel can say which scenes a missing
+    /// file affects.
+    static func extractReferences(systemJSON: [String: Any]?, root: URL) -> (refs: References, sites: [String: Set<String>]) {
         var refs = References()
+        var sites: [String: Set<String>] = [:]
+        func note(_ displayPath: String, _ site: String) {
+            sites[displayPath, default: []].insert(site)
+        }
 
         // System.json: title images, system sounds, title/battle
         // BGM, victory/defeat ME, vehicle BGM. The names come
@@ -244,15 +315,18 @@ enum GameHealthCheck {
         if let system = systemJSON {
             if let name = system["title1Name"] as? String, !name.isEmpty {
                 refs.pictures.insert("titles1/\(name)")
+                note("img/titles1/\(name)", "System title image")
             }
             if let name = system["title2Name"] as? String, !name.isEmpty {
                 refs.pictures.insert("titles2/\(name)")
+                note("img/titles2/\(name)", "System title image")
             }
             if let sounds = system["sounds"] as? [String: Any] {
                 for key in ["cursor", "decision", "cancel", "buzzer"] {
                     if let entry = sounds[key] as? [String: Any],
                        let name = entry["name"] as? String, !name.isEmpty {
                         refs.audio.insert("se/\(name)")
+                        note("audio/se/\(name)", "System sound (\(key))")
                     }
                 }
             }
@@ -262,6 +336,7 @@ enum GameHealthCheck {
                 if let entry = system[key] as? [String: Any],
                    let name = entry["name"] as? String, !name.isEmpty {
                     refs.audio.insert("\(dir)/\(name)")
+                    note("audio/\(dir)/\(name)", "System \(key)")
                 }
             }
             // Vehicle BGM (boat / ship / airship).
@@ -270,6 +345,7 @@ enum GameHealthCheck {
                    let bgm = entry["bgm"] as? [String: Any],
                    let name = bgm["name"] as? String, !name.isEmpty {
                     refs.audio.insert("bgm/\(name)")
+                    note("audio/bgm/\(name)", "System \(vehicle) BGM")
                 }
             }
         }
@@ -287,7 +363,8 @@ enum GameHealthCheck {
                 guard let data = try? Data(contentsOf: url),
                       let map = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
                 else { continue }
-                collectFromMap(map, into: &refs)
+                let mapId = Int(url.deletingPathExtension().lastPathComponent.dropFirst(3)) ?? -1
+                collectFromMap(map, mapId: mapId, into: &refs, sites: &sites)
             }
         }
         let commonURL = dataDir.appendingPathComponent("CommonEvents.json")
@@ -295,35 +372,45 @@ enum GameHealthCheck {
            let commons = try? JSONSerialization.jsonObject(with: data) as? [Any] {
             // The array is sparse (null entries) — cast each
             // element on its own, so one null doesn't drop the
-            // whole file.
-            for entry in commons {
+            // whole file. The array index IS the common-event id.
+            for (idx, entry) in commons.enumerated() {
                 guard let dict = entry as? [String: Any],
                       let list = dict["list"] as? [[String: Any]] else { continue }
-                collectFromCommands(list, into: &refs)
+                collectFromCommands(list, sitePrefix: "Common Event \(idx)", into: &refs, sites: &sites)
             }
         }
-        return refs
+        return (refs, sites)
     }
 
     /// Map-level references: map BGM/BGS, parallax, battlebacks,
     /// then every event page's command list.
-    private static func collectFromMap(_ map: [String: Any], into refs: inout References) {
+    private static func collectFromMap(_ map: [String: Any], mapId: Int, into refs: inout References, sites: inout [String: Set<String>]) {
+        let displayName = (map["displayName"] as? String) ?? ""
+        let label = "Map \(mapId)" + (displayName.isEmpty ? "" : " \(displayName)")
+        func note(_ displayPath: String, _ site: String) {
+            sites[displayPath, default: []].insert(site)
+        }
         if let bgm = map["bgm"] as? [String: Any],
            let name = bgm["name"] as? String, !name.isEmpty {
             refs.audio.insert("bgm/\(name)")
+            note("audio/bgm/\(name)", "\(label) BGM")
         }
         if let bgs = map["bgs"] as? [String: Any],
            let name = bgs["name"] as? String, !name.isEmpty {
             refs.audio.insert("bgs/\(name)")
+            note("audio/bgs/\(name)", "\(label) BGS")
         }
         if let name = map["parallaxName"] as? String, !name.isEmpty {
             refs.pictures.insert("parallax/\(name)")
+            note("img/parallax/\(name)", "\(label) parallax")
         }
         if let name = map["battleback1Name"] as? String, !name.isEmpty {
             refs.pictures.insert("battlebacks1/\(name)")
+            note("img/battlebacks1/\(name)", "\(label) battleback")
         }
         if let name = map["battleback2Name"] as? String, !name.isEmpty {
             refs.pictures.insert("battlebacks2/\(name)")
+            note("img/battlebacks2/\(name)", "\(label) battleback")
         }
         // The events array is sparse (null entries) — cast each
         // element on its own, so one null doesn't drop the map.
@@ -333,14 +420,14 @@ enum GameHealthCheck {
                   let pages = event["pages"] as? [[String: Any]] else { continue }
             for page in pages {
                 guard let list = page["list"] as? [[String: Any]] else { continue }
-                collectFromCommands(list, into: &refs)
+                collectFromCommands(list, sitePrefix: label, into: &refs, sites: &sites)
             }
         }
     }
 
     /// One event command list. Only the codes that name a
     /// picture or a sound are read; everything else is skipped.
-    private static func collectFromCommands(_ list: [[String: Any]], into refs: inout References) {
+    private static func collectFromCommands(_ list: [[String: Any]], sitePrefix: String, into refs: inout References, sites: inout [String: Set<String>]) {
         for command in list {
             guard let code = command["code"] as? Int,
                   let params = command["parameters"] as? [Any] else { continue }
@@ -348,12 +435,15 @@ enum GameHealthCheck {
             case 231: // Show Picture: params[1] is the picture name.
                 if params.count > 1, let name = params[1] as? String, !name.isEmpty {
                     refs.pictures.insert("pictures/\(name)")
+                    sites["img/pictures/\(name)", default: []].insert("\(sitePrefix) Show Picture")
                 }
             case 241, 245, 249, 250: // Play BGM / BGS / ME / SE.
                 let dir = code == 241 ? "bgm" : code == 245 ? "bgs" : code == 249 ? "me" : "se"
+                let kind = code == 241 ? "Play BGM" : code == 245 ? "Play BGS" : code == 249 ? "Play ME" : "Play SE"
                 if let entry = params.first as? [String: Any],
                    let name = entry["name"] as? String, !name.isEmpty {
                     refs.audio.insert("\(dir)/\(name)")
+                    sites["audio/\(dir)/\(name)", default: []].insert("\(sitePrefix) \(kind)")
                 }
             default:
                 continue
@@ -553,9 +643,16 @@ struct GameHealthReport: Codable, Equatable {
     var referencedPictures: Int
     var missingPictures: Int
     var missingPictureSample: [String]
+    /// Build 146: the FULL missing lists (the sample above is
+    /// what the detail row shows) + per-name affects
+    /// ("img/parallax/Foo" -> ["Map 386 parallax", ...]).
+    /// Defaults keep old stored reports decodable.
+    var missingPictureList: [String] = []
     var referencedAudio: Int
     var missingAudio: Int
     var missingAudioSample: [String]
+    var missingAudioList: [String] = []
+    var missingAffects: [String: [String]] = [:]
     // 3. Audio encryption.
     var encryptedAudioCount: Int
     var hasEncryptedAudioFlag: Bool?

@@ -1138,6 +1138,16 @@ enum GameCrashDiagnostics {
               logRewrap('ImageManager.isReady', 'isReady');
             }
           }
+          // Build 146: missing-asset audio substitution (see
+          // wrapAudioManagerMissing below).
+          if (wrapAudioManagerMissing()) {
+            if (!audioMissingWrapState) {
+              audioMissingWrapState = true;
+              send('crash wrap installed: AudioManager playBgm/playBgs/playMe/playSe (a name the Health check lists as missing is replaced with silence instead of attempting the load)');
+            } else {
+              logRewrap('AudioManager.playBgm', 'audioMissing');
+            }
+          }
         } catch (e) {}
       }, 500);
 
@@ -1214,6 +1224,85 @@ enum GameCrashDiagnostics {
       var isReadyRetryFailedUrls = {};
       var IMG_DIAG_MAX = 5;
       var isReadyWrapState = false;
+      // Build 146: missing-asset audio substitution — the
+      // injected window.__iosrpgmMissingAudio array (display
+      // paths, "audio/bgm/Foo") is the Health check's full
+      // missing list. A playBgm/playBgs/playMe/playSe for a
+      // missing name never attempts the load: the channel is
+      // silenced instead (stopBgm/stopBgs/stopMe; an SE is
+      // one-shot, so it is just skipped) and one evictlog
+      // line names the substitution. The lookup is built
+      // lazily on first use; an absent or empty set means
+      // "nothing known missing" — every play passes through,
+      // exactly as before. Never throws; on any doubt the
+      // original call runs.
+      var audioMissingWrapState = false;
+      var audioMissingSet146 = null;
+      var audioMissingLogged146 = {};
+      function isMissingAudio146(dir, name) {
+        try {
+          if (!name) return false;
+          if (audioMissingSet146 === null) {
+            audioMissingSet146 = {};
+            var arr = null;
+            try { arr = window.__iosrpgmMissingAudio; } catch (e) {}
+            if (arr && arr.length) {
+              for (var i = 0; i < arr.length; i++) {
+                try { audioMissingSet146[String(arr[i])] = true; } catch (e) {}
+              }
+            }
+          }
+          return !!audioMissingSet146['audio/' + String(dir) + '/' + String(name)];
+        } catch (e) { return false; }
+      }
+      function wrapAudioManagerMissing() {
+        try {
+          if (typeof window.AudioManager === 'undefined' || !AudioManager) return false;
+          // Returns true when at least one method was newly
+          // wrapped, so the poller re-installs a method a
+          // plugin later replaced (the per-method flag, not
+          // the object flag, is the install record).
+          var wrappedAny = false;
+          var methods = [
+            ['playBgm', 'bgm', 'stopBgm'],
+            ['playBgs', 'bgs', 'stopBgs'],
+            ['playMe', 'me', 'stopMe'],
+            ['playSe', 'se', null]
+          ];
+          for (var mi = 0; mi < methods.length; mi++) {
+            (function (playName, dir, stopName) {
+              var orig = AudioManager[playName];
+              if (typeof orig !== 'function' || orig.__iosrpgmMissingWrap) return;
+              var wrapped = function (audio, pos) {
+                try {
+                  var nm = audio && audio.name;
+                  if (typeof nm === 'string' && nm && isMissingAudio146(dir, nm)) {
+                    var key146 = 'audio/' + dir + '/' + nm;
+                    if (!audioMissingLogged146[key146]) {
+                      audioMissingLogged146[key146] = true;
+                      sendKind('evictlog', 'audio missing: ' + key146 + ' substituted');
+                    }
+                    // Silence the channel instead of loading:
+                    // a BGM/BGS/ME that is already playing
+                    // stops; an SE is a one-shot, so skipping
+                    // the call is the silence.
+                    if (stopName && typeof AudioManager[stopName] === 'function') {
+                      try { AudioManager[stopName](); } catch (e) {}
+                    }
+                    return;
+                  }
+                } catch (e) {}
+                return orig.apply(this, arguments);
+              };
+              try { wrapped.__iosrpgmMissingWrap = true; } catch (e) {}
+              AudioManager[playName] = wrapped;
+              wrappedAny = true;
+            })(methods[mi][0], methods[mi][1], methods[mi][2]);
+          }
+          if (wrappedAny) { try { AudioManager.__iosrpgmMissingWrap = true; } catch (e) {} }
+          return wrappedAny;
+        } catch (e) { return false; }
+      }
       function imgHex(bytes, n) {
         try {
           var out = [];

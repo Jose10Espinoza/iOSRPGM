@@ -768,6 +768,15 @@ struct GameDetailView: View {
         if !h.missingPictureSample.isEmpty {
             text += " E.g. \(h.missingPictureSample.joined(separator: ", "))."
         }
+        // Build 146: which scenes each sampled missing picture
+        // affects, so the impact is visible (not just a count).
+        let affects = h.missingPictureSample.compactMap { name -> String? in
+            guard let sites = h.missingAffects[name], !sites.isEmpty else { return nil }
+            return "\(name) (\(sites.joined(separator: "; ")))"
+        }
+        if !affects.isEmpty {
+            text += " Affects: \(affects.joined(separator: "; "))."
+        }
         text += " The full list is in the debug log."
         return text
     }
@@ -789,6 +798,15 @@ struct GameDetailView: View {
             var text = "The game references \(h.referencedAudio) sounds and \(h.missingAudio) aren't on disk — those sounds will be silent."
             if !h.missingAudioSample.isEmpty {
                 text += " E.g. \(h.missingAudioSample.joined(separator: ", "))."
+            }
+            // Build 146: which scenes each sampled missing sound
+            // affects (same as pictures above).
+            let affects = h.missingAudioSample.compactMap { name -> String? in
+                guard let sites = h.missingAffects[name], !sites.isEmpty else { return nil }
+                return "\(name) (\(sites.joined(separator: "; ")))"
+            }
+            if !affects.isEmpty {
+                text += " Affects: \(affects.joined(separator: "; "))."
             }
             text += " The full list is in the debug log."
             parts.append(text)

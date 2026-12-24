@@ -472,6 +472,125 @@ enum GameMemoryDiagnostics {
           if (typeof window.__iosrpgmIsReadyRetried === 'number') out.isReadyRetried = window.__iosrpgmIsReadyRetried;
           if (typeof window.__iosrpgmIsReadyRetryFailed === 'number') out.isReadyRetryFailed = window.__iosrpgmIsReadyRetryFailed;
         } catch (e) {}
+        // Build 146: interpreter state for the heap line and
+        // the Swift-side stuck detector (pollHeap compares
+        // event/index across 10 s polls). Read-only; keys are
+        // omitted when the engine objects are not up yet.
+        // var100 is the story variable the restroom trip
+        // turns on; _waitCount > 0 is a timed wait (normal),
+        // waitMode 'route' is a move-route wait (the 411
+        // stuck). next is the current event command's code
+        // (+ a truncated parameter summary for the dump).
+        try {
+          if (typeof $gameVariables !== 'undefined' && $gameVariables) {
+            try { out.var100 = $gameVariables.value(100); } catch (e) {}
+          }
+          if (typeof $gameMap !== 'undefined' && $gameMap) {
+            try { out.mapId = $gameMap._mapId; } catch (e) {}
+            try {
+              var ip146 = $gameMap._interpreter;
+              if (ip146) {
+                out.intEv = ip146._eventId;
+                out.intIdx = ip146._index;
+                out.intWait = ip146._waitMode || '';
+                out.intWaitCount = ip146._waitCount || 0;
+                try {
+                  var nx146 = ip146._list && ip146._list[ip146._index];
+                  if (nx146) {
+                    out.intNext = nx146.code;
+                    try {
+                      var ps146 = JSON.stringify(nx146.parameters || []);
+                      if (ps146 && ps146.length > 80) ps146 = ps146.slice(0, 80) + '…';
+                      out.intNextSummary = ps146 || '';
+                    } catch (e) {}
+                  }
+                } catch (e) {}
+                var ch146 = ip146._childInterpreter;
+                if (ch146) {
+                  out.intChildEv = ch146._eventId;
+                  out.intChildIdx = ch146._index;
+                  out.intChildWait = ch146._waitMode || '';
+                }
+              }
+            } catch (e) {}
+            try { out.msgBusy = ($gameMessage && $gameMessage.isBusy && $gameMessage.isBusy()) ? 1 : 0; } catch (e) {}
+            try { out.evRunning = ($gameMap.isEventRunning && $gameMap.isEventRunning()) ? 1 : 0; } catch (e) {}
+          }
+          if (typeof $gamePlayer !== 'undefined' && $gamePlayer) {
+            try { out.canMove = ($gamePlayer.canMove && $gamePlayer.canMove()) ? 1 : 0; } catch (e) {}
+          }
+          try {
+            if (typeof ImageManager !== 'undefined' && ImageManager && typeof ImageManager.isReady === 'function') {
+              out.imgReady = ImageManager.isReady() ? 1 : 0;
+            }
+          } catch (e) {}
+          // AudioManager pending buffers (same shape as the
+          // boot diagnostics): bgm/bgs/me state + SE count.
+          try {
+            if (typeof AudioManager !== 'undefined' && AudioManager) {
+              var pend146 = [];
+              [['bgm', AudioManager._bgmBuffer], ['bgs', AudioManager._bgsBuffer], ['me', AudioManager._meBuffer]].forEach(function (pair) {
+                var b146 = pair[1];
+                if (b146) {
+                  try {
+                    var st146 = (b146.isReady && b146.isReady()) ? 'ok' : (b146.isError && b146.isError() ? 'error' : 'pending');
+                    pend146.push(pair[0] + ':' + st146);
+                  } catch (e) { pend146.push(pair[0] + ':?'); }
+                }
+              });
+              try { var ses146 = AudioManager._seBuffers; if (ses146 && ses146.length) pend146.push('se:' + ses146.length); } catch (e) {}
+              if (pend146.length) out.audioPend = pend146.join(',');
+            }
+          } catch (e) {}
+          // Build 146: the Health-missing names the CURRENT
+          // map references — its BGM/BGS/parallax/battlebacks
+          // plus the picture/audio names in its events'
+          // commands (231 Show Picture, 241/245/249/250
+          // Play BGM/BGS/ME/SE), intersected with the
+          // injected missing sets, capped at 8. Empty when
+          // nothing is known missing or the map is clean.
+          // Runs once per 10 s heap poll; the scan is bounded
+          // by the map's own event/command counts.
+          try {
+            var mm146 = [];
+            var am146 = {}, pm146 = {};
+            try { var a146 = window.__iosrpgmMissingAudio || []; for (var ai = 0; ai < a146.length; ai++) am146[String(a146[ai])] = true; } catch (e) {}
+            try { var p146 = window.__iosrpgmMissingPictures || []; for (var pi146 = 0; pi146 < p146.length; pi146++) pm146[String(p146[pi146])] = true; } catch (e) {}
+            var dm146 = (typeof $dataMap !== 'undefined' && $dataMap) ? $dataMap : null;
+            if (dm146) {
+              var addMm146 = function (path) {
+                if ((am146[path] || pm146[path]) && mm146.indexOf(path) === -1 && mm146.length < 8) mm146.push(path);
+              };
+              try { if (dm146.bgm && dm146.bgm.name) addMm146('audio/bgm/' + dm146.bgm.name); } catch (e) {}
+              try { if (dm146.bgs && dm146.bgs.name) addMm146('audio/bgs/' + dm146.bgs.name); } catch (e) {}
+              try { if (dm146.parallaxName) addMm146('img/parallax/' + dm146.parallaxName); } catch (e) {}
+              try { if (dm146.battleback1Name) addMm146('img/battlebacks1/' + dm146.battleback1Name); } catch (e) {}
+              try { if (dm146.battleback2Name) addMm146('img/battlebacks2/' + dm146.battleback2Name); } catch (e) {}
+              if (dm146.events) {
+                for (var ei146 = 0; ei146 < dm146.events.length; ei146++) {
+                  var ev146 = dm146.events[ei146];
+                  if (!ev146 || !ev146.pages) continue;
+                  for (var pg146 = 0; pg146 < ev146.pages.length; pg146++) {
+                    var list146 = ev146.pages[pg146] && ev146.pages[pg146].list;
+                    if (!list146) continue;
+                    for (var ci146 = 0; ci146 < list146.length; ci146++) {
+                      var c146 = list146[ci146];
+                      if (!c146) continue;
+                      try {
+                        if (c146.code === 231 && c146.parameters && c146.parameters[1]) addMm146('img/pictures/' + c146.parameters[1]);
+                        else if (c146.code === 241 && c146.parameters && c146.parameters[0] && c146.parameters[0].name) addMm146('audio/bgm/' + c146.parameters[0].name);
+                        else if (c146.code === 245 && c146.parameters && c146.parameters[0] && c146.parameters[0].name) addMm146('audio/bgs/' + c146.parameters[0].name);
+                        else if (c146.code === 249 && c146.parameters && c146.parameters[0] && c146.parameters[0].name) addMm146('audio/me/' + c146.parameters[0].name);
+                        else if (c146.code === 250 && c146.parameters && c146.parameters[0] && c146.parameters[0].name) addMm146('audio/se/' + c146.parameters[0].name);
+                      } catch (e) {}
+                    }
+                  }
+                }
+              }
+            }
+            if (mm146.length) out.mapMissing = mm146.join('|');
+          } catch (e) {}
+        } catch (e) {}
         return JSON.stringify(out);
       } catch (e) { return JSON.stringify({ error: String(e) }); }
     })();
@@ -693,6 +812,37 @@ enum GameMemoryDiagnostics {
         /// 0 if protection holds) + bust reloads.
         let bustClearedRecent: Int?
         let bustReloaded: Int?
+        /// Build 146: interpreter state (nil when the engine
+        /// objects are not up yet, or the page predates build
+        /// 146). var100 is the story variable; intEv/intIdx
+        /// the map interpreter's event/index; intWait the
+        /// wait mode ('' = running, 'route' = move-route
+        /// wait, 'message' = message wait, 'wait' = timed
+        /// wait); intNext the current command's code (+ a
+        /// truncated parameter summary); the child fields
+        /// the child interpreter when one is running.
+        let var100: Int?
+        let mapId: Int?
+        let intEventId: Int?
+        let intIndex: Int?
+        let intWaitMode: String?
+        let intWaitCount: Int?
+        let intNextCode: Int?
+        let intNextSummary: String?
+        let intChildEventId: Int?
+        let intChildIndex: Int?
+        let intChildWaitMode: String?
+        let msgBusy: Bool?
+        let eventRunning: Bool?
+        let canMove: Bool?
+        let imgReady: Bool?
+        let audioPend: String?
+        /// Build 146: the Health-missing names the current
+        /// map references (its BGM/BGS/parallax/battlebacks
+        /// plus picture/audio names in its events' commands),
+        /// '|'-joined, capped at 8. Nil/empty when the map is
+        /// clean or nothing is known missing.
+        let mapMissing: String?
         /// Build 109: app-process memory at poll time, set by
         /// the caller (os_proc_available_memory + mach
         /// footprint) so the heap line carries measured
@@ -701,6 +851,75 @@ enum GameMemoryDiagnostics {
         var footMB: Double? = nil
         let at: Date
         var hasPerfMemory: Bool { usedMB != nil }
+
+        /// Build 146: interpreter state for the stuck detector.
+        /// `interpStuckKey` identifies one parked interpreter
+        /// position (map:event:index). `isStuckCandidate` is
+        /// true when an event is running, the game is not in a
+        /// message/choice, and the interpreter is not in a
+        /// timed wait — i.e. the index should be advancing, so
+        /// the same key at two polls 10 s apart means it is
+        /// parked.
+        var interpStuckKey: String? {
+            guard let mapId, let ev = intEventId, let idx = intIndex else { return nil }
+            return "\(mapId):\(ev):\(idx)"
+        }
+        var isStuckCandidate: Bool {
+            guard eventRunning == true, msgBusy != true else { return false }
+            // A timed wait ('wait' with a remaining count) is
+            // normal — the interpreter resumes on its own.
+            if intWaitMode == "wait", (intWaitCount ?? 0) > 0 { return false }
+            return interpStuckKey != nil
+        }
+
+        /// Build 146: one-line stuck dump for the persistent
+        /// diagnostics file.
+        func stuckDumpLine() -> String {
+            var parts: [String] = ["stuck detector:"]
+            if let mapId { parts.append("map=\(mapId)") }
+            if let v = var100 { parts.append("var100=\(v)") }
+            if let ev = intEventId { parts.append("ev=\(ev)") }
+            if let idx = intIndex { parts.append("idx=\(idx)") }
+            if let w = intWaitMode { parts.append("wait=\(w)") }
+            if let wc = intWaitCount { parts.append("wc=\(wc)") }
+            if let cev = intChildEventId, let cidx = intChildIndex {
+                parts.append("child=\(cev):\(cidx)/\(intChildWaitMode ?? "?")")
+            }
+            parts.append("msg=\(msgBusy == true ? 1 : 0)")
+            parts.append("run=\(eventRunning == true ? 1 : 0)")
+            parts.append("canMove=\(canMove == true ? 1 : 0)")
+            if let next = intNextCode {
+                parts.append("next=\(next)\(GameMemoryDiagnostics.nextCommandName(next))")
+            }
+            if let summary = intNextSummary, !summary.isEmpty {
+                parts.append("nextParams=\(summary)")
+            }
+            if let ready = imgReady { parts.append("imgReady=\(ready ? 1 : 0)") }
+            if let pend = audioPend, !pend.isEmpty { parts.append("audioPend=\(pend)") }
+            if let mm = mapMissing, !mm.isEmpty { parts.append("mapMissing=\(mm)") }
+            return parts.joined(separator: " ")
+        }
+    }
+
+    /// Build 146: short names for the event commands the stuck
+    /// detector is most likely to land on.
+    private static func nextCommandName(_ code: Int) -> String {
+        switch code {
+        case 101: return "(Show Text)"
+        case 102: return "(Show Choices)"
+        case 201: return "(Transfer Player)"
+        case 205: return "(Set Move Route)"
+        case 230: return "(Wait)"
+        case 231: return "(Show Picture)"
+        case 232: return "(Move Picture)"
+        case 241: return "(Play BGM)"
+        case 245: return "(Play BGS)"
+        case 249: return "(Play ME)"
+        case 250: return "(Play SE)"
+        case 355: return "(Script)"
+        case 356: return "(Plugin Command)"
+        default: return ""
+        }
     }
 
     /// Parse the script's JSON string into a Reading. Nil when
@@ -833,6 +1052,23 @@ enum GameMemoryDiagnostics {
             isReadyRetryFailed: count("isReadyRetryFailed"),
             bustClearedRecent: count("bustClearedRecent"),
             bustReloaded: count("bustReloaded"),
+            var100: count("var100"),
+            mapId: count("mapId"),
+            intEventId: count("intEv"),
+            intIndex: count("intIdx"),
+            intWaitMode: str("intWait"),
+            intWaitCount: count("intWaitCount"),
+            intNextCode: count("intNext"),
+            intNextSummary: str("intNextSummary"),
+            intChildEventId: count("intChildEv"),
+            intChildIndex: count("intChildIdx"),
+            intChildWaitMode: str("intChildWait"),
+            msgBusy: (json["msgBusy"] as? NSNumber).map { $0.intValue != 0 },
+            eventRunning: (json["evRunning"] as? NSNumber).map { $0.intValue != 0 },
+            canMove: (json["canMove"] as? NSNumber).map { $0.intValue != 0 },
+            imgReady: (json["imgReady"] as? NSNumber).map { $0.intValue != 0 },
+            audioPend: str("audioPend"),
+            mapMissing: str("mapMissing"),
             at: date
         )
     }
@@ -899,6 +1135,11 @@ enum GameMemoryDiagnostics {
         let regPxDelta = abs((reading.registryPx ?? 0) - (last.registryPx ?? 0))
         let stopChanged = reading.sweepStop != last.sweepStop
         if managedDelta >= 10 || destroyedDelta >= 10 || texPxDelta >= 10_000_000 || canvasFreedDelta >= 10 || imagesFreedDelta >= 10 || hotDelta >= 5 || hotPxDelta >= 5_000_000 || gcIdleChanged || guardSkippedDelta >= 10 || decodedDelta >= 10 || canvasDelta >= 10 || drawnDelta >= 10 || regPxDelta >= 50_000_000 || stopChanged { return true }
+        // Build 146: a map entry is worth a line on its own —
+        // the heap line now carries the interpreter fragment,
+        // so every map entry lands in the log with var100,
+        // the interpreter's event/index/wait, and canMove.
+        if reading.mapId != last.mapId { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -927,8 +1168,9 @@ enum GameMemoryDiagnostics {
     /// live/skipped, sync eviction in the last 30 s).
     static func describe(_ reading: Reading) -> String {
         let stores = storesFragment(reading)
+        let interp = interpFragment(reading)
         if let used = reading.usedMB, let total = reading.totalMB, let limit = reading.limitMB {
-            return "used=\(formatMB(used))MB total=\(formatMB(total))MB limit=\(formatMB(limit))MB" + stores
+            return "used=\(formatMB(used))MB total=\(formatMB(total))MB limit=\(formatMB(limit))MB" + stores + interp
         }
         var parts: [String] = []
         if let images = reading.images { parts.append("document.images=\(images)") }
@@ -936,7 +1178,35 @@ enum GameMemoryDiagnostics {
         if let pixels = reading.cachePixels { parts.append("cacheNominalPx=\(pixels)") }
         if let reserved = reading.cacheReserved { parts.append("cacheReserved=\(reserved)") }
         let base = parts.isEmpty ? "no heap data" : parts.joined(separator: " ") + " (performance.memory unavailable)"
-        return base + stores
+        return base + stores + interp
+    }
+
+    /// Build 146: the interpreter fragment, appended (leading
+    /// space) when the engine is on a map — var100, the map
+    /// interpreter's event/index/wait, message/event-running
+    /// state, whether the player can move, and the next
+    /// command's code. Empty when the engine objects are not
+    /// up yet (title/boot), so early lines stay short.
+    private static func interpFragment(_ reading: Reading) -> String {
+        guard let mapId = reading.mapId else { return "" }
+        var parts: [String] = ["interp"]
+        parts.append("map=\(mapId)")
+        if let v = reading.var100 { parts.append("var100=\(v)") }
+        if let ev = reading.intEventId { parts.append("ev=\(ev)") }
+        if let idx = reading.intIndex { parts.append("idx=\(idx)") }
+        if let w = reading.intWaitMode { parts.append("wait=\(w)") }
+        if let wc = reading.intWaitCount { parts.append("wc=\(wc)") }
+        if let cev = reading.intChildEventId, let cidx = reading.intChildIndex {
+            parts.append("child=\(cev):\(cidx)/\(reading.intChildWaitMode ?? "?")")
+        }
+        if let msg = reading.msgBusy { parts.append("msg=\(msg ? 1 : 0)") }
+        if let run = reading.eventRunning { parts.append("run=\(run ? 1 : 0)") }
+        if let cm = reading.canMove { parts.append("canMove=\(cm ? 1 : 0)") }
+        if let next = reading.intNextCode { parts.append("next=\(next)") }
+        if let ready = reading.imgReady { parts.append("imgReady=\(ready ? 1 : 0)") }
+        if let pend = reading.audioPend, !pend.isEmpty { parts.append("audioPend=\(pend)") }
+        if let mm = reading.mapMissing, !mm.isEmpty { parts.append("mapMissing=\(mm)") }
+        return " " + parts.joined(separator: " ")
     }
 
     /// The live-stores fragment, appended (leading space) when

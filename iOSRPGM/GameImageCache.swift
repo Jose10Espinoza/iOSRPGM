@@ -3066,6 +3066,41 @@ enum GameImageCache {
         return String(folder || '') + '\n' + String(filename || '');
       }
 
+      // Build 146: missing-asset substitution. The injected
+      // window.__iosrpgmMissingPictures array (display paths,
+      // "img/pictures/Foo") is the Health check's full missing
+      // list, injected at document start before this script.
+      // A loadBitmap for a missing name never attempts the
+      // load: the caller gets the engine's shared empty bitmap
+      // (the same object loadEmptyBitmap() returns for a blank
+      // slot) and one evictlog line names the substitution.
+      // The lookup is built lazily on first use; an absent or
+      // empty set means "nothing known missing" — every load
+      // passes through, exactly as before.
+      var missingPictureSet146 = null;
+      var missingPictureLogged146 = {};
+      function missingPictureDisplayPath146(folder, filename) {
+        var f = String(folder || '');
+        if (f && f.charAt(f.length - 1) !== '/') f += '/';
+        return f + String(filename || '');
+      }
+      function isMissingPicture146(folder, filename) {
+        try {
+          if (!filename) return false;
+          if (missingPictureSet146 === null) {
+            missingPictureSet146 = {};
+            var arr = null;
+            try { arr = window.__iosrpgmMissingPictures; } catch (e) {}
+            if (arr && arr.length) {
+              for (var i = 0; i < arr.length; i++) {
+                try { missingPictureSet146[String(arr[i])] = true; } catch (e) {}
+              }
+            }
+          }
+          return !!missingPictureSet146[missingPictureDisplayPath146(folder, filename)];
+        } catch (e) { return false; }
+      }
+
       function cacheStatsText() {
         try {
           var s = window.__iosrpgmCacheStats();
@@ -7808,6 +7843,22 @@ enum GameImageCache {
             return rr;
           };
           im.loadBitmap = function (folder, filename, hue, smooth) {
+            // Build 146: missing-asset substitution — a missing
+            // name never reaches the engine loader (no request,
+            // no error/retry flow, no registry/hot accounting):
+            // the shared empty bitmap stands in, exactly as for
+            // a blank slot. Falls through to the original loader
+            // when no empty-bitmap helper exists (very old engine).
+            try {
+              if (isMissingPicture146(folder, filename)) {
+                var __mp146 = missingPictureDisplayPath146(folder, filename);
+                if (!missingPictureLogged146[__mp146]) {
+                  missingPictureLogged146[__mp146] = true;
+                  try { send('evictlog', 'picture missing: ' + __mp146 + ' substituted'); } catch (e) {}
+                }
+                try { if (typeof im.loadEmptyBitmap === 'function') return im.loadEmptyBitmap(); } catch (e) {}
+              }
+            } catch (e) {}
             try { lastLoad[fileKey(folder, filename)] = Date.now(); } catch (e) {}
             // Build 133: per-scene burst accounting (peak
             // images/s + loads per scene) and the
@@ -7897,6 +7948,12 @@ enum GameImageCache {
             var origLoadPicture = im.loadPicture;
             var wrappedLoadPicture = function (filename, hue) {
               var pb = origLoadPicture.apply(this, arguments);
+              // Build 146: a substituted load returns the shared
+              // empty bitmap — never tag it with a picture name
+              // or a load stamp (it is one object for every
+              // blank/missing picture; tagging it would corrupt
+              // the owner tag and the sweep's recency rules).
+              try { if (isSharedEmptyBitmap(pb)) return pb; } catch (e) {}
               try { tagPictureBitmap(pb, filename); } catch (e) {}
               return pb;
             };
@@ -7907,6 +7964,8 @@ enum GameImageCache {
             var origReservePicture = im.reservePicture;
             var wrappedReservePicture = function (filename, hue, reservationId) {
               var rb = origReservePicture.apply(this, arguments);
+              // Build 146: same shared-empty guard as loadPicture.
+              try { if (isSharedEmptyBitmap(rb)) return rb; } catch (e) {}
               try { tagPictureBitmap(rb, filename); } catch (e) {}
               return rb;
             };

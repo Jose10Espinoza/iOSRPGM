@@ -485,6 +485,14 @@ final class GamePlayer: ObservableObject {
     /// logged one, so a slow climb still shows).
     private var lastHeapReading: GameMemoryDiagnostics.Reading?
     private var lastLoggedHeapReading: GameMemoryDiagnostics.Reading?
+    /// Build 146 — stuck detector state: the interpreter key
+    /// (map:event:index) of the last heap poll and when it was
+    /// first seen, plus the key already dumped (one dump per
+    /// stuck, so a long stuck does not repeat every 10 s).
+    /// Nil when no interpreter is running on the last poll.
+    private var lastInterpKey: String?
+    private var lastInterpKeySince: Date?
+    private var stuckDumpedKey: String?
     /// Logged once when performance.memory turns out to be
     /// undefined in this web view (then the fallback counts are
     /// used instead).
@@ -848,6 +856,27 @@ final class GamePlayer: ObservableObject {
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
+        // Build 146: missing-asset substitution sets (see
+        // GameHealthCheck.missingSetsForSubstitution) — injected
+        // at document start BEFORE the image-cache /
+        // crash-diagnostics scripts that read them, as
+        // window.__iosrpgmMissingAudio / __iosrpgmMissingPictures
+        // (display paths: "audio/bgm/Foo", "img/pictures/Bar").
+        // JSONEncoder, never JSONSerialization for a top-level
+        // value (build 36). Empty arrays mean "nothing known
+        // missing": the wraps pass everything through, as before.
+        let missing146 = GameHealthCheck.missingSetsForSubstitution(game: game)
+        if let audioData = try? JSONEncoder().encode(missing146.audio),
+           let audioJSON = String(data: audioData, encoding: .utf8),
+           let picData = try? JSONEncoder().encode(missing146.pictures),
+           let picJSON = String(data: picData, encoding: .utf8) {
+            config.userContentController.addUserScript(WKUserScript(
+                source: Self.wrappedScript("missing-assets", "window.__iosrpgmMissingAudio = \(audioJSON); window.__iosrpgmMissingPictures = \(picJSON);"),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+        }
+        DebugLog.log("missing-assets injected game=\"\(game.folderName)\" audio=\(missing146.audio.count) pictures=\(missing146.pictures.count) source=\(missing146.source)")
         config.userContentController.addUserScript(WKUserScript(
             source: Self.wrappedScript("image-cache", GameImageCache.script),
             injectionTime: .atDocumentStart,
@@ -1636,6 +1665,10 @@ final class GamePlayer: ObservableObject {
             reading.availMB = self.currentMemorySample().availableMB
             reading.footMB = GameMemoryDiagnostics.currentFootprintMB()
             self.lastHeapReading = reading
+            // Build 146: stuck detector — the interpreter index
+            // unchanged across two 10 s polls while an event is
+            // running (see checkStuckDetector).
+            self.checkStuckDetector(reading: reading)
             if !reading.hasPerfMemory, !self.perfMemoryUnavailableLogged {
                 self.perfMemoryUnavailableLogged = true
                 DebugLog.log("memory heap: performance.memory unavailable in this web view — falling back to image counts")
@@ -1654,6 +1687,37 @@ final class GamePlayer: ObservableObject {
                 DebugLog.log(heapLine)
                 DebugLog.logError(heapLine)
             }
+        }
+    }
+
+    /// Build 146: stuck detector, driven by the 10 s heap poll.
+    /// Polls are 10 s apart, so the same interpreter key at two
+    /// consecutive polls means the index has not moved for
+    /// >= 10 s. Fires only for a stuck candidate (an event is
+    /// running, the game is not in a message/choice, and the
+    /// interpreter is not in a timed wait — see
+    /// Reading.isStuckCandidate). A parked interpreter that
+    /// resumes resets the state; a new stuck dumps once. The
+    /// dump rides the persistent diagnostics file (logDiag),
+    /// not the capped JS channel, so it survives the session.
+    private func checkStuckDetector(reading: GameMemoryDiagnostics.Reading) {
+        guard reading.isStuckCandidate, let key = reading.interpStuckKey else {
+            lastInterpKey = nil
+            lastInterpKeySince = nil
+            stuckDumpedKey = nil
+            return
+        }
+        if key == lastInterpKey {
+            if let since = lastInterpKeySince,
+               Date().timeIntervalSince(since) >= 10,
+               stuckDumpedKey != key {
+                stuckDumpedKey = key
+                DebugLog.logDiag(reading.stuckDumpLine())
+            }
+        } else {
+            lastInterpKey = key
+            lastInterpKeySince = Date()
+            stuckDumpedKey = nil
         }
     }
 
