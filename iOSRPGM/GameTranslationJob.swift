@@ -194,8 +194,12 @@ final class GameTranslationJob: ObservableObject {
         if TranslationError.unableToIdentifyLanguage ~= error {
             return "the source language couldn't be identified (the translation was started without a known source language)"
         }
-        if TranslationError.notInstalled ~= error {
-            return "the language model isn't installed — download it in Settings → Apps → Translate → Downloaded Languages, then retry"
+        // notInstalled only exists in iOS 26+ — gate it, or the
+        // iOS-18 build fails to compile.
+        if #available(iOS 26, *) {
+            if TranslationError.notInstalled ~= error {
+                return "the language model isn't installed — download it in Settings → Apps → Translate → Downloaded Languages, then retry"
+            }
         }
         if TranslationError.unsupportedLanguagePairing ~= error {
             return "this language pair isn't supported"
