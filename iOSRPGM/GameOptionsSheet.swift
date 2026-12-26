@@ -277,6 +277,10 @@ struct GameSettingsSheet: View {
     @State private var showPhotoCoverPicker = false
     @State private var showFolderCoverBrowser = false
     @State private var coverMessage: String?
+    /// Build 147: the stored translation state for this game, and
+    /// whether the Translate sheet is open.
+    @State private var translationState: GameTranslationState?
+    @State private var showTranslate = false
 
     var body: some View {
         NavigationStack {
@@ -286,6 +290,7 @@ struct GameSettingsSheet: View {
                     displayCard
                     coverCard
                     mediaCard
+                    translationCard
                     if let errorMessage {
                         Text(errorMessage)
                             .font(.caption)
@@ -369,6 +374,79 @@ struct GameSettingsSheet: View {
             Text("Off (default): the game is fitted to the screen with bars on the sides — nothing is cropped. On: the game is resized to fill the whole screen edge to edge, so more of the map shows instead of black bars. Takes effect when the game is next opened. On some games the title picture or a full-height portrait can be cropped at the edges when it is on.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: - Translation (build 147)
+
+    /// Play this game in English: the status of its translation,
+    /// the per-game toggle once a translation exists, and the
+    /// button that opens the Translate sheet. The toggle takes
+    /// effect the next time the game is opened — nothing here
+    /// touches a running game.
+    private var translationCard: some View {
+        card(title: "Translation", description: "Play this game in English.") {
+            switch translationState?.status {
+            case .translated:
+                if let state = translationState {
+                    Text("Translated to English — \(state.translatedStrings) lines in \(state.fileCount) files.")
+                    Toggle("Play in English", isOn: Binding(
+                        get: { translationState?.enabled ?? false },
+                        set: { newValue in
+                            GameTranslationStore.setEnabled(newValue, for: game)
+                            translationState = GameTranslationStore.load(game: game)
+                        }
+                    ))
+                    Text("Takes effect the next time you open the game. Switching it off plays the original text again — instantly, nothing is re-translated.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            case .scanned where (translationState?.stringCount ?? 0) > 0:
+                if let state = translationState {
+                    Text("This game looks like \(state.detectedLanguage ?? "a non-English language") — \(state.stringCount) lines of text in \(state.fileCount) files.")
+                }
+                Button {
+                    showTranslate = true
+                } label: {
+                    Label("Translate to English…", systemImage: "character.bubble")
+                }
+            case .scanned:
+                Text("This game looks like it's already in English — no text to translate.")
+                    .foregroundStyle(.secondary)
+            case .failed:
+                Text(translationState?.errorMessage ?? "Translation failed.")
+                    .foregroundStyle(.red)
+                Button {
+                    showTranslate = true
+                } label: {
+                    Label("Try translating again", systemImage: "character.bubble")
+                }
+            case .translating:
+                Text("A translation is in progress — open the Translate sheet to see it.")
+                    .foregroundStyle(.secondary)
+                Button {
+                    showTranslate = true
+                } label: {
+                    Label("Open translation", systemImage: "character.bubble")
+                }
+            default:
+                Text("Not checked yet — open the Translate sheet to check this game for non-English text.")
+                    .foregroundStyle(.secondary)
+                Button {
+                    showTranslate = true
+                } label: {
+                    Label("Check for non-English text", systemImage: "character.bubble")
+                }
+            }
+            SettingsCardDivider()
+            Text("Literal machine translation with no glossary — character and place names and game-specific terms can come out literal or inconsistent. Text baked into images, plugin text and voice lines are not translated. The language model downloads once before the first translation (a few hundred MB, on Wi-Fi). Needs iOS 18 or later.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .sheet(isPresented: $showTranslate, onDismiss: {
+            translationState = GameTranslationStore.load(game: game)
+        }) {
+            TranslateGameSheet(game: game)
         }
     }
 
@@ -503,6 +581,8 @@ struct GameSettingsSheet: View {
             pluginsLoadFailed = true
         }
         turnedOffCount = PluginCompatibilityStore.records(for: game).values.filter { $0.autoDisabled }.count
+        // Build 147: the translation state for the card.
+        translationState = GameTranslationStore.load(game: game)
     }
 
     /// Convert this game's media in place (same single pass a

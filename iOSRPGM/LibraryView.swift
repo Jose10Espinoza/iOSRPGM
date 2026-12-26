@@ -93,6 +93,10 @@ struct LibraryView: View {
     /// opens the game's Plugins manager to the reasons.
     @State private var importSummary: String?
     @State private var importSummaryGame: GameInfo?
+    /// Build 147: whether the import summary carries a translation
+    /// offer — the alert then shows a Translate… button that opens
+    /// Game Settings for the game.
+    @State private var importSummaryOffersTranslation = false
 
     /// Deep grey-black, the dark theme. In light
     /// mode (dark mode off in Settings) the system background is
@@ -328,14 +332,27 @@ struct LibraryView: View {
             "Plugin compatibility",
             isPresented: Binding(
                 get: { importSummary != nil },
-                set: { if !$0 { importSummary = nil } }
+                set: { if !$0 { importSummary = nil; importSummaryOffersTranslation = false } }
             )
         ) {
             Button("Open Plugins") {
                 if let game = importSummaryGame { pluginsGame = game }
                 importSummary = nil
+                importSummaryOffersTranslation = false
             }
-            Button("OK", role: .cancel) { importSummary = nil }
+            // Build 147: when the import found non-English text,
+            // offer the Translate sheet (in Game Settings) directly.
+            if importSummaryOffersTranslation {
+                Button("Translate…") {
+                    if let game = importSummaryGame { settingsGame = game }
+                    importSummary = nil
+                    importSummaryOffersTranslation = false
+                }
+            }
+            Button("OK", role: .cancel) {
+                importSummary = nil
+                importSummaryOffersTranslation = false
+            }
         } message: {
             Text(importSummary ?? "")
         }
@@ -984,6 +1001,7 @@ struct LibraryView: View {
                     library.refresh()
                     if let summary = result.summaryText {
                         importSummaryGame = library.games.first { $0.folderName == result.folderName }
+                        importSummaryOffersTranslation = result.translationScan?.isNonEnglish == true
                         importSummary = summary
                     }
                 }
@@ -1030,6 +1048,7 @@ struct LibraryView: View {
                     library.refresh()
                     if let summary = result.summaryText {
                         importSummaryGame = library.games.first { $0.folderName == result.folderName }
+                        importSummaryOffersTranslation = result.translationScan?.isNonEnglish == true
                         importSummary = summary
                     }
                 }
@@ -1085,6 +1104,7 @@ struct LibraryView: View {
                     library.refresh()
                     if let summary = result.summaryText {
                         importSummaryGame = library.games.first { $0.folderName == result.folderName }
+                        importSummaryOffersTranslation = result.translationScan?.isNonEnglish == true
                         importSummary = summary
                     }
                 }

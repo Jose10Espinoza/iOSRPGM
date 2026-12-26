@@ -65,14 +65,22 @@ final class LocalGameServer {
     /// this engine's global mods), resolved once when the server
     /// is created — mods apply the next time the game loads.
     private let modFolders: [(name: String, url: URL)]
+    /// Build 147: whether this game's English translation is
+    /// switched on, resolved once when the server is created —
+    /// like mods, the toggle applies the next time the game loads.
+    private let translationEnabled: Bool
     /// Mod-override lines logged once per path per session (the
     /// same pattern as the plugin-repair / viewport-rewrite logs).
     private var loggedModOverridePaths = Set<String>()
+    /// Build 147: translation-override lines, same pattern —
+    /// one line per path per session.
+    private var loggedTranslationOverridePaths = Set<String>()
 
     init(root: URL, game: GameInfo) {
         self.root = root.standardizedFileURL
         self.game = game
         self.modFolders = ModStore.enabledModFolders(for: game)
+        self.translationEnabled = GameTranslationStore.isEnabled(for: game)
     }
 
     /// Start listening. Calls completion exactly once, on the main
@@ -495,10 +503,28 @@ final class LocalGameServer {
         // folder is never touched; the override is serve-time
         // only. Logged once per path per session, so the log is
         // not flooded by a frame that loads every second.
+        // Build 147: a mod wins over a translation (a deliberate
+        // replacement beats the translated file), so the
+        // translation branch only runs when no mod matched.
         if let override = ModStore.overrideURL(for: relative, from: modFolders) {
             fileURL = override.url
             if loggedModOverridePaths.insert(relative).inserted {
                 DebugLog.log("mod \"\(override.modName)\" overrides \"\(relative)\"")
+            }
+        } else if translationEnabled,
+                  let translated = GameTranslationStore.translatedURL(for: relative, game: game),
+                  FileManager.default.fileExists(atPath: translated.path) {
+            // Build 147: translation — the translated data file
+            // replaces the original at the same relative path.
+            // Only data/*.json requests are eligible, and only
+            // when the translated file actually exists — otherwise
+            // the original is served, so a partial translation
+            // can never mix in. Same serve-time-only pattern as
+            // the mod override above; the game folder is never
+            // touched.
+            fileURL = translated
+            if loggedTranslationOverridePaths.insert(relative).inserted {
+                DebugLog.log("translation overrides \"\(relative)\"")
             }
         }
         // A directory request serves its index.html.

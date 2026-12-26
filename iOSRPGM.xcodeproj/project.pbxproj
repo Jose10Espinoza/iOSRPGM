@@ -60,6 +60,9 @@
 		84185581E45575FB0369434C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1EBC2402BE7BAD856C54430B /* Assets.xcassets */; };
 		B77112B234C8FF6B7CC4446B /* PluginManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */; };
 		281978EA2725364D7E3402CE /* GameOptionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */; };
+		675E375F235E48E39128C0EF /* GameTranslation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B72DCCFF621245EBA2E72B4D /* GameTranslation.swift */; };
+		C98E79834C8344F0A8B63146 /* GameTranslationJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = B594FA6391EB4B2E9745C2E6 /* GameTranslationJob.swift */; };
+		433B83326D634EA6B3514023 /* GameTranslationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 112ABBD3B97A4E5EBE75ED2A /* GameTranslationView.swift */; };
 		D0BF054CD1DB64B3C5A20695 /* GameAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C7737AAD5868F233F3EC17D /* GameAudio.swift */; };
 		58CFEEAC297443958D08169E /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58ECAF7E6E6547F4AE0D030E /* AppSettings.swift */; };
 		F501768ECD118C9FFC515505 /* AppBuildInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = D57A6F286534D9BD4C5C7261 /* AppBuildInfo.swift */; };
@@ -335,6 +338,9 @@
 		1EBC2402BE7BAD856C54430B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginManager.swift; sourceTree = "<group>"; };
 		DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameOptionsSheet.swift; sourceTree = "<group>"; };
+		B72DCCFF621245EBA2E72B4D /* GameTranslation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameTranslation.swift; sourceTree = "<group>"; };
+		B594FA6391EB4B2E9745C2E6 /* GameTranslationJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameTranslationJob.swift; sourceTree = "<group>"; };
+		112ABBD3B97A4E5EBE75ED2A /* GameTranslationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameTranslationView.swift; sourceTree = "<group>"; };
 		5C7737AAD5868F233F3EC17D /* GameAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameAudio.swift; sourceTree = "<group>"; };
 		58ECAF7E6E6547F4AE0D030E /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		D57A6F286534D9BD4C5C7261 /* AppBuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBuildInfo.swift; sourceTree = "<group>"; };
@@ -682,6 +688,9 @@
 			BA347DAAB2437FC37E1F9A3A /* LocalGameServer.swift */,
 			B64F9C60CC62DF74DDD88F1C /* PluginManager.swift */,
 			DE576E19A1B3D01C0856A45B /* GameOptionsSheet.swift */,
+			B72DCCFF621245EBA2E72B4D /* GameTranslation.swift */,
+			B594FA6391EB4B2E9745C2E6 /* GameTranslationJob.swift */,
+			112ABBD3B97A4E5EBE75ED2A /* GameTranslationView.swift */,
 			5C7737AAD5868F233F3EC17D /* GameAudio.swift */,
 			58ECAF7E6E6547F4AE0D030E /* AppSettings.swift */,
 			D57A6F286534D9BD4C5C7261 /* AppBuildInfo.swift */,
@@ -1330,6 +1339,9 @@
 			4EC862208AD1B8FB54BC0892 /* LocalGameServer.swift in Sources */,
 			B77112B234C8FF6B7CC4446B /* PluginManager.swift in Sources */,
 			281978EA2725364D7E3402CE /* GameOptionsSheet.swift in Sources */,
+			675E375F235E48E39128C0EF /* GameTranslation.swift in Sources */,
+			C98E79834C8344F0A8B63146 /* GameTranslationJob.swift in Sources */,
+			433B83326D634EA6B3514023 /* GameTranslationView.swift in Sources */,
 			D0BF054CD1DB64B3C5A20695 /* GameAudio.swift in Sources */,
 			58CFEEAC297443958D08169E /* AppSettings.swift in Sources */,
 			F501768ECD118C9FFC515505 /* AppBuildInfo.swift in Sources */,

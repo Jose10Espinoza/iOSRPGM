@@ -46,6 +46,12 @@ enum GameImporter {
         /// accept a defaulted property passed explicitly, so every
         /// construction site passes it.)
         let keybinds: KeybindDetectionReport
+        /// Build 147: the import-time translation scan (how much
+        /// non-English text this game has). Nil when the scan
+        /// didn't run — the summary just omits the line.
+        /// (Same memberwise-initializer rule as keybinds: every
+        /// construction site passes it.)
+        let translationScan: GameTranslationExtractor.Scan?
 
         /// The import summary shown in the library alert, if
         /// anything is worth telling Jose: the plugin report,
@@ -64,6 +70,12 @@ enum GameImporter {
             if !keybinds.added.isEmpty {
                 let keys = keybinds.added.map { KeyBindings.keyLabel(for: $0.keyCode) }.joined(separator: ", ")
                 parts.append("Game keys found in this game's plugins and added to the gamepad: \(keys).")
+            }
+            // Build 147: when the game looks non-English, say so
+            // and point at the Translate sheet — the offer is the
+            // import-time moment for this feature.
+            if let scan = translationScan, scan.isNonEnglish {
+                parts.append("This game appears to be in \(scan.detectedLanguage ?? "a non-English language") — \(scan.stringCount) lines of text in \(scan.fileCount) files. To play it in English, open the game, tap Game Settings, then Translation.")
             }
             return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
         }
@@ -131,7 +143,8 @@ enum GameImporter {
             let compatibility = await checkCompatibility(game: game, progress: progress)
             let keybinds = detectKeybinds(game: game, progress: progress)
             runHealthCheck(game: game, progress: progress)
-            return ImportResult(folderName: sourceURL.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
+            let translationScan = scanAndStoreTranslation(game: game)
+            return ImportResult(folderName: sourceURL.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds, translationScan: translationScan)
         }
         guard let gameRoot = GameLibrary.gameRoot(for: sourceURL) else {
             throw ImportError.noIndexInFolder
@@ -157,7 +170,8 @@ enum GameImporter {
         let compatibility = await checkCompatibility(game: game, progress: progress)
         let keybinds = detectKeybinds(game: game, progress: progress)
         runHealthCheck(game: game, progress: progress)
-        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
+        let translationScan = scanAndStoreTranslation(game: game)
+        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds, translationScan: translationScan)
     }
 
     /// Import `archiveURL` — the picked file itself, read in place
@@ -330,7 +344,8 @@ enum GameImporter {
         let compatibility = await checkCompatibility(game: game, progress: progress)
         let keybinds = detectKeybinds(game: game, progress: progress)
         runHealthCheck(game: game, progress: progress)
-        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds)
+        let translationScan = scanAndStoreTranslation(game: game)
+        return ImportResult(folderName: destination.lastPathComponent, compatibility: compatibility, bootCheck: bootCheck, keybinds: keybinds, translationScan: translationScan)
     }
 
     // MARK: - Game update (build 78)
@@ -414,8 +429,13 @@ enum GameImporter {
         )
         let compatibility = await checkCompatibility(game: updatedGame, progress: progress)
         runHealthCheck(game: updatedGame, progress: progress)
+        // Build 147: the folder swap discarded the old version's
+        // data-en/ folder, so the old translation is gone with
+        // it — re-scan the new version's data so the state (and
+        // the import summary) matches what is actually on disk.
+        let translationScan = scanAndStoreTranslation(game: updatedGame)
         DebugLog.log("update game=\"\(game.folderName)\" ok — saves, favorite, custom cover and plugin records kept")
-        return ImportResult(folderName: game.folderName, compatibility: compatibility, bootCheck: bootCheck, keybinds: .empty)
+        return ImportResult(folderName: game.folderName, compatibility: compatibility, bootCheck: bootCheck, keybinds: .empty, translationScan: translationScan)
     }
 
     /// Extract an archive into a fresh staging directory and
@@ -646,6 +666,31 @@ enum GameImporter {
         progress?("Checking game health…", "", 0, 0, "")
         let report = GameHealthCheck.check(game: game)
         GameHealthStore.save(report, for: game)
+    }
+
+    // MARK: - Translation scan (build 147)
+
+    /// Run the read-only translation scan on the finished game
+    /// folder and store the result, so the Translate sheet knows
+    /// how much non-English text the game has without re-scanning
+    /// and the import summary can offer the translation. Runs on
+    /// the import's background task, next to the health check.
+    /// Never fails the import: the scan only reads, and a failure
+    /// to store only means the sheet scans on first open.
+    private static func scanAndStoreTranslation(game: GameInfo) -> GameTranslationExtractor.Scan {
+        let scan = GameTranslationExtractor.scan(game: game)
+        var state = GameTranslationStore.load(game: game) ?? .empty
+        state.status = .scanned
+        state.detectedLanguage = scan.detectedLanguage
+        state.stringCount = scan.stringCount
+        state.fileCount = scan.fileCount
+        state.translatedStrings = 0
+        state.enabled = false
+        state.translatedAt = nil
+        state.errorMessage = nil
+        GameTranslationStore.save(state, for: game)
+        DebugLog.log("translation scan game=\"\(game.folderName)\" strings=\(scan.stringCount) files=\(scan.fileCount) language=\(scan.detectedLanguage ?? "none")")
+        return scan
     }
 
     // MARK: - Keybind detection (build 85)
