@@ -1713,11 +1713,48 @@ final class GamePlayer: ObservableObject {
                stuckDumpedKey != key {
                 stuckDumpedKey = key
                 DebugLog.logDiag(reading.stuckDumpLine())
+                // Build 149: unstuck — a route wait parked for a
+                // full 10 s with the player frozen is a wedged
+                // move route (the 411 restroom: event 12 ordered
+                // into an impassable tile; the interpreter
+                // survives a teleport because Game_Map.setup
+                // never resets it). Clear it with the engine's
+                // own Game_Interpreter.clear() — _list null (so
+                // isRunning() is false), _eventId/_index reset,
+                // _waitMode/_waitCount cleared, child cleared —
+                // so isEventRunning() is false and the player can
+                // move again. Only a route wait with a frozen
+                // player; anything else is dumped, never cleared.
+                if reading.intWaitMode == "route", reading.canMove == false {
+                    unstickInterpreter(reading: reading)
+                }
             }
         } else {
             lastInterpKey = key
             lastInterpKeySince = Date()
             stuckDumpedKey = nil
+        }
+    }
+
+    /// Build 149: clear a wedged map interpreter with the
+    /// engine's own Game_Interpreter.clear(). Called only from
+    /// checkStuckDetector for a confirmed route-wait park with a
+    /// frozen player. Logs the outcome to the persistent
+    /// diagnostics file so the device log proves it fired.
+    private func unstickInterpreter(reading: GameMemoryDiagnostics.Reading) {
+        let key = reading.interpStuckKey ?? "?"
+        let script = """
+        (function(){ try {
+          var ip = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._interpreter : null;
+          if (!ip) return 'no-interpreter';
+          if (typeof ip.clear !== 'function') return 'no-clear';
+          ip.clear();
+          return 'cleared';
+        } catch(e){ return 'error:' + e.message; } })()
+        """
+        webView.evaluateJavaScript(script) { result, _ in
+            let outcome = (result as? String) ?? "?"
+            DebugLog.logDiag("unstick: cleared interpreter key=\(key) wait=route canMove=0 result=\(outcome)")
         }
     }
 
