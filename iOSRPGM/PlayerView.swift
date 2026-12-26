@@ -1718,13 +1718,20 @@ final class GamePlayer: ObservableObject {
                 // move route (the 411 restroom: event 12 ordered
                 // into an impassable tile; the interpreter
                 // survives a teleport because Game_Map.setup
-                // never resets it). Clear it with the engine's
-                // own Game_Interpreter.clear() — _list null (so
-                // isRunning() is false), _eventId/_index reset,
-                // _waitMode/_waitCount cleared, child cleared —
-                // so isEventRunning() is false and the player can
-                // move again. Only a route wait with a frozen
-                // player; anything else is dumped, never cleared.
+                // never resets it). Build 150: SKIP the wedged
+                // move-route block (advance _index past the 205
+                // Set Move Route and its 505 continuations, clear
+                // _waitMode) instead of clearing the interpreter —
+                // the clear let the unconditional autorun
+                // re-trigger and wedge again (build 149 device
+                // test: unstuck fired, result=cleared, but the
+                // exit heap was back at 411:27:22 wait=route).
+                // Skipping lets the event continue to its next
+                // command (Play SE, Fadeout, player route,
+                // Transfer to 395), so the scene completes and
+                // the player ends up on 395 instead of looping.
+                // Only a route wait with a frozen player;
+                // anything else is dumped, never cleared.
                 if reading.intWaitMode == "route", reading.canMove == false {
                     unstickInterpreter(reading: reading)
                 }
@@ -1736,25 +1743,36 @@ final class GamePlayer: ObservableObject {
         }
     }
 
-    /// Build 149: clear a wedged map interpreter with the
-    /// engine's own Game_Interpreter.clear(). Called only from
-    /// checkStuckDetector for a confirmed route-wait park with a
-    /// frozen player. Logs the outcome to the persistent
-    /// diagnostics file so the device log proves it fired.
+    /// Build 149: clear a wedged map interpreter. Build 150:
+    /// SKIP the wedged move-route block instead — advance _index
+    /// past the 205 Set Move Route and its 505 continuations and
+    /// clear _waitMode, so the event continues to its next command
+    /// (the scene completes and transfers, instead of the
+    /// unconditional autorun re-triggering and wedging again).
+    /// Falls back to the engine's Game_Interpreter.clear() when
+    /// the current command is not a 205/505 block. Logs the
+    /// outcome to the persistent diagnostics file so the device
+    /// log proves it fired.
     private func unstickInterpreter(reading: GameMemoryDiagnostics.Reading) {
         let key = reading.interpStuckKey ?? "?"
         let script = """
         (function(){ try {
           var ip = (typeof $gameMap !== 'undefined' && $gameMap) ? $gameMap._interpreter : null;
           if (!ip) return 'no-interpreter';
-          if (typeof ip.clear !== 'function') return 'no-clear';
-          ip.clear();
-          return 'cleared';
+          if (!ip._list || ip._waitMode !== 'route') return 'not-route-wait';
+          var list = ip._list, i = ip._index, start = i;
+          while (i < list.length && (list[i].code === 205 || list[i].code === 505)) i++;
+          if (i > start) {
+            ip._index = i; ip._waitMode = ''; ip._waitCount = 0;
+            return 'skipped:' + start + '->' + i;
+          }
+          if (typeof ip.clear === 'function') { ip.clear(); return 'cleared-fallback'; }
+          return 'no-clear';
         } catch(e){ return 'error:' + e.message; } })()
         """
         webView.evaluateJavaScript(script) { result, _ in
             let outcome = (result as? String) ?? "?"
-            DebugLog.logDiag("unstick: cleared interpreter key=\(key) wait=route canMove=0 result=\(outcome)")
+            DebugLog.logDiag("unstick: skipped route key=\(key) wait=route canMove=0 result=\(outcome)")
         }
     }
 
