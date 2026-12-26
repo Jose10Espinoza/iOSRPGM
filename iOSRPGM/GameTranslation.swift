@@ -349,11 +349,11 @@ enum GameTranslationExtractor {
         }
     }
 
-    /// The detected language, display-only (the framework
-    /// auto-detects with a nil source — this label is never fed
-    /// to it). Kana only exists in Japanese, so any kana decides
-    /// Japanese; else Hangul decides Korean; else Han decides
-    /// Chinese. Nil when no CJK was found at all.
+    /// The detected language, display-only. Kana only exists in
+    /// Japanese, so any kana decides Japanese; else Hangul decides
+    /// Korean; else Han decides Chinese. Nil when no CJK was found
+    /// at all. The label is shown in the UI; the framework gets the
+    /// BCP-47 identifier from `languageIdentifier(for:)` instead.
     static func detectedLanguageLabel(for collected: [CollectedString]) -> String? {
         var kana = 0, hangul = 0, han = 0
         for occurrence in collected {
@@ -368,6 +368,23 @@ enum GameTranslationExtractor {
         if hangul > 0 { return "Korean" }
         if han > 0 { return "Chinese" }
         return nil
+    }
+
+    /// The BCP-47 identifier for a detected-language label
+    /// ("Japanese" → "ja", "Korean" → "ko", "Chinese" → "zh").
+    /// Build 148: the Translation framework's prepareTranslation()
+    /// cannot auto-detect from a nil source — it has no sample text
+    /// and throws unableToIdentifyLanguage — so the configuration
+    /// needs this concrete source. Nil for anything else (including
+    /// a nil label); the caller falls back to a nil source in that
+    /// case and the precise prepare error will name it.
+    static func languageIdentifier(for label: String?) -> String? {
+        switch label {
+        case "Japanese": return "ja"
+        case "Korean": return "ko"
+        case "Chinese": return "zh"
+        default: return nil
+        }
     }
 
     // MARK: - Plan + scan
@@ -473,8 +490,10 @@ struct GameTranslationState: Codable {
     }
 
     var status: Status = .notScanned
-    /// Display label only ("Japanese", "Korean", "Chinese") — the
-    /// framework auto-detects, this is never fed to it.
+    /// Display label ("Japanese", "Korean", "Chinese"). Build 148:
+    /// also the source for the Translation configuration, via
+    /// `GameTranslationExtractor.languageIdentifier(for:)` — the
+    /// framework's prepareTranslation() needs a concrete source.
     var detectedLanguage: String?
     /// Unique translatable segments found by the scan.
     var stringCount: Int = 0

@@ -198,15 +198,24 @@ private struct TranslateGameSheetContent: View {
 
     /// Start (or retry) the translation: reset the job's guard,
     /// then set (or invalidate) the configuration — either one
-    /// runs the task closure above.
+    /// runs the task closure above. Build 148: the configuration
+    /// carries the detected language as a CONCRETE source.
+    /// prepareTranslation() cannot auto-detect from a nil source —
+    /// it has no sample text and throws unableToIdentifyLanguage —
+    /// and the scan already knows the language, so pass it.
     private func startTranslation() {
         job.resetForRetry()
         taskStarted = false
         if configuration != nil {
             configuration?.invalidate()
         } else {
+            let sourceID = GameTranslationExtractor.languageIdentifier(for: state?.detectedLanguage)
+            if sourceID == nil {
+                DebugLog.log("translation: no detected language for \"\(game.folderName)\" — starting with an auto-detect source (prepare may fail)")
+            }
             configuration = TranslationSession.Configuration(
-                source: nil, target: Locale.Language(identifier: "en"))
+                source: sourceID.map { Locale.Language(identifier: $0) },
+                target: Locale.Language(identifier: "en"))
         }
     }
 

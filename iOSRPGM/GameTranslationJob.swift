@@ -172,13 +172,41 @@ final class GameTranslationJob: ObservableObject {
         DebugLog.log("translation game=\"\(game.folderName)\" done strings=\(total) files=\(plan.files.count) language=\(plan.detectedLanguage ?? "?")")
     }
 
-    /// The language-model download was declined or failed before
-    /// any translation ran (the `prepareTranslation()` call in the
+    /// The language model couldn't be prepared before any
+    /// translation ran (the `prepareTranslation()` call in the
     /// task closure). Same shape as a run failure, but nothing was
     /// translated at all — the state goes to failed with the
-    /// reason, and the sheet offers a retry.
+    /// reason, and the sheet offers a retry. Build 148: the reason
+    /// names the actual TranslationError case instead of guessing
+    /// a declined download (that guess was wrong on build 147 —
+    /// the model was installed and the cause was a nil source),
+    /// and the raw error is logged so the log alone identifies it.
     func notePrepareFailed(_ error: Error, game: GameInfo) {
-        fail(game: game, message: "The language model couldn't be prepared: \(error.localizedDescription) — the download may have been declined. Translate again to retry.")
+        DebugLog.log("translation prepare error game=\"\(game.folderName)\": \(String(describing: error))")
+        fail(game: game, message: "The language model couldn't be prepared: \(Self.prepareFailureReason(error)). Translate again to retry.")
+    }
+
+    /// A precise reason for a prepare failure. The framework's
+    /// localizedDescription is the generic "Unable to Translate"
+    /// for most cases, so match the known TranslationError cases
+    /// explicitly; anything else falls back to that description.
+    private static func prepareFailureReason(_ error: Error) -> String {
+        if TranslationError.unableToIdentifyLanguage ~= error {
+            return "the source language couldn't be identified (the translation was started without a known source language)"
+        }
+        if TranslationError.notInstalled ~= error {
+            return "the language model isn't installed — download it in Settings → Apps → Translate → Downloaded Languages, then retry"
+        }
+        if TranslationError.unsupportedLanguagePairing ~= error {
+            return "this language pair isn't supported"
+        }
+        if TranslationError.unsupportedSourceLanguage ~= error {
+            return "the source language isn't supported"
+        }
+        if TranslationError.unsupportedTargetLanguage ~= error {
+            return "English isn't supported as a target language"
+        }
+        return error.localizedDescription
     }
 
     /// Ready the job for another attempt after a failure or a
