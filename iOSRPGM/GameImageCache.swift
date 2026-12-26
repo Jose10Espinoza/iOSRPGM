@@ -3480,6 +3480,18 @@ enum GameImageCache {
       function isBustProtected(bm) {
         try {
           if (!bm || typeof bm !== 'object') return false;
+          // Build 151: a picture bitmap is NEVER evicted, on
+          // any path — a dialogue bust is shown, hidden
+          // between lines, and re-shown after a gap longer
+          // than the drawn/loaded windows, so the windows
+          // alone do not protect it (build 150 run: four
+          // busts cleared by the registry sweep, then their
+          // draws skipped as noOwner 0x0). Pictures are 13
+          // bitmaps / 14 MB against ~1.3 G px of registry,
+          // so the cost is negligible and bounded.
+          var __u151 = '';
+          try { __u151 = (typeof bm._url === 'string') ? bm._url : ''; } catch (e) { __u151 = ''; }
+          if (__u151 && __u151.indexOf('img/pictures/') >= 0) return true;
           var d = -1;
           try { d = drawnMsAgoOf(bm); } catch (e) { d = -1; }
           if (d >= 0 && d < BUST_DRAWN_WINDOW_MS) return true;
@@ -5557,12 +5569,19 @@ enum GameImageCache {
           // Build 145: bust protection — a bitmap drawn in
           // the last ~60 s, loaded < ~30 s ago, or named by
           // the current pictures is never cleared on any
-          // path (see isBustProtected). Checked here, in
+          // path (see isBustProtected). Build 151: ANY
+          // picture bitmap (img/pictures/) is never cleared,
+          // regardless of when it was drawn or loaded — a
+          // dialogue bust is hidden between lines and
+          // re-shown after a gap longer than the windows, and
+          // the sweep was clearing it and the guard could not
+          // repair it (build 150 run). Checked here, in
           // destroyBitmap itself, so it covers every path
           // (registry, cache, truncate) even when a caller's
           // protection set is a stale 1 s cache. Refuse-only:
-          // it can delay freeing a bust for up to a minute,
-          // never black-screen anything.
+          // pictures are 13 bitmaps / 14 MB against ~1.3 G px
+          // of registry, so never freeing one costs almost
+          // nothing and never black-screens anything.
           try { if (isBustProtected(bm)) return false; } catch (e) {}
           // Build 103 B — pin: a bitmap drawn within the last
           // 300 ms (or with a live PinUntil) is never cleared,
