@@ -57,6 +57,9 @@ struct SettingsView: View {
                 if sectionMatches("bisect debug animation black screen reserve lookahead guard eviction pass-through cache") {
                     bisectSection
                 }
+                if sectionMatches("known game fixes route watchdog story repair soft-lock dinner restroom") {
+                    gameFixesSection
+                }
                 if sectionMatches("about app version platform memory libraries reset defaults build") {
                     aboutSection
                 }
@@ -102,6 +105,7 @@ struct SettingsView: View {
             || sectionMatches("appearance dark light system mode layout grid list")
             || sectionMatches("import saves backup convert media storage")
             || sectionMatches("bisect debug animation black screen reserve lookahead guard eviction pass-through cache")
+            || sectionMatches("known game fixes route watchdog story repair soft-lock dinner restroom")
             || sectionMatches("about app version platform memory libraries reset defaults build")
     }
 
@@ -250,6 +254,26 @@ struct SettingsView: View {
             Text("Animation Bisect (Debug)")
         } footer: {
             Text("For the black-screen animation test. All switches off is the normal behaviour. Turn ONE on, reopen the game, run the scene about 60 seconds, and note black or not — the switch state is written to the debug log at launch and on every change. D and E leave memory unbounded, so keep those runs short or iOS may kill the game. C can bring back the drawImage crash. F is the purge-state fix: cleared frames are marked purged so the engine reloads them instead of drawing them black. G turns off the build 113 sequence ring (on by default): sequence frames live in a bounded ring exempt from general eviction. H keeps menu art (Menu__* / system) resident for the whole session instead of re-fetching ~900 frames on every menu open. I caps each registry sweep at 40 clears, spreading a bulk release over several ticks. J loads a sequence sprite's frames only in a ±6 window around the current frame (the rest are placeholders, resolved as the animation plays) instead of all frames at creation. K makes action-sequence reserves register intent only, creating no Bitmaps at reserve time. Changes apply when the game is next opened.")
+        }
+    }
+
+    // MARK: - Known game fixes (build 152)
+
+    /// Player-side workarounds for game-data bugs proven from a
+    /// game's own event data (Claude's Dec 29 review + the desktop
+    /// playthrough). Both default ON: they only fire on a proven
+    /// wedge / soft-lock, and both write a line to the diagnostics
+    /// log when they fire. Changes apply when the game is next
+    /// opened. Turning a fix off leaves the game's original
+    /// behaviour in place — including the bug.
+    private var gameFixesSection: some View {
+        Section {
+            Toggle("Route watchdog", isOn: $settings.gameFixRouteWatchdog)
+            Toggle("Story repair", isOn: $settings.gameFixStoryRepair)
+        } header: {
+            Text("Known game fixes")
+        } footer: {
+            Text("Route watchdog: if a character is ordered down a move route it can never finish (a blocked tile, non-skippable route) and hasn't moved for about 3 seconds, the route is skipped so the scene can continue — the same skip the restroom fix uses, for any event. Story repair: stops one game's family dinner from advancing the story twice and skipping its send-off (which strands the player with nowhere to go), and repairs a save already stranded there by moving the story back one step so the send-off plays. Both fixes are logged in the diagnostics file when they fire.")
         }
     }
 

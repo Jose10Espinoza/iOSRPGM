@@ -493,6 +493,11 @@ final class GamePlayer: ObservableObject {
     private var lastInterpKey: String?
     private var lastInterpKeySince: Date?
     private var stuckDumpedKey: String?
+    /// Build 152 — the last pending-autorun-pages key
+    /// ("mapId:evId:page,...") seen by the heap poll, so a
+    /// change logs one diagnostics line (e.g. Map388 EV001
+    /// p2 -> p3 at var100=1279).
+    private var lastAutoPagesKey: String?
     /// Logged once when performance.memory turns out to be
     /// undefined in this web view (then the fallback counts are
     /// used instead).
@@ -853,6 +858,25 @@ final class GamePlayer: ObservableObject {
         }
         config.userContentController.addUserScript(WKUserScript(
             source: Self.wrappedScript("bisect-flags", "window.__iosrpgmBisect = {reserveOff:\(bisect.bisectReserveDeferralOff),lookaheadOff:\(bisect.bisectLookaheadOff),guardOff:\(bisect.bisectDrawImageGuardOff),seqEvictOff:\(bisect.bisectSequenceEvictionOff),passThrough:\(bisect.bisectCachePassThrough),purgeFix:\(bisect.bisectPurgeStateFix),ringOff:\(bisect.bisectSequenceRingOff),menuResident:\(bisect.bisectMenuResident),sweepCap:\(bisect.bisectSweepCap),coasWindow:\(bisect.bisectCoasWindow),noSeqReserve:\(bisect.bisectNoSeqReserve)};"),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        // Build 152: known game fixes (Claude Dec 29 review) —
+        // the route-wait watchdog and the CE87 / 388 story
+        // repair (GameFixes.swift). Flags are injected BEFORE
+        // the script reads them at document start, like the
+        // bisect flags; defaults are both fixes ON. The state
+        // is logged at every game launch so one debug log can
+        // cover a run.
+        let gameFixes = AppSettings.shared
+        DebugLog.log("known game fixes at game launch: routeWatchdog=\(gameFixes.gameFixRouteWatchdog ? "ON" : "off") storyRepair=\(gameFixes.gameFixStoryRepair ? "ON" : "off")")
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.wrappedScript("gamefixes-flags", "window.__iosrpgmGameFixes = {routeWatchdog:\(gameFixes.gameFixRouteWatchdog),storyRepair:\(gameFixes.gameFixStoryRepair)};"),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        config.userContentController.addUserScript(WKUserScript(
+            source: Self.wrappedScript("gamefixes", GameFixes.script),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -1669,6 +1693,18 @@ final class GamePlayer: ObservableObject {
             // unchanged across two 10 s polls while an event is
             // running (see checkStuckDetector).
             self.checkStuckDetector(reading: reading)
+            // Build 152: log when the pending autorun pages
+            // change (e.g. Map388 EV001 p2 -> p3 at var100=1279)
+            // — the heap line carries the pages, but a change
+            // deserves its own diagnostics line. Fires on change
+            // only, so it does not flood the 500-line file.
+            let autoPagesKey = (reading.mapId.map(String.init) ?? "?") + ":" + (reading.autoPages ?? "")
+            if autoPagesKey != self.lastAutoPagesKey {
+                self.lastAutoPagesKey = autoPagesKey
+                if let pages = reading.autoPages, !pages.isEmpty, let mapId = reading.mapId {
+                    DebugLog.logDiag("autorun pages: map=\(mapId) \(pages)")
+                }
+            }
             if !reading.hasPerfMemory, !self.perfMemoryUnavailableLogged {
                 self.perfMemoryUnavailableLogged = true
                 DebugLog.log("memory heap: performance.memory unavailable in this web view — falling back to image counts")

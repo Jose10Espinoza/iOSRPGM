@@ -484,6 +484,10 @@ enum GameMemoryDiagnostics {
         try {
           if (typeof $gameVariables !== 'undefined' && $gameVariables) {
             try { out.var100 = $gameVariables.value(100); } catch (e) {}
+            // Build 152: var211 is the onsen time-period variable
+            // — the 1277 dinner's double advance turns on it, so
+            // the heap line carries it next to var100.
+            try { out.var211 = $gameVariables.value(211); } catch (e) {}
           }
           if (typeof $gameMap !== 'undefined' && $gameMap) {
             try { out.mapId = $gameMap._mapId; } catch (e) {}
@@ -494,6 +498,15 @@ enum GameMemoryDiagnostics {
                 out.intIdx = ip146._index;
                 out.intWait = ip146._waitMode || '';
                 out.intWaitCount = ip146._waitCount || 0;
+                // Build 152: the running event's active page
+                // index (Game_Event._pageIndex, -2 unset / -1
+                // erased / >= 0 the page) — the page is what
+                // decides which autorun runs.
+                try {
+                  var evs152 = $gameMap.events();
+                  var ev152 = evs152 && evs152[ip146._eventId];
+                  if (ev152 && typeof ev152._pageIndex === 'number') out.intPage = ev152._pageIndex;
+                } catch (e) {}
                 try {
                   var nx146 = ip146._list && ip146._list[ip146._index];
                   if (nx146) {
@@ -512,6 +525,28 @@ enum GameMemoryDiagnostics {
                   out.intChildWait = ch146._waitMode || '';
                 }
               }
+            } catch (e) {}
+            // Build 152: the pending autorun pages on this map —
+            // "evId:pageIndex" for events whose proper page is an
+            // autorun page (trigger 3), capped at 8. The page is
+            // decided by the highest-numbered page whose conditions
+            // are met, so this is the line that shows Map388 EV001
+            // going p2 -> p3 when var100 reaches 1279.
+            try {
+              var ap152 = [];
+              var evsA = $gameMap.events();
+              var dmA = (typeof $dataMap !== 'undefined' && $dataMap) ? $dataMap : null;
+              if (evsA && dmA && dmA.events) {
+                for (var ai152 = 0; ai152 < evsA.length && ap152.length < 8; ai152++) {
+                  var evA = evsA[ai152];
+                  if (!evA || typeof evA._pageIndex !== 'number' || evA._pageIndex < 0) continue;
+                  var dEv = dmA.events[ai152];
+                  if (!dEv || !dEv.pages) continue;
+                  var pgA = dEv.pages[evA._pageIndex];
+                  if (pgA && pgA.trigger === 3) ap152.push(ai152 + ':' + evA._pageIndex);
+                }
+              }
+              if (ap152.length) out.autoPages = ap152.join(',');
             } catch (e) {}
             try { out.msgBusy = ($gameMessage && $gameMessage.isBusy && $gameMessage.isBusy()) ? 1 : 0; } catch (e) {}
             try { out.evRunning = ($gameMap.isEventRunning && $gameMap.isEventRunning()) ? 1 : 0; } catch (e) {}
@@ -822,9 +857,18 @@ enum GameMemoryDiagnostics {
         /// truncated parameter summary); the child fields
         /// the child interpreter when one is running.
         let var100: Int?
+        /// Build 152: the onsen time-period variable — the 1277
+        /// dinner's double advance turns on it (var211 3→4 calls
+        /// CE89 a second time), so the heap line carries it next
+        /// to var100.
+        let var211: Int?
         let mapId: Int?
         let intEventId: Int?
         let intIndex: Int?
+        /// Build 152: the running event's active page index
+        /// (Game_Event._pageIndex; -2 unset, -1 erased, >= 0 the
+        /// page). The page decides which autorun runs.
+        let intPage: Int?
         let intWaitMode: String?
         let intWaitCount: Int?
         let intNextCode: Int?
@@ -843,6 +887,10 @@ enum GameMemoryDiagnostics {
         /// '|'-joined, capped at 8. Nil/empty when the map is
         /// clean or nothing is known missing.
         let mapMissing: String?
+        /// Build 152: the pending autorun pages on this map
+        /// ("evId:pageIndex", capped at 8) — nil when no
+        /// autorun page is pending.
+        let autoPages: String?
         /// Build 109: app-process memory at poll time, set by
         /// the caller (os_proc_available_memory + mach
         /// footprint) so the heap line carries measured
@@ -878,8 +926,10 @@ enum GameMemoryDiagnostics {
             var parts: [String] = ["stuck detector:"]
             if let mapId { parts.append("map=\(mapId)") }
             if let v = var100 { parts.append("var100=\(v)") }
+            if let v211 = var211 { parts.append("var211=\(v211)") }
             if let ev = intEventId { parts.append("ev=\(ev)") }
             if let idx = intIndex { parts.append("idx=\(idx)") }
+            if let pg = intPage { parts.append("page=\(pg)") }
             if let w = intWaitMode { parts.append("wait=\(w)") }
             if let wc = intWaitCount { parts.append("wc=\(wc)") }
             if let cev = intChildEventId, let cidx = intChildIndex {
@@ -1053,9 +1103,11 @@ enum GameMemoryDiagnostics {
             bustClearedRecent: count("bustClearedRecent"),
             bustReloaded: count("bustReloaded"),
             var100: count("var100"),
+            var211: count("var211"),
             mapId: count("mapId"),
             intEventId: count("intEv"),
             intIndex: count("intIdx"),
+            intPage: count("intPage"),
             intWaitMode: str("intWait"),
             intWaitCount: count("intWaitCount"),
             intNextCode: count("intNext"),
@@ -1069,6 +1121,7 @@ enum GameMemoryDiagnostics {
             imgReady: (json["imgReady"] as? NSNumber).map { $0.intValue != 0 },
             audioPend: str("audioPend"),
             mapMissing: str("mapMissing"),
+            autoPages: str("autoPages"),
             at: date
         )
     }
@@ -1139,7 +1192,11 @@ enum GameMemoryDiagnostics {
         // the heap line now carries the interpreter fragment,
         // so every map entry lands in the log with var100,
         // the interpreter's event/index/wait, and canMove.
+        // Build 152: a var211 change is the same signal — the
+        // onsen time-period variable, and the 1277 dinner's
+        // double advance turns on it.
         if reading.mapId != last.mapId { return true }
+        if reading.var211 != last.var211 { return true }
         if reading.hasPerfMemory, let used = reading.usedMB, let lastUsed = last.usedMB {
             let delta = abs(used - lastUsed)
             return delta > heapLogDeltaMB || (lastUsed > 0 && delta / lastUsed > heapLogDeltaFraction)
@@ -1192,8 +1249,10 @@ enum GameMemoryDiagnostics {
         var parts: [String] = ["interp"]
         parts.append("map=\(mapId)")
         if let v = reading.var100 { parts.append("var100=\(v)") }
+        if let v211 = reading.var211 { parts.append("var211=\(v211)") }
         if let ev = reading.intEventId { parts.append("ev=\(ev)") }
         if let idx = reading.intIndex { parts.append("idx=\(idx)") }
+        if let pg = reading.intPage { parts.append("page=\(pg)") }
         if let w = reading.intWaitMode { parts.append("wait=\(w)") }
         if let wc = reading.intWaitCount { parts.append("wc=\(wc)") }
         if let cev = reading.intChildEventId, let cidx = reading.intChildIndex {

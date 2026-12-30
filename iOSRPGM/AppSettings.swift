@@ -52,6 +52,12 @@ final class AppSettings: ObservableObject {
         // Bitmaps). Both default OFF.
         static let bisectCoasWindow = "settings.bisect.coasWindow"
         static let bisectNoSeqReserve = "settings.bisect.noSeqReserve"
+        // Build 152 known game fixes (Claude Dec 29 review):
+        // the route-wait watchdog and the CE87 / 388 story
+        // repair. Both default ON (the fixes only fire on a
+        // proven game-data wedge / soft-lock, and both log).
+        static let gameFixRouteWatchdog = "settings.gameFixes.routeWatchdog"
+        static let gameFixStoryRepair = "settings.gameFixes.storyRepair"
         static let lastPlayed = "playtime.lastPlayedFolder"
         static let favorites = "favorites.folders"
         static let collections = "collections.list"
@@ -278,6 +284,38 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    // MARK: - Known game fixes (build 152)
+
+    /// Player-side workarounds for proven game-data bugs
+    /// (Claude Dec 29 review + the desktop playthrough).
+    /// Both default ON: they only fire on a proven wedge /
+    /// soft-lock, and both log when they fire. Changes apply
+    /// when the game is next opened.
+    /// Route watchdog: a non-skippable move route whose
+    /// forcing character has not moved for >= 180 frames is
+    /// skipped past the wedged 205/505 block (the build-150
+    /// skip, generalised). Fixes the 411 restroom wedge and
+    /// any similar blocked route.
+    @Published var gameFixRouteWatchdog: Bool {
+        didSet {
+            UserDefaults.standard.set(gameFixRouteWatchdog, forKey: Key.gameFixRouteWatchdog)
+            DebugLog.log("known game fix route watchdog: \(gameFixRouteWatchdog ? "ON" : "off") (applies next game launch)")
+        }
+    }
+    /// Story repair: (a) patch $dataCommonEvents[87] at
+    /// database load, removing the CE89 call from the
+    /// var211==4 branch so the 1277 dinner no longer
+    /// double-advances var100 past the Map388 send-off
+    /// gate; (b) a one-shot repair for a player already on
+    /// Map388 at var100=1279/var211=4 — set var100 to 1278
+    /// so the send-off fires. Both halves are logged.
+    @Published var gameFixStoryRepair: Bool {
+        didSet {
+            UserDefaults.standard.set(gameFixStoryRepair, forKey: Key.gameFixStoryRepair)
+            DebugLog.log("known game fix story repair: \(gameFixStoryRepair ? "ON" : "off") (applies next game launch)")
+        }
+    }
+
     /// One-line switch state for the launch log: feature state,
     /// so "A:on" means reserve deferral active (107 behaviour).
     var bisectStateText: String {
@@ -343,6 +381,9 @@ final class AppSettings: ObservableObject {
         self.bisectSweepCap = d.object(forKey: Key.bisectSweepCap) as? Bool ?? false
         self.bisectCoasWindow = d.object(forKey: Key.bisectCoasWindow) as? Bool ?? false
         self.bisectNoSeqReserve = d.object(forKey: Key.bisectNoSeqReserve) as? Bool ?? false
+        // Build 152: known game fixes default ON.
+        self.gameFixRouteWatchdog = d.object(forKey: Key.gameFixRouteWatchdog) as? Bool ?? true
+        self.gameFixStoryRepair = d.object(forKey: Key.gameFixStoryRepair) as? Bool ?? true
         self.favoriteFolders = Set(d.object(forKey: Key.favorites) as? [String] ?? [])
         // Build 81: collections are JSON in UserDefaults (see
         // GameCollection in CollectionsView.swift). An unreadable
@@ -378,6 +419,8 @@ final class AppSettings: ObservableObject {
         bisectSweepCap = false
         bisectCoasWindow = false
         bisectNoSeqReserve = false
+        gameFixRouteWatchdog = true
+        gameFixStoryRepair = true
     }
 
     // MARK: - Favorites (build 77)

@@ -14,6 +14,7 @@
 		3B2C93751403422FEFC9B1E7 /* GameImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57FE77FC6E24DF365197224F /* GameImporter.swift */; };
 		1FAEA05E87C49CFF2BE1B030 /* ZipExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36D5000D9F575FD68A37908F /* ZipExtractor.swift */; };
 		1516E72E9D6B22E584BE625B /* GameInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEF22350767374FC030286BD /* GameInput.swift */; };
+		EC0A155267824420B42E5C8E /* GameFixes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F152400249D4587BEBF496A /* GameFixes.swift */; };
 		7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */; };
 		4877885407EA82F79EF1FD00 /* GameMenuDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F575B98E4E005789D5399774 /* GameMenuDiagnostics.swift */; };
 		BF16C18C07D74D6CB8B13FC0 /* GameBootDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */; };
@@ -292,6 +293,7 @@
 		3CDA26C7379A48B75E7CE219 /* ApkGameExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApkGameExtractor.swift; sourceTree = "<group>"; };
 		36D5000D9F575FD68A37908F /* ZipExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipExtractor.swift; sourceTree = "<group>"; };
 		FEF22350767374FC030286BD /* GameInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameInput.swift; sourceTree = "<group>"; };
+		1F152400249D4587BEBF496A /* GameFixes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameFixes.swift; sourceTree = "<group>"; };
 		9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameChoiceFallback.swift; sourceTree = "<group>"; };
 		F575B98E4E005789D5399774 /* GameMenuDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameMenuDiagnostics.swift; sourceTree = "<group>"; };
 		1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameBootDiagnostics.swift; sourceTree = "<group>"; };
@@ -664,6 +666,7 @@
 			36D5000D9F575FD68A37908F /* ZipExtractor.swift */,
 			3A6E917CB1FF43BC82D97D97 /* RarExtractor.swift */,
 			FEF22350767374FC030286BD /* GameInput.swift */,
+			1F152400249D4587BEBF496A /* GameFixes.swift */,
 			9F5D670B60B1D94A3531F21A /* GameChoiceFallback.swift */,
 			F575B98E4E005789D5399774 /* GameMenuDiagnostics.swift */,
 			1C2C7DD31721494DA92EAB08 /* GameBootDiagnostics.swift */,
@@ -1315,6 +1318,7 @@
 			6E4D68C4358BA945008ADC97 /* ApkGameExtractor.swift in Sources */,
 			1FAEA05E87C49CFF2BE1B030 /* ZipExtractor.swift in Sources */,
 			1516E72E9D6B22E584BE625B /* GameInput.swift in Sources */,
+			EC0A155267824420B42E5C8E /* GameFixes.swift in Sources */,
 			7D320B8351D2374ECE683AAA /* GameChoiceFallback.swift in Sources */,
 			4877885407EA82F79EF1FD00 /* GameMenuDiagnostics.swift in Sources */,
 			BF16C18C07D74D6CB8B13FC0 /* GameBootDiagnostics.swift in Sources */,
