@@ -722,28 +722,52 @@ enum GameSaveBackend {
       }
       // Convert a map value to the pako zip string the MZ
       // engine's zipToJson inflates. (a) Already pako: first
-      // byte 0x78 and it trial-inflates — return as-is. (b)
-      // LZString base64 (a server-synthesised global from before
-      // build 155, or an MV-format value): decompress to JSON,
-      // re-deflate — only when window.LZString exists (MZ pages
-      // normally lack it; the server converts for MZ, so this is
-      // a backstop). (c) Plain JSON: deflate it. Anything else:
-      // null, and the caller falls back to the engine's own
-      // store. Never throws.
+      // byte 0x78 and it trial-inflates — return as-is. (a2)
+      // Build 156: base64-encoded pako — decode, trial-inflate,
+      // return the decoded pako string. (b) LZString base64 (a
+      // server-synthesised global from before build 155, or an
+      // MV-format value): decompress to JSON, re-deflate — only
+      // when window.LZString exists (MZ pages normally lack it;
+      // the server converts for MZ, so this is a backstop). (c)
+      // Plain JSON: deflate it. Anything else: null, and the
+      // caller falls back to the engine's own store. Never
+      // throws. Sets mzLastZipVia so the load wrapper can log
+      // which branch answered.
+      var mzLastZipVia = 'null';
       function mzZipForMapValue(v) {
-        if (v === null || v === undefined || v === '') return null;
+        if (v === null || v === undefined || v === '') { mzLastZipVia = 'null'; return null; }
         try {
           if (typeof v === 'string' && v.charCodeAt(0) === 0x78 && typeof window.pako !== 'undefined' && pako.inflate) {
             try {
               var inflated = pako.inflate(v, { to: 'string' });
-              if (inflated) return v;
+              if (inflated) { mzLastZipVia = 'pako'; return v; }
             } catch (e2) { /* not a valid pako stream — try the other forms */ }
           }
         } catch (e3) {}
+        // Build 156 (a2): base64-encoded pako. A save stored as
+        // base64 of the zlib stream (not raw pako) reaches here
+        // only after the raw-pako trial inflate failed. Decode
+        // with atob, check the 0x78 header, trial-inflate, and
+        // return the DECODED pako string (what zipToJson
+        // inflates). A raw pako value never reaches this branch
+        // (it returns from (a) above), and a non-pako base64
+        // value fails the header/inflate check and falls through.
+        try {
+          if (typeof window.pako !== 'undefined' && pako.inflate && typeof v === 'string') {
+            var b64 = String(v).trim();
+            if (b64.length >= 4 && b64.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+              var b64bytes = atob(b64);
+              if (b64bytes.length >= 2 && b64bytes.charCodeAt(0) === 0x78) {
+                var b64inflated = pako.inflate(b64bytes, { to: 'string' });
+                if (b64inflated) { mzLastZipVia = 'base64pako'; return b64bytes; }
+              }
+            }
+          }
+        } catch (eB) {}
         try {
           if (typeof window.LZString !== 'undefined' && LZString.decompressFromBase64 && typeof window.pako !== 'undefined' && pako.deflate) {
             var json = LZString.decompressFromBase64(v);
-            if (json) return pako.deflate(json, { to: 'string', level: 1 });
+            if (json) { mzLastZipVia = 'lzstring'; return pako.deflate(json, { to: 'string', level: 1 }); }
           }
         } catch (e4) {}
         try {
@@ -751,11 +775,29 @@ enum GameSaveBackend {
             var t = String(v).replace(/^\s+|\s+$/g, '');
             if (t.charAt(0) === '{' || t.charAt(0) === '[') {
               JSON.parse(t);
+              mzLastZipVia = 'json';
               return pako.deflate(t, { to: 'string', level: 1 });
             }
           }
         } catch (e5) {}
+        mzLastZipVia = 'null';
         return null;
+      }
+      // Build 156 — diagnostic logging for the MZ load path.
+      // One line per loadFromForage call for a map key
+      // ("global" / "fileN") and per forageExists call, each
+      // capped at 25 per session so the 150-message JS log cap
+      // is not blown. Never logs values — only keys, booleans,
+      // first byte, and lengths.
+      var mzLoadLogged = 0;
+      var mzForageExistsLogged = 0;
+      function mzLogLoad(saveName, mapHit, via, firstByte, valLen) {
+        try {
+          if (mzLoadLogged >= 25) return;
+          mzLoadLogged++;
+          var fb = firstByte < 0 ? '-1' : ('0x' + firstByte.toString(16));
+          send('saves', 'mz load ' + saveName + ' mapHit=' + (mapHit ? 'yes' : 'no') + ' via=' + via + ' firstByte=' + fb + ' len=' + valLen);
+        } catch (e) {}
       }
       var mzShimInstalled = false;
       var mzShimTries = 0;
@@ -802,12 +844,24 @@ enum GameSaveBackend {
                     // A slot the map never had (a pre-155 save
                     // that lives only in IndexedDB): fall back
                     // to the engine's own store.
+                    mzLogLoad(saveName, false, 'no-map-key', -1, -1);
                     return origForageLoad.apply(this, arguments);
                   }
                 }
+                var mzFirstByte = -1, mzValLen = -1;
+                try {
+                  if (typeof v === 'string' && v.length) { mzFirstByte = v.charCodeAt(0); mzValLen = v.length; }
+                } catch (e9) {}
                 var zip = mzZipForMapValue(v);
-                if (zip !== null) return Promise.resolve(zip);
+                if (zip !== null) {
+                  mzLogLoad(saveName, true, mzLastZipVia, mzFirstByte, mzValLen);
+                  return Promise.resolve(zip);
+                }
+                mzLogLoad(saveName, true, 'fallback', mzFirstByte, mzValLen);
                 return origForageLoad.apply(this, arguments);
+              } else if (key) {
+                // A map key, but the map is not ready: fall back.
+                mzLogLoad(saveName, false, 'map-not-ready', -1, -1);
               }
             } catch (e) {}
             return origForageLoad.apply(this, arguments);
@@ -875,16 +929,37 @@ enum GameSaveBackend {
                 // no fallback — that wart is not copied here,
                 // because pre-155 MZ saves live ONLY in IndexedDB
                 // and must not be hidden.
-                if (key in window.__iosrpgmSaveMap) return true;
-                if (saveName === 'global' && ('RPG Global' in window.__iosrpgmSaveMap)) return true;
-                if (typeof origForageExists === 'function') return !!origForageExists.apply(this, arguments);
-                return false;
+                var mzExResult = false, mzExSrc = 'none';
+                if (key in window.__iosrpgmSaveMap) { mzExResult = true; mzExSrc = 'map'; }
+                else if (saveName === 'global' && ('RPG Global' in window.__iosrpgmSaveMap)) { mzExResult = true; mzExSrc = 'map'; }
+                else if (typeof origForageExists === 'function') {
+                  mzExResult = !!origForageExists.apply(this, arguments);
+                  mzExSrc = mzExResult ? 'orig' : 'none';
+                }
+                if (mzForageExistsLogged < 25) {
+                  mzForageExistsLogged++;
+                  send('saves', 'mz forageExists ' + saveName + ' -> ' + (mzExResult ? 'true' : 'false') + ' (' + mzExSrc + ')');
+                }
+                return mzExResult;
               }
             } catch (e) {}
             if (typeof origForageExists === 'function') return !!origForageExists.apply(this, arguments);
             return false;
           };
-          send('saves', 'MZ save bridge installed (StorageManager forage save/load/exists/remove)');
+          // Build 156 — report the map state at install time, so
+          // the log shows whether the bridge could see the
+          // imported saves at all, and whether pako is present.
+          var mzMapKeys = 0, mzFileSlots = 0, mzHasGlobalData = false;
+          try {
+            var mzMk = Object.keys(window.__iosrpgmSaveMap || {});
+            mzMapKeys = mzMk.length;
+            for (var mzKi = 0; mzKi < mzMk.length; mzKi++) {
+              if (isMapKey(mzMk[mzKi])) mzFileSlots++;
+              if (mzMk[mzKi] === 'RPG GlobalData') mzHasGlobalData = true;
+            }
+          } catch (e10) {}
+          var mzHasPako = (typeof window.pako !== 'undefined' && window.pako && !!window.pako.inflate);
+          send('saves', 'MZ save bridge installed (StorageManager forage save/load/exists/remove) mapKeys=' + mzMapKeys + ' globalData=' + (mzHasGlobalData ? 'yes' : 'no') + ' fileSlots=' + mzFileSlots + ' pako=' + (mzHasPako ? 'yes' : 'no'));
           // Re-wrap guard: a plugin loaded after us could replace
           // the methods. Check once after 3 s; if they were
           // replaced, wrap the current ones (once only).

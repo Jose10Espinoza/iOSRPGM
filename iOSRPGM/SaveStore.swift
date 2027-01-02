@@ -1240,6 +1240,17 @@ enum SaveStore {
         if let json = pakoInflatedJSON(value), looksLikeSaveJSON(json) {
             return (value, "pako")
         }
+        // Build 156: a base64-encoded pako value (a save stored
+        // as base64 of the zlib stream). Decode it, inflate to
+        // verify, and return the RAW pako string so the engine
+        // reads it directly. The JS bridge has the same branch
+        // as a backstop for values that reach the page
+        // un-normalised.
+        if let decoded = Data(base64Encoded: value),
+           let decodedStr = String(data: decoded, encoding: .isoLatin1),
+           let json = pakoInflatedJSON(decodedStr), looksLikeSaveJSON(json) {
+            return (decodedStr, "base64pako")
+        }
         if value.hasPrefix("{") || value.hasPrefix("[") {
             return (LZString.compressToBase64(value), "plain JSON → LZString")
         }
