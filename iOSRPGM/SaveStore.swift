@@ -361,12 +361,65 @@ enum SaveStore {
         }
     }
 
+    /// Build 154 — the deleted-keys sidecar:
+    /// `__iosrpgm_deleted_keys` (no extension, so saveFiles
+    /// never lists it as a save) in a profile folder, a JSON
+    /// array of save keys deleted via Manage Saves.
+    /// Why it exists: Manage Saves deletes the profile file
+    /// but localStorage still holds the key from the last
+    /// session — and the build-154 launch rescue files any
+    /// localStorage save key the profile lacks. Without this
+    /// sidecar the rescue would resurrect a save the user
+    /// deliberately deleted. A key is noted here when its file
+    /// is deleted (deleteSaveFiles) and cleared when the game
+    /// saves that key again (persistSaveKey) — a re-save after
+    /// a deletion is a genuine new save. An in-game delete
+    /// needs no note: it clears localStorage too (origRemove),
+    /// so the rescue never sees the key.
+    private static func deletedKeysSidecarURL(for dir: URL) -> URL {
+        dir.appendingPathComponent("__iosrpgm_deleted_keys")
+    }
+
+    /// Keys deleted via Manage Saves for one profile folder.
+    static func deletedKeys(in dir: URL) -> Set<String> {
+        let url = deletedKeysSidecarURL(for: dir)
+        guard let data = try? Data(contentsOf: url),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [String] else { return [] }
+        return Set(arr)
+    }
+
+    /// Record that `key` was deleted via Manage Saves.
+    private static func noteDeletedKey(_ key: String, dir: URL) {
+        var keys = deletedKeys(in: dir)
+        guard keys.insert(key).inserted else { return }
+        let url = deletedKeysSidecarURL(for: dir)
+        if let data = try? JSONSerialization.data(withJSONObject: Array(keys)) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Drop the deleted-key note for `key` — the game saved it
+    /// again, so it is a live save, not a deleted one.
+    private static func clearDeletedKey(_ key: String, dir: URL) {
+        var keys = deletedKeys(in: dir)
+        guard keys.remove(key) != nil else { return }
+        let url = deletedKeysSidecarURL(for: dir)
+        if keys.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+        } else if let data = try? JSONSerialization.data(withJSONObject: Array(keys)) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
     static func deleteSaveFiles(_ files: [SaveFile]) {
         for file in files {
             try? FileManager.default.removeItem(at: file.url)
             // A deleted remapped save must not leave its "was
             // File N" label behind for whatever reuses the slot.
             clearImportedSlot(forKey: file.key, dir: file.url.deletingLastPathComponent())
+            // Build 154: note the deletion so the launch rescue
+            // never resurrects it from a stale localStorage key.
+            noteDeletedKey(file.key, dir: file.url.deletingLastPathComponent())
         }
         if !files.isEmpty {
             DebugLog.log("saves: deleted \(files.count) save file(s): \(files.map(\.name).joined(separator: ", "))")
@@ -538,6 +591,39 @@ enum SaveStore {
         return written
     }
 
+    /// Build 154 — rescue localStorage-only saves into the
+    /// profile. Reads the web view's localStorage save keys and
+    /// writes, as profile files, only the ones the profile does
+    /// NOT already have. Never overwrites an existing profile
+    /// file (the profile file wins on conflict), and never
+    /// rescues a key deleted via Manage Saves (the
+    /// deleted-keys sidecar). Returns how many keys were
+    /// rescued. Called from syncBeforeLaunch before
+    /// writeLocalStorage clears localStorage, so a slot save
+    /// that only lived in localStorage (the file persist never
+    /// landed, e.g. the session was terminated, or the save
+    /// predates build 154) is filed instead of wiped. Only
+    /// called when localStorage plausibly holds this game's
+    /// saves (lastLoadedGame is this game).
+    @MainActor
+    private static func rescueLocalStorageOnlyKeys(game: GameInfo, profile: String, from webView: WKWebView) async -> Int {
+        guard let all = await readLocalStorage(from: webView) else { return 0 }
+        let dir = profileDir(for: game, profile: profile)
+        let existing = Set(saveFiles(for: game, profile: profile).map(\.key))
+        let deleted = deletedKeys(in: dir)
+        var rescued = 0
+        for (key, value) in all where isSaveKey(key) && !existing.contains(key) && !deleted.contains(key) {
+            let url = dir.appendingPathComponent(fileName(for: key))
+            do {
+                try value.write(to: url, atomically: true, encoding: .utf8)
+                rescued += 1
+            } catch {
+                DebugLog.log("saves: rescue failed for key \"\(key)\": \(error.localizedDescription)")
+            }
+        }
+        return rescued
+    }
+
     /// Launch sync, run on the preload page before the game loads:
     /// when the profile has files, write them into localStorage
     /// (which first removes every save key already there, so a
@@ -581,9 +667,31 @@ enum SaveStore {
             UserDefaults.standard.set(game.folderName, forKey: Key.lastLoadedGame)
             return
         }
+        // Build 154: rescue localStorage-only saves before the
+        // sync below wipes localStorage. writeLocalStorage clears
+        // every save key, then sets only the profile's keys — a
+        // slot save that only lives in localStorage (the file
+        // persist never landed, e.g. the session was terminated
+        // before it ran, or the save predates build 154) would
+        // be destroyed by this sync. When localStorage plausibly
+        // holds THIS game's progress (lastLoadedGame is this
+        // game), file any save key the profile does not already
+        // have — never overwriting an existing profile file (the
+        // profile file wins) and never resurrecting a key
+        // deleted via Manage Saves (the deleted-keys sidecar).
+        // When localStorage holds ANOTHER game's saves, keep the
+        // current behaviour: those keys are cleared, and that
+        // game's durable copy is its own profile.
+        if UserDefaults.standard.string(forKey: Key.lastLoadedGame) == game.folderName {
+            let rescued = await rescueLocalStorageOnlyKeys(game: game, profile: profile, from: webView)
+            if rescued > 0 {
+                DebugLog.log("saves: rescued \(rescued) localStorage-only save key(s) into profile \"\(profile)\" before sync")
+            }
+        }
         var values: [String: String] = [:]
         var converted: [String] = []
-        for file in files {
+        // Re-read: the rescue may have added files.
+        for file in saveFiles(for: game, profile: profile) {
             guard let raw = try? String(contentsOf: file.url, encoding: .utf8) else { continue }
             // Normalize to the Base64 form the engine reads, so a
             // profile imported by an older build (or holding a
@@ -744,6 +852,11 @@ enum SaveStore {
             let url = dir.appendingPathComponent(fileName(for: key))
             do {
                 try value.write(to: url, atomically: true, encoding: .utf8)
+                // Build 154: a re-save after a Manage Saves
+                // deletion is a live save again — drop the
+                // deleted-key note so the launch rescue can
+                // see it.
+                clearDeletedKey(key, dir: dir)
                 DebugLog.log("saves: persisted key \"\(key)\" (\(value.utf8.count) bytes) to profile \"\(profile)\"")
             } catch {
                 DebugLog.log("saves: persist failed for key \"\(key)\": \(error.localizedDescription)")

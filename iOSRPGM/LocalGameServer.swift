@@ -54,9 +54,11 @@ final class LocalGameServer {
     /// object string plus the slot count, read fresh from
     /// disk on every call. Served at GET /__iosrpgm_saves
     /// for the file-backed save backend — the in-memory JS
-    /// map on the game page. Nil when no game is open or the
-    /// profile has no file slots (the endpoint then answers
-    /// 503 and the page falls back to localStorage).
+    /// map on the game page. Nil only when no game is open
+    /// (the endpoint then answers 503); build 154: an empty
+    /// profile still returns a map ({} + title), so the
+    /// endpoint answers 200 and a fresh game gets map mode
+    /// on its first launch.
     var saveMapProvider: (() -> (json: String, count: Int)?)?
 
     /// The game being served, for the mod override (build 79).

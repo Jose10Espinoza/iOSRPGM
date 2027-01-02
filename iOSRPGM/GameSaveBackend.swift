@@ -48,8 +48,10 @@ import Foundation
 ///   (relative URL), localhost, ~13 MB — a few hundred ms
 ///   against a ~12 s game load. If the fetch fails (no server,
 ///   file-URL fallback), the shim still installs with an empty
-///   map and every read AND write falls back to localStorage —
-///   the old behaviour, never a broken game.
+///   map; reads fall back to localStorage, and slot writes go
+///   to localStorage AND are still posted to native for file
+///   persistence (build 154) — the old behaviour for reads,
+///   never a broken game.
 /// - The shim only clears the map's own keys from localStorage,
 ///   and only after a successful fetch, so a stale copy can
 ///   never shadow the map — and a slot the map never had
@@ -63,10 +65,18 @@ enum GameSaveBackend {
     /// The save-map JSON for the server endpoint: the active
     /// profile's file-slot values (normalized to the Base64
     /// form the engine reads), as {"RPG File1": "<value>", ...}.
-    /// Returns nil when there are no file-slot values (the
-    /// endpoint then answers 503 and the page falls back to
-    /// localStorage). Read fresh from disk on every call so a
-    /// save persisted mid-session is served on the next load.
+    /// Build 154: returns a map even when the profile has no
+    /// file-slot values (an empty map plus the title) — the
+    /// endpoint then answers 200 and the page gets map mode on
+    /// the very first launch. Returning nil for an empty profile
+    /// used to 503 the endpoint, which left every fresh game on
+    /// localStorage-only saves: the shim only persists slot
+    /// saves when the map is ready, so they never reached a
+    /// profile file, and the next launch's sync wiped them from
+    /// localStorage. Nil now only means "no game open" (the
+    /// provider itself is nil). Read fresh from disk on every
+    /// call so a save persisted mid-session is served on the
+    /// next load.
     ///
     /// Build 45: the two global keys ("RPG Global", "RPG
     /// GlobalData") ride along, and so does the game title
@@ -189,7 +199,11 @@ enum GameSaveBackend {
                 DebugLog.log("saves: backend map synthesised global info for \(made) slot(s) (profile global missing/unreadable)")
             }
         }
-        guard slots > 0 || values["RPG Global"] != nil || values["RPG GlobalData"] != nil else { return nil }
+        // Build 154: an empty profile is still a map (see the
+        // doc comment above) — do not return nil here. The
+        // endpoint answers 200 with just the title, the shim
+        // gets map mode on the first launch, and the first slot
+        // save goes straight to a profile file.
         values["__iosrpgmTitle"] = game.title
         guard let data = try? JSONSerialization.data(withJSONObject: values),
               let json = String(data: data, encoding: .utf8) else { return nil }
@@ -348,6 +362,11 @@ enum GameSaveBackend {
       // is left alone. Logged once per session so the log
       // still shows it was suppressed.
       var tooBigLogged = false;
+      // Build 154: a slot save persisted to the profile file
+      // while the map was NOT ready is logged once per session
+      // (see wrappedSave) — the native "persisted key" line
+      // already logs every save, this one names the fallback.
+      var mapDownPersistLogged = false;
       try {
         if (typeof console !== 'undefined' && console.warn) {
           var origWarn = console.warn;
@@ -486,12 +505,6 @@ enum GameSaveBackend {
           wrappedSave = SM.saveToWebStorage = function (savefileId, json) {
             var key = null;
             try { key = keyFor(savefileId); } catch (e) {}
-            // Only when the map loaded: if the fetch failed,
-            // the map is empty and a save must go to the
-            // original (localStorage) so the session stays
-            // consistent — a map save with an unready map
-            // would be invisible to load (which falls back
-            // to localStorage) until the next reload.
             if (key && isMapKey(key) && window.__iosrpgmSaveMapReady) {
               try {
                 var value = '';
@@ -505,6 +518,33 @@ enum GameSaveBackend {
               return;
             }
             var result = origSave.apply(this, arguments);
+            // Build 154: a slot save when the map is NOT ready
+            // (a failed fetch / file-URL load — the endpoint
+            // itself no longer 503s for an empty profile) still
+            // persists to the profile file. The old code only
+            // wrote localStorage here, so the save never reached
+            // a file and the next launch's sync wiped it from
+            // localStorage when the profile had any files. The
+            // load still reads localStorage in-session (the
+            // fallback below), so the session stays consistent,
+            // and the file is the durable copy for the next
+            // launch. Read back from localStorage so the posted
+            // value is exactly what the engine stored — the
+            // same pattern as the global path below. Also put
+            // it in the in-memory map so the exit export sees it.
+            if (key && isMapKey(key)) {
+              try {
+                var sv = window.localStorage.getItem(key);
+                if (sv !== null) {
+                  window.__iosrpgmSaveMap[key] = sv;
+                  persist('set', key, sv);
+                  if (!mapDownPersistLogged) {
+                    mapDownPersistLogged = true;
+                    send('saves', 'slot save persisted to profile file without backend map (map not ready)');
+                  }
+                }
+              } catch (e5) {}
+            }
             // Build 45: a global save (saveGlobalInfo -> save(0))
             // also persists to the profile file, so the next
             // launch's map fetch serves the current headers.
@@ -539,8 +579,12 @@ enum GameSaveBackend {
           SM.removeFromWebStorage = function (savefileId) {
             try {
               var key = keyFor(savefileId);
-              if (key && isMapKey(key) && window.__iosrpgmSaveMapReady) {
+              if (key && isMapKey(key)) {
                 delete window.__iosrpgmSaveMap[key];
+                // Build 154: post the remove even when the map
+                // is not ready (see wrappedSave) — a slot the
+                // game deleted must leave the profile file too,
+                // or the next launch would resurrect it.
                 persist('remove', key, '');
               }
             } catch (e) {}
