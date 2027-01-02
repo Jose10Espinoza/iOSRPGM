@@ -133,7 +133,26 @@ enum GameSaveBackend {
             guard SaveStore.isMapKey(file.key)
                 || file.key == "RPG Global" || file.key == "RPG GlobalData" else { continue }
             guard let raw = try? String(contentsOf: file.url, encoding: .utf8) else { continue }
-            values[file.key] = SaveStore.normalizedSaveValue(raw).value
+            // Build 155: the map serves each engine the form it
+            // reads. MV reads LZString; MZ reads pako. A pako
+            // value is already right; an LZString-form value (a
+            // server-synthesised global, a plain-JSON import
+            // normalised to LZString, or an MV-format value in
+            // an MZ profile) is deflated to pako here, in Swift
+            // — the MZ game page has no LZString (MZ ships no
+            // lz-string.js), so the JS shim cannot convert it
+            // there. On any failure the LZString value is kept
+            // (the JS backstop handles it when window.LZString
+            // exists, else it falls back — no worse than today).
+            let (norm, form) = SaveStore.normalizedSaveValue(raw)
+            var v = norm
+            let isLZForm = form == "lzstring" || form == "plain JSON → LZString" || form == "UTF16 → LZString"
+            if game.engine == .mz, isLZForm,
+               let json = LZString.decompressFromBase64(norm),
+               let pako = SaveStore.pakoDeflatedString(json) {
+                v = pako
+            }
+            values[file.key] = v
             if SaveStore.isMapKey(file.key) { slots += 1 }
         }
         // Build 47 — server-side global synthesis, and never
@@ -195,7 +214,15 @@ enum GameSaveBackend {
             if made > 0,
                let data = try? JSONSerialization.data(withJSONObject: headers),
                let json = String(data: data, encoding: .utf8) {
-                values[engineKey] = LZString.compressToBase64(json)
+                // Build 155: the synthesised global is served in
+                // the form the engine reads — pako for MZ (which
+                // has no LZString), LZString for MV. Fall back to
+                // LZString when deflate fails.
+                if game.engine == .mz, let pako = SaveStore.pakoDeflatedString(json) {
+                    values[engineKey] = pako
+                } else {
+                    values[engineKey] = LZString.compressToBase64(json)
+                }
                 DebugLog.log("saves: backend map synthesised global info for \(made) slot(s) (profile global missing/unreadable)")
             }
         }
@@ -218,23 +245,42 @@ enum GameSaveBackend {
     /// A plain-JSON string, an unknown encoding, or a JSON
     /// object all fail — the engine's loadGlobalInfo would
     /// read them as null (decompress) or crash on .some.
+    /// Build 155: an MZ global is pako-deflated, not LZString,
+    /// so it is accepted when it inflates to a JSON array.
     private static func validGlobalInfoValue(_ value: String?) -> Bool {
-        guard let value, !value.isEmpty,
-              let json = LZString.decompressFromBase64(value),
-              let data = json.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data) else { return false }
-        return parsed is [Any]
+        guard let value, !value.isEmpty else { return false }
+        if let json = LZString.decompressFromBase64(value),
+           let data = json.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data),
+           parsed is [Any] {
+            return true
+        }
+        if let json = SaveStore.pakoInflatedJSON(value),
+           let data = json.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data),
+           parsed is [Any] {
+            return true
+        }
+        return false
     }
 
     /// True when a stored global value decompresses to any
     /// valid JSON (used for the non-engine global key, whose
     /// shape is the plugin's own — an object for Drill's
     /// GlobalData — not the engine's header array).
+    /// Build 155: also accepts a pako-deflated (MZ) value.
     private static func validGlobalJSONValue(_ value: String) -> Bool {
-        guard let json = LZString.decompressFromBase64(value),
-              let data = json.data(using: .utf8),
-              (try? JSONSerialization.jsonObject(with: data)) != nil else { return false }
-        return true
+        if let json = LZString.decompressFromBase64(value),
+           let data = json.data(using: .utf8),
+           (try? JSONSerialization.jsonObject(with: data)) != nil {
+            return true
+        }
+        if let json = SaveStore.pakoInflatedJSON(value),
+           let data = json.data(using: .utf8),
+           (try? JSONSerialization.jsonObject(with: data)) != nil {
+            return true
+        }
+        return false
     }
 
     /// Build 45: the save-map JSON cache (see saveMapJSON).
@@ -264,7 +310,14 @@ enum GameSaveBackend {
       }
       function isMapKey(k) { return /^RPG File\d+$/.test(k); }
 
-      // The backend map: file-slot values ("RPG FileN") only.
+      // The backend map: file-slot values ("RPG FileN") plus the
+      // two global keys (build 155 — the MZ bridge reads saves
+      // from the map, never localStorage, so the globals must
+      // ride here too; the MV shim only redirects map keys, so
+      // this changes nothing for MV, and the exit export
+      // filters to map keys, so the globals are never
+      // double-written). Added after the localStorage clear
+      // below, so the clear never removes the mirrored globals.
       window.__iosrpgmSaveMap = {};
       window.__iosrpgmSaveMapReady = false;
       // The global keys the map RESPONSE carried (build 45).
@@ -329,6 +382,15 @@ enum GameSaveBackend {
               }
             }
             if (mirrored.length > 0) send('saves', 'backend globals mirrored to localStorage: ' + mirrored.join(', '));
+            // Build 155: the globals ALSO ride in the map object
+            // (see the comment where it is created), so the MZ
+            // bridge can serve them. Added after the clear above.
+            for (var gi2 = 0; gi2 < globalKeys.length; gi2++) {
+              var gk2 = globalKeys[gi2];
+              if (data[gk2] !== undefined && data[gk2] !== null && data[gk2] !== '') {
+                window.__iosrpgmSaveMap[gk2] = data[gk2];
+              }
+            }
             window.__iosrpgmSaveMapGlobals = mirrored;
             // Build 47: NO header synthesis here. The global
             // info is synthesised server-side, in saveMapJSON
@@ -622,6 +684,222 @@ enum GameSaveBackend {
           }
         } catch (e) {
           send('saves', 'backend shim failed (' + e + ') — saves fall back to localStorage');
+        }
+      }
+
+      // Build 155 — MZ save bridge. MZ (unlike MV) stores saves
+      // in localForage (IndexedDB) as pako-deflated strings, via
+      // StorageManager.saveToForage / loadFromForage /
+      // removeForage / forageExists — the MV web-storage methods
+      // do not exist there, so the MV shim above never installs
+      // on MZ and the backend map is never read. Wrap the forage
+      // methods so map values reach the engine, mirroring the MV
+      // shim's discipline: the map is the source of truth, the
+      // engine's own store is the fallback for keys the map never
+      // had, and a save always lands in the profile file
+      // (persist) as well as localForage when the map is down.
+      // Never touches localForage directly, and never wraps
+      // updateForageKeys (it runs at Scene_Boot.create before
+      // the database loads, so $dataSystem is unavailable, and
+      // _forageKeys is only ever read by forageExists — which is
+      // wrapped here).
+      function mzPersist(op, key, value) {
+        try {
+          window.webkit.messageHandlers.rpgConsole.postMessage({
+            kind: 'save',
+            message: JSON.stringify({ op: op, key: key, value: value || '' }),
+            source: '', line: 0
+          });
+        } catch (e) {}
+      }
+      // MZ saveName ("fileN" / "global") -> the app's map key.
+      function mzAppKey(saveName) {
+        if (typeof saveName !== 'string') return null;
+        var m = /^file(\d+)$/.exec(saveName);
+        if (m) return 'RPG File' + m[1];
+        if (saveName === 'global') return 'RPG GlobalData';
+        return null;
+      }
+      // Convert a map value to the pako zip string the MZ
+      // engine's zipToJson inflates. (a) Already pako: first
+      // byte 0x78 and it trial-inflates — return as-is. (b)
+      // LZString base64 (a server-synthesised global from before
+      // build 155, or an MV-format value): decompress to JSON,
+      // re-deflate — only when window.LZString exists (MZ pages
+      // normally lack it; the server converts for MZ, so this is
+      // a backstop). (c) Plain JSON: deflate it. Anything else:
+      // null, and the caller falls back to the engine's own
+      // store. Never throws.
+      function mzZipForMapValue(v) {
+        if (v === null || v === undefined || v === '') return null;
+        try {
+          if (typeof v === 'string' && v.charCodeAt(0) === 0x78 && typeof window.pako !== 'undefined' && pako.inflate) {
+            try {
+              var inflated = pako.inflate(v, { to: 'string' });
+              if (inflated) return v;
+            } catch (e2) { /* not a valid pako stream — try the other forms */ }
+          }
+        } catch (e3) {}
+        try {
+          if (typeof window.LZString !== 'undefined' && LZString.decompressFromBase64 && typeof window.pako !== 'undefined' && pako.deflate) {
+            var json = LZString.decompressFromBase64(v);
+            if (json) return pako.deflate(json, { to: 'string', level: 1 });
+          }
+        } catch (e4) {}
+        try {
+          if (typeof window.pako !== 'undefined' && pako.deflate) {
+            var t = String(v).replace(/^\s+|\s+$/g, '');
+            if (t.charAt(0) === '{' || t.charAt(0) === '[') {
+              JSON.parse(t);
+              return pako.deflate(t, { to: 'string', level: 1 });
+            }
+          }
+        } catch (e5) {}
+        return null;
+      }
+      var mzShimInstalled = false;
+      var mzShimTries = 0;
+      var mzMapDownPersistLogged = false;
+      var mzShimTimer = setInterval(function () {
+        mzShimTries++;
+        try {
+          if (typeof window.StorageManager === 'undefined' || !StorageManager.loadFromForage ||
+              !StorageManager.saveToForage) {
+            if (mzShimTries >= 200) clearInterval(mzShimTimer);
+            return;
+          }
+          clearInterval(mzShimTimer);
+          if (mzShimInstalled) return;
+          mzShimInstalled = true;
+          installMzShim(0);
+        } catch (e) { clearInterval(mzShimTimer); }
+      }, 100);
+
+      function installMzShim(attempt) {
+        try {
+          var SM = window.StorageManager;
+          var origForageLoad = SM.loadFromForage;
+          var origForageSave = SM.saveToForage;
+          var origForageRemove = SM.removeForage;
+          var origForageExists = SM.forageExists;
+          if (!origForageLoad || !origForageSave) {
+            send('saves', 'MZ save bridge skipped (StorageManager forage methods missing)');
+            return;
+          }
+          var wrappedForageLoad, wrappedForageSave;
+          wrappedForageLoad = SM.loadFromForage = function (saveName) {
+            try {
+              var key = mzAppKey(saveName);
+              if (key && window.__iosrpgmSaveMapReady) {
+                var v = window.__iosrpgmSaveMap[key];
+                if (v === undefined || v === null) {
+                  // The global may ride under the MV key in an
+                  // older profile — try it before falling back.
+                  if (saveName === 'global') {
+                    v = window.__iosrpgmSaveMap['RPG Global'];
+                  }
+                  if (v === undefined || v === null) {
+                    // A slot the map never had (a pre-155 save
+                    // that lives only in IndexedDB): fall back
+                    // to the engine's own store.
+                    return origForageLoad.apply(this, arguments);
+                  }
+                }
+                var zip = mzZipForMapValue(v);
+                if (zip !== null) return Promise.resolve(zip);
+                return origForageLoad.apply(this, arguments);
+              }
+            } catch (e) {}
+            return origForageLoad.apply(this, arguments);
+          };
+          wrappedForageSave = SM.saveToForage = function (saveName, zip) {
+            var key = null;
+            try { key = mzAppKey(saveName); } catch (e) {}
+            if (key && window.__iosrpgmSaveMapReady) {
+              try {
+                window.__iosrpgmSaveMap[key] = zip;
+                mzPersist('set', key, zip);
+                // The global ALSO lives in localStorage (the
+                // build-45 mirror), and the exit export writes
+                // the localStorage global over the profile file
+                // — so keep it current, or a mid-session global
+                // save would be clobbered at exit by the stale
+                // mirrored copy. Slots never go to localStorage
+                // (the map is their source of truth).
+                if (saveName === 'global') {
+                  try { window.localStorage.setItem('RPG GlobalData', zip); } catch (e6) {}
+                }
+              } catch (e2) {}
+              return Promise.resolve();
+            }
+            var result = origForageSave.apply(this, arguments);
+            // Build 155 (the build-154 pattern, for MZ): a slot
+            // save when the map is NOT ready still persists to
+            // the profile file. The zip arg IS exactly what the
+            // engine stores, so it is posted directly — no
+            // read-back is needed. Also put it in the in-memory
+            // map so the exit export sees it.
+            if (key) {
+              try {
+                window.__iosrpgmSaveMap[key] = zip;
+                mzPersist('set', key, zip);
+                if (saveName === 'global') {
+                  try { window.localStorage.setItem('RPG GlobalData', zip); } catch (e7) {}
+                }
+                if (!mzMapDownPersistLogged) {
+                  mzMapDownPersistLogged = true;
+                  send('saves', 'slot save persisted to profile file without backend map (MZ, map not ready)');
+                }
+              } catch (e3) {}
+            }
+            return result;
+          };
+          SM.removeForage = function (saveName) {
+            try {
+              var key = mzAppKey(saveName);
+              if (key) {
+                delete window.__iosrpgmSaveMap[key];
+                mzPersist('remove', key, '');
+              }
+            } catch (e) {}
+            if (typeof origForageRemove === 'function') return origForageRemove.apply(this, arguments);
+            return Promise.resolve();
+          };
+          SM.forageExists = function (saveName) {
+            try {
+              var key = mzAppKey(saveName);
+              if (key && window.__iosrpgmSaveMapReady) {
+                // Map first; the original (IndexedDB) second, so
+                // a pre-155 save that lives only in IndexedDB
+                // stays visible. Unlike MV's exists, which has
+                // no fallback — that wart is not copied here,
+                // because pre-155 MZ saves live ONLY in IndexedDB
+                // and must not be hidden.
+                if (key in window.__iosrpgmSaveMap) return true;
+                if (saveName === 'global' && ('RPG Global' in window.__iosrpgmSaveMap)) return true;
+                if (typeof origForageExists === 'function') return !!origForageExists.apply(this, arguments);
+                return false;
+              }
+            } catch (e) {}
+            if (typeof origForageExists === 'function') return !!origForageExists.apply(this, arguments);
+            return false;
+          };
+          send('saves', 'MZ save bridge installed (StorageManager forage save/load/exists/remove)');
+          // Re-wrap guard: a plugin loaded after us could replace
+          // the methods. Check once after 3 s; if they were
+          // replaced, wrap the current ones (once only).
+          if (attempt < 1) {
+            setTimeout(function () {
+              try {
+                if (SM.loadFromForage !== wrappedForageLoad || SM.saveToForage !== wrappedForageSave) {
+                  send('saves', 'MZ save bridge replaced by a plugin — re-wrapping');
+                  installMzShim(attempt + 1);
+                }
+              } catch (e) {}
+            }, 3000);
+          }
+        } catch (e) {
+          send('saves', 'MZ save bridge failed (' + e + ') — saves fall back to localForage');
         }
       }
     })();

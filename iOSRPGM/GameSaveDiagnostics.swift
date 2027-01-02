@@ -70,9 +70,15 @@ enum GameSaveDiagnostics {
     /// the engine's own globals there). Returns a JSON string:
     /// { continue: Bool, engine: Bool, slotsInRange: [Int],
     /// slotsAbove: [Int], lsOnly: [Int], mapOnly: [Int],
-    /// bad: ["key (kind)", ...], globalInfo: Int,
-    /// lsGlobal: Bool, mapGlobal: Bool, continueError?: String,
-    /// error?: String }.
+    /// bad: ["key (kind)", ...], mzZip: [String],
+    /// globalInfo: Int, lsGlobal: Bool, mapGlobal: Bool,
+    /// continueError?: String, error?: String }.
+    ///
+    /// Build 155: `mzZip` lists keys whose value is an MZ
+    /// pako-deflated save (recognised by trial-inflate when
+    /// window.pako exists, else by the zlib header) — they are
+    /// NOT bad, and are reported separately instead of as
+    /// decompress-null.
     ///
     /// Build 40: the key/value source is the UNION of
     /// localStorage and the backend map
@@ -104,7 +110,7 @@ enum GameSaveDiagnostics {
     static let titleCheckScript = """
     (function () {
       try {
-        var out = { continue: false, engine: false, slotsInRange: [], slotsAbove: [], lsOnly: [], mapOnly: [], bad: [], globalInfo: -1, lsGlobal: false, mapGlobal: false,
+        var out = { continue: false, engine: false, slotsInRange: [], slotsAbove: [], lsOnly: [], mapOnly: [], bad: [], mzZip: [], globalInfo: -1, lsGlobal: false, mapGlobal: false,
           // Build 49 (Issue 1): the isThisGameFile diagnostic —
           // the values that decide whether stock MV counts a
           // save as this game's file. globalId is
@@ -190,6 +196,27 @@ enum GameSaveDiagnostics {
             }
             var v = (k in map) ? map[k] : window.localStorage.getItem(k);
             if (v === null || v === undefined || v === '') { out.bad.push(k + ' (empty)'); continue; }
+            // Build 155: an MZ save is pako-deflated, not
+            // LZString — recognising it keeps the check from
+            // flagging every MZ slot decompress-null. When pako
+            // is present (MZ pages) trial-inflate and require
+            // parseable JSON; when it is absent, a valid zlib
+            // header (0x78 + the mod-31 checksum) counts as
+            // mz-zip. A pako value is NOT bad.
+            var isMzZip = false;
+            try {
+              if (typeof v === 'string' && v.charCodeAt(0) === 0x78) {
+                if (typeof window.pako !== 'undefined' && pako.inflate) {
+                  try {
+                    var mzJson = pako.inflate(v, { to: 'string' });
+                    if (mzJson) { JSON.parse(mzJson); isMzZip = true; }
+                  } catch (eMz) { isMzZip = false; }
+                } else if (v.length >= 2 && ((0x78 * 256 + v.charCodeAt(1)) % 31) === 0) {
+                  isMzZip = true;
+                }
+              }
+            } catch (eMz2) { isMzZip = false; }
+            if (isMzZip) { out.mzZip.push(k); continue; }
             try {
               var json = (typeof window.LZString !== 'undefined') ? LZString.decompressFromBase64(v) : null;
               if (json === null || json === '') { out.bad.push(k + ' (decompress-null)'); continue; }

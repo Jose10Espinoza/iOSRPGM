@@ -768,7 +768,16 @@ enum SaveStore {
             // MZ saves are pako-zipped, not LZString — a value
             // whose Base64 decodes to a zlib stream is an MZ
             // save, flagged separately rather than as corrupt.
-            if let data = Data(base64Encoded: trimmed), data.first == 0x78 {
+            // Build 155: a RAW pako value (an MZ .rpgsave's
+            // content — a binary string, not base64) is not
+            // Base64 at all, so the check below misses it. Test
+            // the untrimmed value for a pako stream first:
+            // trimming a pako stream can eat its last byte (see
+            // normalizedSaveValue), so the trimmed form must not
+            // be the one tested.
+            if let json = pakoInflatedJSON(value), looksLikeSaveJSON(json) {
+                mzZip.append(key)
+            } else if let data = Data(base64Encoded: trimmed), data.first == 0x78 {
                 mzZip.append(key)
             } else if decompressed == nil || decompressed == "" {
                 bad.append("\(key) (decompress-null)")
@@ -1173,9 +1182,64 @@ enum SaveStore {
     /// export form) is re-compressed to base64. Anything
     /// else is stored untouched and flagged — the sync read-back
     /// will name it, so it is never silently lost.
+    /// Build 155 — inflate a raw pako/zlib save value (an MZ
+    /// .rpgsave's content: a binary string, one char per deflate
+    /// byte) to its JSON. Returns nil when the value is not a
+    /// pako stream or does not inflate. The cheap header
+    /// pre-check (first byte 0x78, and the 2-byte zlib header
+    /// checksum) means non-pako values fail fast without an
+    /// inflate attempt. The string is converted to its deflate
+    /// bytes via ISO Latin-1 (one byte per char); a char above
+    /// U+00FF cannot be a pako byte and fails the conversion.
+    /// Used by normalizedSaveValue (so a pako value is never
+    /// trimmed or mislabelled), the global validators, and the
+    /// read-back (so a real MZ save is flagged mz-zip, not
+    /// corrupt).
+    static func pakoInflatedJSON(_ value: String) -> String? {
+        guard let latin = value.data(using: .isoLatin1), latin.count >= 2 else { return nil }
+        let b0 = latin[0], b1 = latin[1]
+        guard b0 == 0x78, (Int(b0) * 256 + Int(b1)) % 31 == 0 else { return nil }
+        guard let inflated = try? (latin as NSData).decompressed(using: .zlib) as Data,
+              let json = String(data: inflated, encoding: .utf8),
+              !json.isEmpty else { return nil }
+        return json
+    }
+
+    /// Build 155 — deflate a JSON string to the raw pako/zlib
+    /// binary string the MZ engine reads (one char per deflate
+    /// byte, as `pako.deflate(json, { to: "string" })` produces).
+    /// Any valid zlib stream inflates under pako, so the
+    /// compressor's level does not matter. Nil on any failure —
+    /// callers keep the old value instead.
+    static func pakoDeflatedString(_ json: String) -> String? {
+        guard let data = json.data(using: .utf8), !data.isEmpty,
+              let compressed = try? (data as NSData).compressed(using: .zlib) as Data,
+              let str = String(data: compressed, encoding: .isoLatin1),
+              !str.isEmpty else { return nil }
+        return str
+    }
+
     static func normalizedSaveValue(_ rawValue: String) -> (value: String, form: String) {
+        // Build 155: an MZ pako value is a BINARY string — its
+        // first byte is always 0x78 (zlib header) and its last
+        // byte is arbitrary deflate data. Trimming it corrupts
+        // ~1 in 22 saves (measured 9/200 in the build-155
+        // harness round-trip: the last byte is a whitespace
+        // byte and the trimmed stream no longer inflates).
+        // Check pako on the UNTRIMMED raw first and return it
+        // byte-exact when it inflates to save JSON; also try
+        // the trimmed form, so a file-added trailing newline
+        // does not hide a valid stream. A trim that ate a
+        // stream byte fails both inflates, so a corrupt value
+        // is never served as pako.
+        if let json = pakoInflatedJSON(rawValue), looksLikeSaveJSON(json) {
+            return (rawValue, "pako")
+        }
         let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return ("", "empty") }
+        if let json = pakoInflatedJSON(value), looksLikeSaveJSON(json) {
+            return (value, "pako")
+        }
         if value.hasPrefix("{") || value.hasPrefix("[") {
             return (LZString.compressToBase64(value), "plain JSON → LZString")
         }

@@ -1416,6 +1416,7 @@ final class GamePlayer: ObservableObject {
             let lsOnly = (json["lsOnly"] as? [Int]) ?? []
             let mapOnly = (json["mapOnly"] as? [Int]) ?? []
             let bad = (json["bad"] as? [String]) ?? []
+            let mzZip = (json["mzZip"] as? [String]) ?? []
             // Build 47: the script has returned these since
             // build 45, but the formatter dropped them — so the
             // 21:14 device log never showed which leg carried
@@ -1436,6 +1437,7 @@ final class GamePlayer: ObservableObject {
                 line += " continueError=\(contError)"
             }
             if !bad.isEmpty { line += " bad=[\(bad.joined(separator: ", "))]" }
+            if !mzZip.isEmpty { line += " mz-zip=[\(mzZip.joined(separator: ", "))]" }
             // Build 49 (Issue 1): the isThisGameFile diagnostic
             // — the values that decide whether stock MV counts a
             // save as this game's file. Appended only when the
